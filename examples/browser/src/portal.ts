@@ -35,6 +35,10 @@ import {
     formatAirtablePrimitive,
     getFormattedDuration,
 } from '@miniextensions/sdk/formulas';
+import {
+    formatDateInputValue,
+    isDateFieldNativeValue,
+} from '@miniextensions/sdk/ui';
 import { button, element, labeled } from './dom.js';
 import { createLinkedPickerPresentation } from './linkedPickerPresentation.js';
 import {
@@ -1548,6 +1552,17 @@ export const createPortalView = (options: {
                                     value,
                                     airtableFieldConfig: config,
                                     fieldName: recordField.name,
+                                });
+                            }
+                            if (
+                                config.type === AirtableFieldType.DATE_TIME &&
+                                !recordField.isComputed &&
+                                typeof value === 'string' &&
+                                isDateFieldNativeValue(config.type, value)
+                            ) {
+                                return formatDateInputValue({
+                                    airtableValue: value,
+                                    airtableFieldConfig: config,
                                 });
                             }
                             return displayValue(value);

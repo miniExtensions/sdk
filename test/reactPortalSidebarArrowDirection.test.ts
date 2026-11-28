@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Window } from 'happy-dom';
 import { act, createElement as h, useState } from 'react';
 import {
@@ -55,8 +56,22 @@ test('plain arrow keys move the Portal sidebar divider in their physical directi
             }
             try {
                 await act(async () => root.render(h(Sidebar)));
-                const handle = parent.querySelector('button[role="separator"]');
-                assert.ok(handle instanceof window.HTMLButtonElement);
+                const findHandle = () =>
+                    parent.querySelector('button[role="separator"]');
+                let handle = findHandle();
+                // The separator mounts after the vendor module loads.
+                for (
+                    let attempt = 0;
+                    handle === null && attempt < 100;
+                    attempt++
+                ) {
+                    await act(() => delay(10));
+                    handle = findHandle();
+                }
+                assert.ok(
+                    handle instanceof window.HTMLButtonElement,
+                    'Portal sidebar resize separator did not mount'
+                );
                 handle.focus();
                 assert.equal(window.document.activeElement, handle);
                 for (const [key, width] of [

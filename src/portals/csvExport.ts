@@ -204,9 +204,14 @@ export function projectCSVExport(input: CSVExportInput): CSVExportProjection {
                     config.options.isValid &&
                     (config.options.result.type ===
                         AirtableFieldType.MULTIPLE_SELECTS ||
-                        (input.admission.cohort === 'portal-grid' &&
-                            config.options.result.type ===
-                                AirtableFieldType.MULTIPLE_RECORD_LINKS))
+                        (config.options.result.type ===
+                            AirtableFieldType.MULTIPLE_RECORD_LINKS &&
+                            (input.admission.cohort === 'portal-grid' ||
+                                value.every(
+                                    (entry) =>
+                                        entry == null ||
+                                        typeof entry === 'string'
+                                ))))
                 ) {
                     // Choice and linked-record formatting need the complete array.
                     fieldConfig = config.options.result;

@@ -40,6 +40,7 @@ type Props = {
     fit: 'cover' | 'contain';
     showNames: boolean;
     prepareImagesForPrint?: boolean;
+    previewNotAvailableLabel?: string;
     retryLabel: string;
 };
 
@@ -75,7 +76,21 @@ function fallback(icon: Icon, document = false) {
     );
 }
 
-function image({ attachment, imageSources, layout, fit, retryLabel }: Props) {
+function image({
+    attachment,
+    imageSources,
+    layout,
+    fit,
+    previewNotAvailableLabel,
+    retryLabel,
+}: Props) {
+    const filename = attachment.filename;
+    const failureLabel =
+        previewNotAvailableLabel == null
+            ? `Could not load ${filename ?? 'attachment'}`
+            : filename
+              ? `${previewNotAvailableLabel}: ${filename}`
+              : previewNotAvailableLabel;
     return h(RecoverableImage, {
         sources: imageSources,
         alt: '',
@@ -86,7 +101,7 @@ function image({ attachment, imageSources, layout, fit, retryLabel }: Props) {
                 {
                     className: `${thumbnail}__fallback ${thumbnail}__fallback--retry`,
                     role: 'status',
-                    'aria-label': `Could not load ${attachment.filename ?? 'attachment'}`,
+                    'aria-label': failureLabel,
                 },
                 h(LinkedFinderAttachmentIcon, { play: false }),
                 h(

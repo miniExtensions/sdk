@@ -145,15 +145,16 @@ export function PortalSidebarResize(props: {
             if (accepted.current !== token) return;
             keys.add(key);
         }
+        const rightwardDelta = token.edge === 'left' ? -10 : 10;
         const width =
             event.key === 'Home'
                 ? 120
                 : event.key === 'End'
                   ? 600
                   : event.key === 'ArrowLeft'
-                    ? token.width - 10
+                    ? token.width - rightwardDelta
                     : event.key === 'ArrowRight'
-                      ? token.width + 10
+                      ? token.width + rightwardDelta
                       : null;
         if (width === null) return;
         event.preventDefault();

@@ -624,6 +624,12 @@ export default class Interpreter implements Visitor<AirtablePrimitive> {
             case 'VALUE': {
                 const value = convertedArgs[0];
                 if (typeof value !== 'string') throw new FormulaRuntimeError();
+                if (
+                    !this.options.legacyRuntime &&
+                    /^\$\d+(?:\.\d+)?$/.test(value)
+                ) {
+                    return Number(value.slice(1));
+                }
                 return Number(value);
             }
             case 'DATETIME_FORMAT': {

@@ -134,6 +134,33 @@ function abortable<T>(
     });
 }
 
+function copyEmbeddedContext(source: HTMLElement, clone: HTMLElement) {
+    const { body, documentElement, defaultView } = source.ownerDocument;
+    const omittedOwner = (selector: string) => {
+        const owner = source.closest(selector);
+        return owner === source || owner === body || owner === documentElement
+            ? null
+            : owner;
+    };
+
+    const language = omittedOwner('[lang]')?.getAttribute('lang');
+    if (language != null) clone.lang = language;
+
+    const direction = omittedOwner(
+        '[dir="ltr" i], [dir="rtl" i], [dir="auto" i]'
+    )?.getAttribute('dir');
+    if (direction == null) return;
+    // An omitted auto ancestor may derive its direction from siblings.
+    if (
+        direction.toLowerCase() === 'auto' &&
+        defaultView?.CSS?.supports('selector(:dir(rtl))')
+    ) {
+        clone.dir = source.matches(':dir(rtl)') ? 'rtl' : 'ltr';
+    } else {
+        clone.dir = direction;
+    }
+}
+
 function copyLiveValues(source: HTMLElement, target: HTMLElement) {
     const inputs = source.querySelectorAll('input,textarea,select');
     const copies = target.querySelectorAll('input,textarea,select');
@@ -268,6 +295,7 @@ export async function preparePrintableDOM(
             head.appendChild(cloned);
         }
         const cloned = source.cloneNode(true) as HTMLElement;
+        copyEmbeddedContext(source, cloned);
         if (failedSourcePhotos.size) {
             const clonedImages = cloned.querySelectorAll('img');
             source.querySelectorAll('img').forEach((image, index) => {

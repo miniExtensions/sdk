@@ -222,8 +222,11 @@ export function projectFormCompletion(
                 config.options.isValid &&
                 (config.options.result.type ===
                     AirtableFieldType.MULTIPLE_COLLABORATORS ||
-                    (config.options.result.type ===
-                        AirtableFieldType.MULTIPLE_SELECTS &&
+                    ((config.options.result.type ===
+                        AirtableFieldType.MULTIPLE_SELECTS ||
+                        (c.afterFormSubmission === 'stay' &&
+                            config.options.result.type ===
+                                AirtableFieldType.MULTIPLE_RECORD_LINKS)) &&
                         value.every(
                             (label) =>
                                 label == null || typeof label === 'string'

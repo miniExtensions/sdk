@@ -635,7 +635,11 @@ export default class Interpreter implements Visitor<AirtablePrimitive> {
             case 'WEEKDAY': {
                 const date = unconvertedArgs[0];
                 if (!this.isDateOrString(date)) throw new FormulaRuntimeError();
-                return moment.utc(date).isoWeekday() % 7;
+                const isoDay = moment.utc(date).isoWeekday();
+                const startsOnMonday =
+                    !this.options.legacyRuntime &&
+                    unconvertedArgs[1] === 'Monday';
+                return startsOnMonday ? isoDay - 1 : isoDay % 7;
             }
             case 'TODAY': {
                 return moment().format('YYYY-MM-DD');

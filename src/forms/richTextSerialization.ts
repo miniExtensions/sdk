@@ -17,17 +17,20 @@ export function convertEditorValueToStoredRichText(value: string): string {
 
 export function serializeEditorRichText(
     value: string,
-    preserveBackslashAt?: (offset: number) => boolean
+    preserveLiteralAt?: (offset: number) => boolean
 ): string {
     if (value === '\\\n') return '';
-    return value
-        .replace(/\n\\\n/g, (match: string, offset: number) =>
-            preserveBackslashAt?.(offset + 1) ? match : '\n\n'
-        )
-        .replace(
-            /^- \[(\s|x)\]/gm,
-            (_, content: string) => `[${content === 'x' ? 'x' : ' '}]`
-        );
+    // Both replacements use offsets in the original text.
+    return value.replace(
+        /\n\\\n|^- \[(\s|x)\]/gm,
+        (match: string, content: string | undefined, offset: number) => {
+            if (content === undefined)
+                return preserveLiteralAt?.(offset + 1) ? match : '\n\n';
+            return preserveLiteralAt?.(offset)
+                ? match
+                : `[${content === 'x' ? 'x' : ' '}]`;
+        }
+    );
 }
 
 /** Equality only. Never use this comparison key as the persisted value. */
@@ -44,10 +47,20 @@ export function normalizeRichTextForComparison(
 export function convertStoredRichTextToEditorMarkdown(
     value: string | null | undefined
 ): string {
+    return loadEditorRichText(value);
+}
+
+export function loadEditorRichText(
+    value: string | null | undefined,
+    preserveLiteralAt?: (offset: number) => boolean
+): string {
     return (
         value?.replace(
             /^\[(\s|x)\]/gm,
-            (_, content: string) => `- [${content === 'x' ? 'x' : ' '}]`
+            (match: string, content: string, offset: number) =>
+                preserveLiteralAt?.(offset)
+                    ? match
+                    : `- [${content === 'x' ? 'x' : ' '}]`
         ) ?? ''
     );
 }

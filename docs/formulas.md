@@ -339,6 +339,9 @@ literals can use single or double quotes. Function names are case sensitive.
 - Date field values are evaluated in UTC. `TODAY()` uses the execution
   environment's local calendar date, so results may differ between server and
   browser timezones.
+- Strict `WEEKDAY(date, "Monday")` numbers Monday as 0. `WEEKDAY(date)` and
+  `WEEKDAY(date, "Sunday")` number Sunday as 0. Legacy `run()` retains
+  Sunday-based numbering.
 - Array values join with `', '`. Multi-select values use the engine's existing
   quote escaping.
 

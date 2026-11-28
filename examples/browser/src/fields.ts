@@ -19,7 +19,11 @@ import type {
     FormFieldBinding,
     FormFieldSnapshot,
 } from '@miniextensions/sdk/forms';
-import { hasMaskedValuePolicy } from './privacy.js';
+import {
+    boundNumberInputType,
+    hasMaskedValuePolicy,
+    numericInputType,
+} from './privacy.js';
 
 /** Raw backend text is presentation data only for a current, public field. */
 export const canPresentFieldValidation = (
@@ -105,7 +109,8 @@ export const formFieldControl = (
     onChange: () => void,
     forceReadOnly = false,
     address?: AddressFieldContext,
-    binding?: FormFieldBinding
+    binding?: FormFieldBinding,
+    directRootForm = false
 ): FieldControl => {
     const config = schema.miniExtConfig;
     if (
@@ -191,15 +196,28 @@ export const formFieldControl = (
                 ? undefined
                 : () => {
                       const state = binding.getSnapshot();
+                      const field = state.field;
+                      const config = field?.schema.miniExtConfig;
                       return {
-                          config: state.field?.schema.miniExtConfig,
+                          config,
                           active:
                               !state.retired &&
                               state.visibility.type === 'visible' &&
-                              state.field?.fieldId ===
-                                  schema.airtableField.id &&
-                              state.field.schema.airtableField.id ===
+                              field?.fieldId === schema.airtableField.id &&
+                              field.schema.airtableField.id ===
                                   schema.airtableField.id,
+                          showBarcodeText:
+                              directRootForm &&
+                              schema.fieldType === AirtableFieldType.BARCODE &&
+                              schema.airtableField.config.type ===
+                                  AirtableFieldType.BARCODE &&
+                              field?.schema.fieldType ===
+                                  AirtableFieldType.BARCODE &&
+                              field.schema.airtableField.config.type ===
+                                  AirtableFieldType.BARCODE &&
+                              config != null &&
+                              'readOnly' in config &&
+                              config.readOnly === true,
                       };
                   }
         );
@@ -337,6 +355,24 @@ export const displayValue = (value: AirtableValue | undefined): string => {
     return JSON.stringify(value, null, 2);
 };
 
+const readOnlyBarcodeText = (value: AirtableValue): string => {
+    if (value == null) return '';
+    if (
+        typeof value !== 'object' ||
+        Array.isArray(value) ||
+        Object.getPrototypeOf(value) !== Object.prototype ||
+        Object.keys(value).some((key) => key !== 'text' && key !== 'type')
+    )
+        return 'Unavailable';
+    const { text, type } = value as { text?: unknown; type?: unknown };
+    if (
+        (text !== undefined && typeof text !== 'string') ||
+        (type !== undefined && typeof type !== 'string')
+    )
+        return 'Unavailable';
+    return text ?? '';
+};
+
 export const recordTitle = (
     fields: RuntimeAirtableField[],
     values: Record<string, AirtableValue>,
@@ -347,22 +383,6 @@ export const recordTitle = (
         ? fallback
         : displayValue(values[primary.id]) || fallback;
 };
-
-const numericInputType = (
-    config: RuntimeFieldSchema['miniExtConfig'],
-    unmasked: 'number' | 'text'
-): 'password' | 'number' | 'text' =>
-    config != null &&
-    // Unknown defined mask flags must not silently expose a Number value.
-    // Only false and an absent/undefined flag explicitly leave it unmasked.
-    (('obscurePassword' in config &&
-        config.obscurePassword !== undefined &&
-        config.obscurePassword !== false) ||
-        ('maskPasswordOnLoginScreen' in config &&
-            config.maskPasswordOnLoginScreen !== undefined &&
-            config.maskPasswordOnLoginScreen !== false))
-        ? 'password'
-        : unmasked;
 
 // Match native number-input syntax. Number() alone also accepts whitespace,
 // hexadecimal and Infinity, and valueAsNumber is unavailable for passwords.
@@ -376,7 +396,11 @@ export const fieldControl = (
     initialValue: AirtableValue | undefined,
     onChange: () => void,
     forceReadOnly = false,
-    readonlyPresentation?: () => { config: unknown; active: boolean }
+    readonlyPresentation?: () => {
+        config: unknown;
+        active: boolean;
+        showBarcodeText?: boolean;
+    }
 ): FieldControl => {
     if (
         field.config.type === AirtableFieldType.SINGLE_SELECT ||
@@ -509,7 +533,9 @@ export const fieldControl = (
                             current == null ? config : current.config
                         )
                       ? '••••••••'
-                      : displayValue(value);
+                      : current?.showBarcodeText
+                        ? readOnlyBarcodeText(value)
+                        : displayValue(value);
         };
         render();
         refreshReadonlyPresentation = render;
@@ -654,15 +680,8 @@ export function mountBoundFormField(
         input.addEventListener('change', change);
         const render = () => {
             const state = binding.getSnapshot();
-            if (state.scalar?.kind === 'number') {
-                const currentSchema = state.field?.schema;
-                input.type =
-                    currentSchema?.fieldType === AirtableFieldType.NUMBER &&
-                    currentSchema.airtableField.config.type ===
-                        AirtableFieldType.NUMBER
-                        ? numericInputType(currentSchema.miniExtConfig, 'text')
-                        : 'text';
-            }
+            if (state.scalar?.kind === 'number')
+                input.type = boundNumberInputType(state.field?.schema);
             node.hidden = state.visibility.type !== 'visible';
             node.inert = !state.canEdit;
             input.disabled = !state.canEdit || state.date?.canEdit === false;
@@ -742,7 +761,8 @@ export function mountBoundFormField(
         },
         false,
         address,
-        binding
+        binding,
+        directRootForm
     );
     const status = element('p', '', 'field-hint');
     status.setAttribute('role', 'status');

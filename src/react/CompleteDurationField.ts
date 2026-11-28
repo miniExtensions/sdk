@@ -99,12 +99,13 @@ export function CompleteDurationField(props: CompleteDurationFieldProps) {
             .filter(Boolean)
             .join(' ') || undefined;
     const change = (text: string) => {
-        if (!adapter.setInput(text)) return;
+        if (!adapter.setInput(text)) return false;
         setDraft((previous) => ({
             ...previous,
             text,
             value: props.value,
         }));
+        return true;
     };
     return h(
         'div',
@@ -173,7 +174,32 @@ export function CompleteDurationField(props: CompleteDurationFieldProps) {
                           'mx-sdk-complete-duration-clear-indicator',
                       iconClassName: 'mx-sdk-complete-duration-clear-icon',
                       label: props.clearLabel,
-                      onClick: () => change(''),
+                      onClick: (event) => {
+                          const button = event.currentTarget;
+                          const root = button.getRootNode();
+                          const answer =
+                              event.detail === 0 &&
+                              'activeElement' in root &&
+                              root.activeElement === button
+                                  ? input.current
+                                  : null;
+                          if (
+                              !change('') ||
+                              !answer?.isConnected ||
+                              input.current !== answer ||
+                              answer.disabled ||
+                              !adapter.isCurrent()
+                          )
+                              return;
+                          const document = button.ownerDocument;
+                          if (
+                              ('activeElement' in root &&
+                                  root.activeElement === button) ||
+                              (!button.isConnected &&
+                                  document.activeElement === document.body)
+                          )
+                              answer.focus({ preventScroll: true });
+                      },
                   })
                 : null
         ),

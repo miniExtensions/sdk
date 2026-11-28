@@ -307,6 +307,7 @@ export function AttachmentGallery(
                     fit: props.fit,
                     showNames: props.showNames,
                     prepareImagesForPrint: props.prepareImagesForPrint,
+                    previewNotAvailableLabel: labels.previewNotAvailable,
                     retryLabel: labels.retry,
                 }),
                 props.showOpen

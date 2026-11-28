@@ -399,6 +399,49 @@ it('uses raw numeric classification and the exact accepted header/cell neutraliz
     }
 });
 
+it('rounds physical Portal Grid percentages from the original fraction', async () => {
+    const rate = {
+        id: 'rate',
+        name: 'Rate',
+        config: {
+            type: AirtableFieldType.PERCENT as const,
+            options: { precision: 2 },
+        },
+    };
+    const request = {
+        ...input(),
+        columns: [{ key: 'Rate', title: 'Rate' }],
+        rows: [
+            0.080049,
+            0.08005,
+            0.080051,
+            -0.08005,
+            0,
+            12.34565,
+            1e19,
+            null,
+        ].map((value) => row([{ field: rate, value }])),
+    };
+    const document = ready(request);
+    assert.deepEqual(
+        document.rows.map(([cell]) => cell.rawWasNumber),
+        [true, true, true, true, true, true, true, false]
+    );
+    assert.equal(
+        await serializeCSVExportDocument(document),
+        'Rate\n8.00%\n8.01%\n8.01%\n-8.01%\n0.00%\n1234.57%\n1e+21%\n\n'
+    );
+
+    const custom = ready({
+        ...request,
+        formatField: ({ value }) => (value === null ? '' : String(value)),
+    });
+    assert.equal(
+        await serializeCSVExportDocument(custom),
+        'Rate\n0.080049\n0.08005\n0.080051\n-0.08005\n0\n12.34565\n10000000000000000000\n\n'
+    );
+});
+
 it('preserves header-only Unicode, quotes and newlines without mutating lookup keys', async () => {
     const document = Object.freeze({
         columns: Object.freeze([

@@ -24,6 +24,7 @@
 }
 .mx-sdk-form-validation-summary-body {
     margin-left: 12px;
+    margin-inline: 12px 0;
 }
 .mx-sdk-form-validation-summary-heading {
     margin: 0 0 8px;
@@ -40,6 +41,7 @@
 .mx-sdk-form-validation-summary-list {
     margin: 0;
     padding: 0 0 0 20px;
+    padding-inline: 20px 0;
     list-style: disc;
 }
 .mx-sdk-form-validation-summary-list > li + li {

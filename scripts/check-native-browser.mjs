@@ -3987,6 +3987,112 @@ try {
                     true
                 );
             });
+        await run('form-linked-search-enter', async (page, origin) => {
+            await connect(page, origin, 'linked-filters');
+            await page
+                .getByRole('button', {
+                    name: 'Load conditional filters',
+                    exact: true,
+                })
+                .click();
+            await idle(page);
+            const driver = page.locator('[data-field-id="fld_driver"]');
+            const projects = page.locator('[data-field-id="fld_projects"]');
+            const search = page.getByPlaceholder(
+                'Search available linked records',
+                { exact: true }
+            );
+            const save = page.getByRole('button', {
+                name: 'Save',
+                exact: true,
+            });
+            const draft = 'keep this draft';
+            const selected = ['rec_retained'];
+            await driver.fill(draft);
+            await search.fill('Page two');
+            assert.equal(await save.isEnabled(), true);
+            assert.deepEqual(JSON.parse(await projects.inputValue()), selected);
+            await page.evaluate(() => {
+                const observed = { submits: 0, keys: [] };
+                window.__linkedSearchEnter = observed;
+                document.addEventListener(
+                    'submit',
+                    () => observed.submits++,
+                    true
+                );
+                document.addEventListener('keydown', (event) => {
+                    if (
+                        event.target.placeholder ===
+                            'Search available linked records' &&
+                        event.key === 'Enter'
+                    )
+                        observed.keys.push({
+                            trusted: event.isTrusted,
+                            composing: event.isComposing,
+                            prevented: event.defaultPrevented,
+                        });
+                });
+            });
+            const read = () =>
+                page.evaluate(() => ({
+                    calls: window.__privacyBrowserProof.snapshot().calls,
+                    ...window.__linkedSearchEnter,
+                }));
+            const before = await read();
+            await search.dispatchEvent('keydown', {
+                key: 'Enter',
+                bubbles: true,
+                cancelable: true,
+                isComposing: true,
+            });
+            const composing = await read();
+            assert.deepEqual(composing, {
+                ...before,
+                keys: [{ trusted: false, composing: true, prevented: false }],
+            });
+            const url = page.url();
+            await search.press('Enter');
+            await idle(page);
+            const searched = await read();
+            assert.deepEqual(searched.keys, [
+                ...composing.keys,
+                { trusted: true, composing: false, prevented: true },
+            ]);
+            assert.equal(searched.submits, 0);
+            const searchCalls = searched.calls.slice(before.calls.length);
+            assert.equal(searchCalls.length, 1);
+            const [searchCall] = searchCalls;
+            assert.equal(
+                searchCall.route,
+                'fetchRecordsForFormLinkedRecordsSelector'
+            );
+            assert.equal(searchCall.input.linkedRecordFieldId, 'fld_projects');
+            assert.equal(searchCall.input.filter.searchTerm, 'Page two');
+            assert.equal(searchCall.input.offset, null);
+            assert.equal(page.url(), url);
+            assert.equal(await driver.inputValue(), draft);
+            assert.deepEqual(JSON.parse(await projects.inputValue()), selected);
+            assert.equal(
+                await search.evaluate(
+                    (input) => input === document.activeElement
+                ),
+                true
+            );
+
+            await save.click();
+            await idle(page);
+            const saved = await read();
+            assert.equal(saved.submits, 1);
+            const saveCalls = saved.calls.slice(searched.calls.length);
+            assert.equal(saveCalls.length, 1);
+            const [saveCall] = saveCalls;
+            assert.equal(saveCall.route, 'saveForm');
+            assert.equal(saveCall.input.formRecord.data.fld_driver, draft);
+            assert.deepEqual(
+                saveCall.input.formRecord.data.fld_projects,
+                selected
+            );
+        });
         await run('invalid-number', async (page, origin) => {
             await connect(page, origin, 'review-answers');
             const input = page.locator('[data-field-id="fld_review_number"]');
@@ -4393,7 +4499,7 @@ try {
         assert.equal(
             results.length,
             // Include complete fields, localized readonly Rating, layouts, CSV, section groups and the Form header.
-            34 +
+            35 +
                 portalChartFixtures.formats.length +
                 2 * collaboratorFixtures.formats.length +
                 storageEventCases.length +

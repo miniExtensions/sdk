@@ -59,6 +59,7 @@ const commonCases = [
     'rating-callback-retirement-empty',
     'teardown-logout',
     'teardown-disconnect',
+    'form-linked-search-enter',
     'invalid-number',
     'attachment-picker',
     'portal-late-criteria',

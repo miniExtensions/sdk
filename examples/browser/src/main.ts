@@ -1926,6 +1926,11 @@ const renderForm = (page: FormLoadedResult): void => {
             search.addEventListener('input', () => {
                 if (canStartFinder()) resetChoices();
             });
+            search.addEventListener('keydown', (event) => {
+                if (event.key !== 'Enter' || event.isComposing) return;
+                event.preventDefault();
+                fetchOptions(false);
+            });
             conditionalFilters = createConditionalLinkedFilters({
                 schema,
                 extensionAccessToken: page.payload.extensionAccessToken,

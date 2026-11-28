@@ -215,13 +215,19 @@ export function projectFormCompletion(
         let text = '';
         if (field != null && value != null) {
             const { config } = field;
-            // The collaborator result formatter needs the whole Rollup array.
+            // These result formatters consume the whole Rollup array.
             const messageConfig =
                 Array.isArray(value) &&
                 config.type === AirtableFieldType.ROLLUP &&
                 config.options.isValid &&
-                config.options.result.type ===
-                    AirtableFieldType.MULTIPLE_COLLABORATORS
+                (config.options.result.type ===
+                    AirtableFieldType.MULTIPLE_COLLABORATORS ||
+                    (config.options.result.type ===
+                        AirtableFieldType.MULTIPLE_SELECTS &&
+                        value.every(
+                            (label) =>
+                                label == null || typeof label === 'string'
+                        )))
                     ? config.options.result
                     : config;
             text = getReadableStringFromAirtableValue({

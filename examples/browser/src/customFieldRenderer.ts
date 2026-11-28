@@ -1,4 +1,5 @@
 import type { FormFieldBinding } from '@miniextensions/sdk/forms';
+import { boundNumberInputType } from './privacy.js';
 
 /** App-supplied rendering: the binding owns all policy, native state and requests. */
 export function mountCustomField(
@@ -117,8 +118,10 @@ export function mountCustomField(
             if (!body.contains(input)) body.replaceChildren(input);
         } else if (snapshot.scalar) {
             input.setAttribute('aria-label', snapshot.field?.title ?? '');
-            input.type =
-                snapshot.scalar.kind === 'checkbox' ? 'checkbox' : 'text';
+            if (snapshot.scalar.kind === 'checkbox') input.type = 'checkbox';
+            else if (snapshot.scalar.kind === 'number')
+                input.type = boundNumberInputType(snapshot.field?.schema);
+            else input.type = 'text';
             input.inputMode =
                 snapshot.scalar.kind === 'number' ? 'decimal' : '';
             input.disabled = !snapshot.canEdit;

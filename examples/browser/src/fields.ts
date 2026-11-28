@@ -19,7 +19,11 @@ import type {
     FormFieldBinding,
     FormFieldSnapshot,
 } from '@miniextensions/sdk/forms';
-import { hasMaskedValuePolicy } from './privacy.js';
+import {
+    boundNumberInputType,
+    hasMaskedValuePolicy,
+    numericInputType,
+} from './privacy.js';
 
 /** Raw backend text is presentation data only for a current, public field. */
 export const canPresentFieldValidation = (
@@ -348,22 +352,6 @@ export const recordTitle = (
         : displayValue(values[primary.id]) || fallback;
 };
 
-const numericInputType = (
-    config: RuntimeFieldSchema['miniExtConfig'],
-    unmasked: 'number' | 'text'
-): 'password' | 'number' | 'text' =>
-    config != null &&
-    // Unknown defined mask flags must not silently expose a Number value.
-    // Only false and an absent/undefined flag explicitly leave it unmasked.
-    (('obscurePassword' in config &&
-        config.obscurePassword !== undefined &&
-        config.obscurePassword !== false) ||
-        ('maskPasswordOnLoginScreen' in config &&
-            config.maskPasswordOnLoginScreen !== undefined &&
-            config.maskPasswordOnLoginScreen !== false))
-        ? 'password'
-        : unmasked;
-
 // Match native number-input syntax. Number() alone also accepts whitespace,
 // hexadecimal and Infinity, and valueAsNumber is unavailable for passwords.
 const nativeNumericInput = /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
@@ -654,15 +642,8 @@ export function mountBoundFormField(
         input.addEventListener('change', change);
         const render = () => {
             const state = binding.getSnapshot();
-            if (state.scalar?.kind === 'number') {
-                const currentSchema = state.field?.schema;
-                input.type =
-                    currentSchema?.fieldType === AirtableFieldType.NUMBER &&
-                    currentSchema.airtableField.config.type ===
-                        AirtableFieldType.NUMBER
-                        ? numericInputType(currentSchema.miniExtConfig, 'text')
-                        : 'text';
-            }
+            if (state.scalar?.kind === 'number')
+                input.type = boundNumberInputType(state.field?.schema);
             node.hidden = state.visibility.type !== 'visible';
             node.inert = !state.canEdit;
             input.disabled = !state.canEdit || state.date?.canEdit === false;

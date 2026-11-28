@@ -286,11 +286,14 @@ export default class Interpreter implements Visitor<AirtablePrimitive> {
     visitFunctionCallExpr(node: FunctionCall): string | number {
         const name = node.callee as FormulaFunctionType;
         try {
-            const compareInstants =
-                !this.options.legacyRuntime &&
-                (name === 'IS_BEFORE' || name === 'IS_AFTER');
+            let dateOperandCount = 0;
+            if (!this.options.legacyRuntime) {
+                if (name === 'IS_BEFORE' || name === 'IS_AFTER')
+                    dateOperandCount = 2;
+                else if (name === 'DATETIME_FORMAT') dateOperandCount = 1;
+            }
             const functionArguments = node.arguments.map((argument, index) =>
-                compareInstants && index < 2
+                index < dateOperandCount
                     ? this.evaluateDateOperand(argument)
                     : argument.accept(this)
             );
@@ -604,7 +607,7 @@ export default class Interpreter implements Visitor<AirtablePrimitive> {
 
                 const result = moment.utc(date).add(howMuchToAdd, unit);
 
-                // Date comparisons can consume the instant before formatting.
+                // Strict date operands can consume the instant before display formatting.
                 if (keepDateAddInstant && result.isValid()) {
                     const exactDate = new Date(result.valueOf());
                     if (Number.isFinite(exactDate.getTime())) return exactDate;

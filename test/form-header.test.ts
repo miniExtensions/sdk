@@ -248,6 +248,39 @@ describe('complete Form display source selection', () => {
         );
     });
 
+    it('keeps readable linked Rollup labels in Form title order', () => {
+        const rollup: AirtableField = {
+            id: 'fld_rollup_header',
+            name: 'Projects',
+            config: {
+                type: AirtableFieldType.ROLLUP,
+                options: { isValid: true, result: linkedField.config },
+            },
+        };
+        const labels = {
+            [syntheticLinkedRecordId]: 'Acme',
+            [syntheticMissingRecordId]: null,
+        };
+        const sources = [
+            fieldSource(
+                [
+                    syntheticLinkedRecordId,
+                    syntheticMissingRecordId,
+                    'Supplied label',
+                    syntheticLinkedRecordId,
+                ],
+                rollup,
+                labels
+            ),
+            fieldSource([syntheticMissingRecordId], rollup, labels),
+            fieldSource([], rollup, labels),
+        ];
+        assert.deepEqual(
+            sources.map((source) => resolveFormHeaderTitle(source, 'Fallback')),
+            ['Acme, Supplied label, Acme', '', '']
+        );
+    });
+
     it('selects the first attachment original URL instead of thumbnail or later attachment', () => {
         const source = fieldSource(
             [

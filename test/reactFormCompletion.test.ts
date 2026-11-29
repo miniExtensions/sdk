@@ -958,6 +958,7 @@ it('a thrown or pending adapter is attempted once, never replayed, and reports n
 });
 it('hook start is idempotent, running reset replaces its deadline and callback replacement stays current', async (t) => {
     const f = await fixture(t);
+    t.mock.method(performance, 'now', () => Date.now());
     let countdown!: ReturnType<typeof useFormCompletionCountdown>;
     const calls: string[] = [];
     function Harness({ name }: { name: string }) {

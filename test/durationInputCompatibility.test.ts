@@ -108,3 +108,25 @@ it('keeps native seconds explicit and leaves display normalization to the existi
         '1:20.125'
     );
 });
+
+it('rounds tenths once before splitting the clock and keeps the original sign', () => {
+    for (const [seconds, expected] of [
+        ['0.96', '0:01.0'],
+        ['59.949', '0:59.9'],
+        ['59.95', '1:00.0'],
+        ['-59.96', '-1:00.0'],
+        ['3599.96', '1:00:00.0'],
+        ['-0.04', '-0:00.0'],
+        ['-0', '0:00.0'],
+        ['', ''],
+    ])
+        assert.equal(
+            getFormattedDuration(seconds, 'h:mm:ss.S', true),
+            expected
+        );
+    assert.equal(getFormattedDuration('59.96', 'h:mm:ss.SS', true), '0:59.96');
+    assert.equal(
+        getFormattedDuration('59.96', 'h:mm:ss.SSS', true),
+        '0:59.960'
+    );
+});

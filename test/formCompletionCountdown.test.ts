@@ -154,6 +154,69 @@ it('effect disconnect/reconnect preserves the deadline without reviving a retire
     time.tick(0);
     assert.equal(calls, 1);
 });
+
+it('default countdown reconnects at the original elapsed deadline after a wall-clock rollback', (t) => {
+    const time = clock();
+    let wallClockRollback = 0;
+    t.mock.method(
+        Date,
+        'now',
+        () =>
+            1_800_000_000_000 +
+            Math.floor(time.adapter.now()) -
+            wallClockRollback
+    );
+    t.mock.method(performance, 'now', time.adapter.now);
+    const schedule = t.mock.method(
+        globalThis,
+        'setTimeout',
+        time.adapter.setTimeout
+    );
+    t.mock.method(globalThis, 'clearTimeout', time.adapter.clearTimeout);
+
+    for (const [rollback, fraction] of [
+        [0, 0],
+        [3_600_000, 0],
+        [3_600_000, 0.5],
+    ]) {
+        wallClockRollback = 0;
+        const completions: number[] = [];
+        const startedAt = time.adapter.now();
+        const countdown = createFormCompletionCountdown({
+            onComplete: () => completions.push(time.adapter.now()),
+        });
+        const detach = countdown.attach();
+        countdown.start(3);
+        time.tick(1000 + fraction);
+        detach();
+        assert.equal(time.pending(), 0);
+
+        wallClockRollback = rollback;
+        const schedulesBeforeAttach = schedule.mock.callCount();
+        const detachReconnected = countdown.attach();
+        assert.deepEqual(
+            schedule.mock.calls
+                .slice(schedulesBeforeAttach)
+                .map((call) => call.arguments[1]),
+            [2000, 1000]
+        );
+        const detachCurrent = countdown.attach();
+        detach();
+        detachReconnected();
+        time.tick(1999);
+        assert.deepEqual(completions, []);
+        time.tick(1);
+        assert.deepEqual(completions, [startedAt + 3000 + fraction]);
+
+        detachCurrent();
+        countdown.retire();
+        countdown.attach();
+        assert.equal(time.pending(), 0);
+        time.tick(3_600_000);
+        assert.deepEqual(completions, [startedAt + 3000 + fraction]);
+    }
+});
+
 it('distinct controller mounts each own a lifecycle even for the same record', () => {
     const time = clock();
     let calls = 0;

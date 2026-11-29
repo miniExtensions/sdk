@@ -143,7 +143,12 @@ function SortDialog({
         const focusId = wantedFocus.current;
         if (focusId === null) return;
         wantedFocus.current = null;
-        const node = dialog.current?.ownerDocument.getElementById(focusId);
+        // The dialog can be mounted inside a shadow root.
+        const node = Array.from(
+            dialog.current?.querySelectorAll<HTMLElement>(
+                'select[id], button[id]'
+            ) ?? []
+        ).find((control) => control.id === focusId);
         if (node && !node.matches(':disabled')) node.focus();
         else if (add.current && !add.current.disabled) add.current.focus();
         else done.current?.focus();

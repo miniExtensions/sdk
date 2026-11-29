@@ -1388,6 +1388,79 @@ it('parses recognized plain Markdown into actual heading and strong nodes with e
     assert.equal(ref.current, editor);
 });
 
+for (const start of [8, 10]) {
+    it(`preserves a plain-text ordered list starting at ${start} through draft reload`, async (t) => {
+        const f = await completeRichTextFixture(t);
+        const ref = createRef<NativeRichTextEditorHandle>();
+        const writes: string[] = [];
+        const text = `${start}. Inspect\n${start + 1}. Publish`;
+        await f.render(h(ControlledCompleteEditor, { editorRef: ref, writes }));
+        const { view } = await f.editor(ref);
+        await f.select(view, 1);
+        const browserWindow: Window = f.window;
+        const event = new browserWindow.Event('paste', { cancelable: true });
+        Object.defineProperty(event, 'clipboardData', {
+            value: {
+                types: ['text/plain'],
+                files: [],
+                items: [],
+                getData: (type: string) => (type === 'text/plain' ? text : ''),
+            },
+        });
+        await act(async () => {
+            assert.equal(
+                view.pasteText(text, event as unknown as ClipboardEvent),
+                true
+            );
+        });
+        const assertList = (element: HTMLElement) => {
+            const list = element.querySelector('ol');
+            assert.ok(list, 'Pasted text should render an ordered list');
+            assert.equal(list.getAttribute('start'), String(start));
+            assert.deepEqual(
+                Array.from(list.children, (item) => item.textContent),
+                ['Inspect', 'Publish']
+            );
+        };
+        assertList(view.dom);
+        assert.equal(writes.length, 1);
+        const stored = writes[0];
+        assert.equal(stored?.trim(), text);
+        await f.render(
+            h(ControlledCompleteEditor, {
+                key: 'reload',
+                editorRef: ref,
+                writes,
+                initial: stored,
+            })
+        );
+        const reloaded = (await f.editor(ref)).view;
+        assert.notEqual(reloaded, view);
+        assertList(reloaded.dom);
+        assert.equal(writes.length, 1);
+    });
+}
+
+it('preserves number-bearing prose and one numbered line as plain clipboard text', async (t) => {
+    const f = await completeRichTextFixture(t);
+    for (const text of [
+        'Release version 10. Publish when ready.',
+        '10. Inspect',
+    ]) {
+        const ref = createRef<NativeRichTextEditorHandle>();
+        const writes: string[] = [];
+        await f.render(
+            h(ControlledCompleteEditor, { key: text, editorRef: ref, writes })
+        );
+        const { view } = await f.editor(ref);
+        await f.select(view, 1);
+        await f.paste(view, { 'text/plain': text });
+        assert.equal(view.dom.textContent, text);
+        assert.equal(view.dom.querySelector('ol'), null);
+        assert.equal(writes.length, 1);
+    }
+});
+
 it('leaves native HTML clipboard parsing intact while explicit VSCode Markdown overrides ordinary HTML', async (t) => {
     const f = await completeRichTextFixture(t);
     const refs = [
@@ -1968,6 +2041,67 @@ for (const { name, text, code } of [
         assert.equal(writes.length, 1);
     });
 }
+
+it('keeps literal code backslashes distinct from an empty line or paragraph sentinel', async (t) => {
+    const f = await completeRichTextFixture(t);
+    const ref = createRef<NativeRichTextEditorHandle>();
+    const writes: string[] = [];
+    const withBackslash = '```\nalpha\n\\\nomega\n```\n\nSample prose';
+    const withoutBackslash = withBackslash.replace('\n\\\n', '\n\n');
+    const render = (value: string) =>
+        f.render(
+            h(CompleteRichTextEditor, {
+                ref,
+                value,
+                onValueChange: (stored) => writes.push(stored),
+            })
+        );
+    await render(withBackslash);
+    const { view } = await f.editor(ref);
+    assert.equal(view.state.doc.firstChild?.textContent, 'alpha\n\\\nomega');
+    assert.deepEqual(writes, []);
+    await act(async () => {
+        view.dispatch(
+            view.state.tr.insertText('!', view.state.doc.content.size - 1)
+        );
+    });
+    assert.deepEqual(writes, [`${withBackslash}!`]);
+    await render(writes[0]!);
+    assert.equal((await f.editor(ref)).view, view);
+
+    await render(`${withoutBackslash}!`);
+    const replacement = (await f.editor(ref)).view;
+    assert.notEqual(replacement, view);
+    assert.equal(
+        replacement.state.doc.firstChild?.textContent,
+        'alpha\n\nomega'
+    );
+    await act(async () => {
+        replacement.dispatch(
+            replacement.state.tr.insertText('\\', 1 + 'alpha\n'.length)
+        );
+    });
+    assert.deepEqual(writes, [`${withBackslash}!`, `${withBackslash}!`]);
+    await render(writes[1]!);
+    assert.equal((await f.editor(ref)).view, replacement);
+
+    await act(async () => {
+        const { doc, schema, tr } = replacement.state;
+        replacement.dispatch(
+            tr.insert(doc.firstChild!.nodeSize, schema.nodes.paragraph.create())
+        );
+    });
+    assert.equal(
+        (await f.editor(ref))
+            .value()
+            .split('\n')
+            .filter((line) => line === '\\').length,
+        2
+    );
+    assert.deepEqual(writes.slice(2), [
+        `${withBackslash.replace('\n\nSample prose', '\n\n\nSample prose')}!`,
+    ]);
+});
 
 it('refuses a captured paste handler after its document owner retires', async (t) => {
     const f = await completeRichTextFixture(t);

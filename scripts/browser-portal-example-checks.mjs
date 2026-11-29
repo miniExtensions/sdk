@@ -754,31 +754,239 @@ export async function checkBrowserPortalExample({
     });
     try {
         await check(
-            'formats physical Duration columns in the installed starter',
+            'formats physical DateTime columns across daylight saving in the installed starter',
+            async () => {
+                const portal = editablePortal();
+                portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig.disableInlineEdit = true;
+                const beforeJump = '2026-03-08T09:59:00Z';
+                const afterJump = '2026-03-08T10:00:00Z';
+                const records = [
+                    record('rec_one', 'Before jump'),
+                    record('rec_after', 'After jump'),
+                    record('rec_null', 'Null'),
+                    record('rec_omitted', 'Omitted'),
+                ];
+                [
+                    [beforeJump, 'Keep before'],
+                    [afterJump, 'Keep after'],
+                    [null, 'Keep null'],
+                    [undefined, 'Keep omitted'],
+                ].forEach(([value, neighbor], index) => {
+                    const fields = records[index].fields;
+                    if (value !== undefined) {
+                        fields.fld_fixed = value;
+                        fields.fld_client = value;
+                    }
+                    fields.fld_neighbor = neighbor;
+                    if (index === 0) fields.fld_masked = beforeJump;
+                });
+                const loaded = page(records);
+                const table = loaded.tableIdsToLinkedTableStates.tbl_children;
+                const dateTime = (timeZone) => ({
+                    type: 'dateTime',
+                    options: {
+                        dateFormat: { name: 'iso', format: 'YYYY-MM-DD' },
+                        timeFormat: { name: '24hour', format: 'HH:mm' },
+                        timeZone,
+                    },
+                });
+                const fields = [
+                    [
+                        'fld_fixed',
+                        'Los Angeles appointment',
+                        dateTime('America/Los_Angeles'),
+                    ],
+                    ['fld_client', 'Client appointment', dateTime('client')],
+                    [
+                        'fld_neighbor',
+                        'Neighbor',
+                        { type: 'singleLineText', options: null },
+                    ],
+                    [
+                        'fld_masked',
+                        'Masked appointment',
+                        dateTime('America/Los_Angeles'),
+                    ],
+                ];
+                for (const [id, name, config] of fields) {
+                    table.airtableFields.push({
+                        id,
+                        name,
+                        isComputed: false,
+                        config,
+                    });
+                    portal.payload.linkedRecordFieldIdToDetailFields.fld_children.push(
+                        {
+                            fieldId: id,
+                            fieldName: name,
+                            isHidden: false,
+                            miniExtConfig:
+                                id === 'fld_masked'
+                                    ? { obscurePassword: true }
+                                    : {},
+                            childFormField: null,
+                            fieldIsInEditingChildForm: false,
+                        }
+                    );
+                }
+                const source = structuredClone(loaded);
+                const h = await mount({
+                    portal,
+                    handlers: { list: () => loaded },
+                });
+                let submits = 0;
+                h.view.node.addEventListener('submit', () => submits++, true);
+                try {
+                    assert.deepEqual(h.calls, []);
+                    await h.click('Load records');
+                    assert.deepEqual(h.failures, []);
+                    assert.deepEqual(
+                        h.calls.map((call) => call.operation),
+                        ['list']
+                    );
+                    assert.deepEqual(h.handoffs, []);
+                    assert.deepEqual(loaded, source);
+                    assert.deepEqual(
+                        rowIds(h.view.node),
+                        records.map(({ id }) => id)
+                    );
+                    const headings = [
+                        ...h.view.node.querySelectorAll('thead th'),
+                    ].map((node) => node.textContent.trim());
+                    const columns = fields.map(([, name]) => {
+                        const column = headings.indexOf(name);
+                        assert.ok(
+                            column >= 0,
+                            'Missing installed DateTime fixture column ' + name
+                        );
+                        return column;
+                    });
+                    const cells = [
+                        ...h.view.node.querySelectorAll('tbody tr'),
+                    ].map((row) => {
+                        const children = [...row.querySelectorAll('td')];
+                        return columns.map((column) => {
+                            const cell = children[column];
+                            assert.equal(
+                                cell.querySelectorAll(
+                                    'input, textarea, select, button, [contenteditable]'
+                                ).length,
+                                0
+                            );
+                            return cell.textContent.trim();
+                        });
+                    });
+                    assert.equal(submits, 0);
+                    // UTC has its own fixed oracle. In other environments,
+                    // follow the installed native display-zone policy.
+                    const formatClientTime = (value) => {
+                        const { formatDateInputValue } = consumerRequire(
+                            '@miniextensions/sdk/ui'
+                        );
+                        return formatDateInputValue({
+                            airtableValue: value,
+                            airtableFieldConfig: dateTime('client'),
+                        });
+                    };
+                    const clientTimes =
+                        Intl.DateTimeFormat().resolvedOptions().timeZone ===
+                        'UTC'
+                            ? ['2026-03-08 09:59', '2026-03-08 10:00']
+                            : [beforeJump, afterJump].map(formatClientTime);
+                    assert.deepEqual(cells, [
+                        [
+                            '2026-03-08 01:59',
+                            clientTimes[0],
+                            'Keep before',
+                            '••••••••',
+                        ],
+                        [
+                            '2026-03-08 03:00',
+                            clientTimes[1],
+                            'Keep after',
+                            '••••••••',
+                        ],
+                        ['', '', 'Keep null', '••••••••'],
+                        ['', '', 'Keep omitted', '••••••••'],
+                    ]);
+                } finally {
+                    await h.dispose();
+                }
+            }
+        );
+        await check(
+            'formats physical Duration, Percent and Currency columns in the installed starter',
             async () => {
                 const portal = editablePortal();
                 const values = record('rec_one', 'Timed record', 3661);
                 values.fields.fld_elapsed = 3661;
                 values.fields.fld_minutes = 60;
+                values.fields.fld_percent_tenths = 0.126;
+                values.fields.fld_percent_whole = 0.126;
+                values.fields.fld_fraction = 0.126;
+                values.fields.fld_percent_zero = 0;
+                values.fields.fld_percent_masked = 0.875;
+                values.fields.fld_currency_chf = -1234.5678;
+                values.fields.fld_currency_eur = values.fields.fld_currency_chf;
+                values.fields.fld_currency_number =
+                    values.fields.fld_currency_chf;
+                values.fields.fld_currency_zero = 0;
+                values.fields.fld_currency_blank = null;
+                values.fields.fld_currency_masked = 1234.5678;
                 const loaded = page([values]);
                 const table = loaded.tableIdsToLinkedTableStates.tbl_children;
-                const source = structuredClone(
-                    table.recordIdsToAirtableRecords.rec_one.fields
-                );
                 const durations = [
                     ['fld_elapsed', 'Elapsed', 'h:mm:ss'],
                     ['fld_minutes', 'Minutes', 'h:mm'],
                     ['fld_blank', 'Blank duration', 'h:mm:ss'],
                 ];
-                for (const [id, name, durationFormat] of durations) {
+                const percents = [
+                    ['fld_percent_tenths', 'Tenths percent', 1],
+                    ['fld_percent_whole', 'Whole percent', 0],
+                    ['fld_percent_zero', 'Zero percent', 0],
+                    ['fld_percent_blank', 'Blank percent', 1],
+                    ['fld_percent_masked', 'Masked percent', 1],
+                ];
+                const currencies = [
+                    ['fld_currency_chf', 'CHF amount', 'CHF ', 2],
+                    ['fld_currency_eur', 'EUR amount', '€', 3],
+                    ['fld_currency_zero', 'Zero currency', 'CHF ', 2],
+                    ['fld_currency_blank', 'Blank currency', '€', 3],
+                    ['fld_currency_masked', 'Masked currency', '€', 3],
+                ];
+                const numericColumns = [
+                    ...durations.map(([id, name, durationFormat]) => [
+                        id,
+                        name,
+                        { type: 'duration', options: { durationFormat } },
+                    ]),
+                    ...percents.map(([id, name, precision]) => [
+                        id,
+                        name,
+                        { type: 'percent', options: { precision } },
+                    ]),
+                    ...currencies.map(([id, name, symbol, precision]) => [
+                        id,
+                        name,
+                        { type: 'currency', options: { symbol, precision } },
+                    ]),
+                    [
+                        'fld_fraction',
+                        'Fraction',
+                        { type: 'number', options: { precision: 0 } },
+                    ],
+                    [
+                        'fld_currency_number',
+                        'Same amount as Number',
+                        { type: 'number', options: { precision: 2 } },
+                    ],
+                ];
+                for (const [id, name, config] of numericColumns) {
                     table.airtableFields.push({
                         id,
                         name,
                         isComputed: false,
-                        config: {
-                            type: 'duration',
-                            options: { durationFormat },
-                        },
+                        config,
                     });
                     portal.payload.linkedRecordFieldIdToDetailFields.fld_children.push(
                         {
@@ -787,9 +995,14 @@ export async function checkBrowserPortalExample({
                             isHidden: false,
                             childFormField: null,
                             fieldIsInEditingChildForm: false,
+                            ...(id === 'fld_percent_masked' ||
+                            id === 'fld_currency_masked'
+                                ? { miniExtConfig: { obscurePassword: true } }
+                                : {}),
                         }
                     );
                 }
+                const source = structuredClone(loaded);
                 const h = await mount({
                     portal,
                     handlers: { list: () => loaded },
@@ -801,10 +1014,8 @@ export async function checkBrowserPortalExample({
                         h.calls.map((call) => call.operation),
                         ['list']
                     );
-                    assert.deepEqual(
-                        table.recordIdsToAirtableRecords.rec_one.fields,
-                        source
-                    );
+                    assert.deepEqual(h.failures, []);
+                    assert.deepEqual(loaded, source);
                     assert.deepEqual(rowIds(h.view.node), ['rec_one']);
                     const tableNode = h.view.node.querySelector('table');
                     const headings = [
@@ -820,6 +1031,18 @@ export async function checkBrowserPortalExample({
                         'Minutes',
                         'Count',
                         'Blank duration',
+                        'Tenths percent',
+                        'Whole percent',
+                        'Fraction',
+                        'Zero percent',
+                        'Blank percent',
+                        'Masked percent',
+                        'CHF amount',
+                        'EUR amount',
+                        'Same amount as Number',
+                        'Zero currency',
+                        'Blank currency',
+                        'Masked currency',
                     ].map((name) => {
                         const index = headings.indexOf(name);
                         assert.ok(
@@ -837,6 +1060,18 @@ export async function checkBrowserPortalExample({
                         '0:01',
                         '3661',
                         '',
+                        '12.6%',
+                        '13%',
+                        '0.126',
+                        '0%',
+                        '',
+                        '••••••••',
+                        '-CHF 1,234.57',
+                        '-€1,234.568',
+                        '-1234.5678',
+                        'CHF 0.00',
+                        '',
+                        '••••••••',
                     ]);
                 } finally {
                     await h.dispose();

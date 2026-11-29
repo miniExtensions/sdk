@@ -4670,7 +4670,7 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
             const formSaveIdentityProof = await checkFormSaveIdentityConsumer({
                 consumerDirectory: temporaryDirectory,
             });
-            assert.equal(formSaveIdentityProof, 34);
+            assert.equal(formSaveIdentityProof, 36);
             console.log(
                 `Installed Form Save response identity: ${formSaveIdentityProof} ESM/CJS checkpoints passed; synthetic transport only.`
             );
@@ -5059,7 +5059,7 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
     await stop();
     assert.equal(gridProof.profiles.length, 4);
     assert.equal(gridProof.dateTimeCases, 8);
-    assert.equal(gridProof.tests, 92);
+    assert.equal(gridProof.tests, 96);
     assert.equal(gridProof.textCellTests, 24);
     assert.equal(gridProof.multilineCellTests, 20);
     assert.equal(gridProof.ratingCellTests, 32);
@@ -5122,7 +5122,7 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
         typescriptBin: require.resolve('typescript/bin/tsc'),
     });
     await stop();
-    assert.equal(visitorQueryProof.tests, 376);
+    assert.equal(visitorQueryProof.tests, 400);
     console.log(
         'Installed Portal visitor Sort, Search, view buttons and quick/advanced Filter qualification passed.',
         visitorQueryProof
@@ -5132,7 +5132,7 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
         typescriptBin: require.resolve('typescript/bin/tsc'),
     });
     await stop();
-    assert.equal(galleryProof.tests, 92);
+    assert.equal(galleryProof.tests, 112);
     console.log(
         'Installed Portal Gallery React18/19 ESM/CJS/types/SSR/styles and source lifecycle assertions passed.',
         galleryProof

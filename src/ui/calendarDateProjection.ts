@@ -125,14 +125,16 @@ export function projectCalendarRecordPickerDays<
     clientTimeZone?: string;
 }): ReadonlyMap<string, readonly RecordType[]> {
     const days = new Map<string, RecordType[]>();
-    const first = moment.utc(`${args.queryMonth}-01`, 'YYYY-MM-DD', true);
+    // The picker grid looks up days by ASCII ISO key in every display locale.
+    const dayFormat = 'YYYY-MM-DD';
+    const first = moment.utc(`${args.queryMonth}-01`, dayFormat, 'en', true);
     if (!first.isValid() || args.startField == null || args.endField == null)
         return days;
     const compareTimes =
         getCalendarFieldResultConfig(args.startField).type === 'dateTime' &&
         getCalendarFieldResultConfig(args.endField).type === 'dateTime';
-    const firstDay = first.format('YYYY-MM-DD');
-    const lastDay = first.clone().endOf('month').format('YYYY-MM-DD');
+    const firstDay = first.format(dayFormat);
+    const lastDay = first.clone().endOf('month').format(dayFormat);
     for (const record of args.records) {
         const startValue = record.fields[args.startField.id];
         const endValue = record.fields[args.endField.id];
@@ -150,20 +152,22 @@ export function projectCalendarRecordPickerDays<
         });
         if (start == null || end == null) continue;
         if (compareTimes && end.isBefore(start)) continue;
-        const startDay = start.format('YYYY-MM-DD');
-        const endDay = end.format('YYYY-MM-DD');
+        const startDay = start.locale('en').format(dayFormat);
+        const endDay = end.locale('en').format(dayFormat);
         const cursor = moment.utc(
             startDay < firstDay ? firstDay : startDay,
-            'YYYY-MM-DD',
+            dayFormat,
+            'en',
             true
         );
         const last = moment.utc(
             endDay > lastDay ? lastDay : endDay,
-            'YYYY-MM-DD',
+            dayFormat,
+            'en',
             true
         );
         for (; cursor.isSameOrBefore(last); cursor.add(1, 'days')) {
-            const key = cursor.format('YYYY-MM-DD');
+            const key = cursor.format(dayFormat);
             const values = days.get(key);
             if (values == null) days.set(key, [record]);
             else values.push(record);

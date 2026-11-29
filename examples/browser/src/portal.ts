@@ -31,7 +31,15 @@ import {
     type PortalCollectionCriteria,
     type PortalOwnerScope,
 } from '@miniextensions/sdk/portals';
-import { getFormattedDuration } from '@miniextensions/sdk/formulas';
+import {
+    formatAirtablePrimitive,
+    getFormattedDuration,
+} from '@miniextensions/sdk/formulas';
+import {
+    formatDateInputValue,
+    getSelectFieldPolicy,
+    isDateFieldNativeValue,
+} from '@miniextensions/sdk/ui';
 import { button, element, labeled } from './dom.js';
 import { createLinkedPickerPresentation } from './linkedPickerPresentation.js';
 import {
@@ -1533,6 +1541,73 @@ export const createPortalView = (options: {
                                     config.options.durationFormat,
                                     true
                                 );
+                            }
+                            if (
+                                (config.type === AirtableFieldType.PERCENT ||
+                                    config.type ===
+                                        AirtableFieldType.CURRENCY) &&
+                                typeof value === 'number' &&
+                                Number.isFinite(value)
+                            ) {
+                                return formatAirtablePrimitive({
+                                    value,
+                                    airtableFieldConfig: config,
+                                    fieldName: recordField.name,
+                                });
+                            }
+                            if (
+                                config.type === AirtableFieldType.DATE_TIME &&
+                                !recordField.isComputed &&
+                                typeof value === 'string' &&
+                                isDateFieldNativeValue(config.type, value)
+                            ) {
+                                return formatDateInputValue({
+                                    airtableValue: value,
+                                    airtableFieldConfig: config,
+                                });
+                            }
+                            if (
+                                config.type ===
+                                    AirtableFieldType.MULTIPLE_SELECTS &&
+                                !recordField.isComputed
+                            ) {
+                                if (value == null) return '';
+                                if (
+                                    !Array.isArray(value) ||
+                                    Array.from(value).some(
+                                        (name) =>
+                                            typeof name !== 'string' ||
+                                            name === ''
+                                    )
+                                )
+                                    return 'Value unavailable';
+                                if (value.length === 0) return '';
+                                const { options } = getSelectFieldPolicy({
+                                    fieldType: config.type,
+                                    airtableField: { ...recordField, config },
+                                    miniExtConfig:
+                                        column.displayConfig ?? undefined,
+                                } as RuntimeFieldSchema);
+                                const labels = new Map(
+                                    options.map(({ value, label }) => [
+                                        value,
+                                        label,
+                                    ])
+                                );
+                                return value
+                                    .map((name) => labels.get(name) ?? name)
+                                    .join(', ');
+                            }
+                            if (
+                                config.type ===
+                                    AirtableFieldType.SINGLE_COLLABORATOR &&
+                                !recordField.isComputed
+                            ) {
+                                const name =
+                                    isObject(value) && 'name' in value
+                                        ? value.name
+                                        : undefined;
+                                return typeof name === 'string' ? name : '';
                             }
                             return displayValue(value);
                         },

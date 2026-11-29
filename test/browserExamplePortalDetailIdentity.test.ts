@@ -503,6 +503,134 @@ describe('actual starter exact seven peer Portal detail diagnostics', () => {
 });
 
 describe('Portal row summaries use returned display policy', () => {
+    it('formats physical Percent and Currency cells without changing stored values', async (test) => {
+        const returned = listPage();
+        const state = returned.tableIdsToLinkedTableStates[tableId]!;
+        const francs = {
+            type: AirtableFieldType.CURRENCY,
+            options: { symbol: 'CHF', precision: 2 },
+        } as const;
+        const euros = {
+            type: AirtableFieldType.CURRENCY,
+            options: { symbol: '€', precision: 3 },
+        } as const;
+        const columns = [
+            { id: 'fld_tenths', name: 'Tenths', precision: 1, value: 0.126 },
+            { id: 'fld_whole', name: 'Whole', precision: 0, value: 0.126 },
+            { id: 'fld_number', name: 'Number', value: 0.126 },
+            { id: 'fld_zero', name: 'Zero', precision: 0, value: 0 },
+            { id: 'fld_blank', name: 'Blank', precision: 1, value: null },
+            {
+                id: 'fld_masked',
+                name: 'Masked',
+                precision: 1,
+                value: 0.875,
+                masked: true,
+            },
+            { id: 'fld_chf', name: 'CHF', config: francs, value: 12.345 },
+            { id: 'fld_eur', name: 'EUR', config: euros, value: 12.345 },
+            { id: 'fld_raw_amount', name: 'Raw amount', value: 12.345 },
+            { id: 'fld_chf_zero', name: 'Zero CHF', config: francs, value: 0 },
+            {
+                id: 'fld_eur_blank',
+                name: 'Blank EUR',
+                config: euros,
+                value: null,
+            },
+            {
+                id: 'fld_masked_eur',
+                name: 'Masked EUR',
+                config: euros,
+                value: 98.765,
+                masked: true,
+            },
+            {
+                id: 'fld_text_amount',
+                name: 'Raw text amount',
+                config: francs,
+                value: '12.345',
+            },
+        ];
+        state.airtableFields = columns.map(
+            ({ id, name, precision, config }): RuntimeAirtableField => {
+                const field = { ...physicalField(), id, name };
+                if (config) return { ...field, config };
+                return precision === undefined
+                    ? {
+                          ...field,
+                          config: {
+                              type: AirtableFieldType.NUMBER,
+                              options: { precision: 0 },
+                          },
+                      }
+                    : {
+                          ...field,
+                          config: {
+                              type: AirtableFieldType.PERCENT,
+                              options: { precision },
+                          },
+                      };
+            }
+        );
+        state.recordIdsToAirtableRecords[recordId]!.fields = Object.fromEntries(
+            columns.map(({ id, value }) => [id, value])
+        );
+        returned.customViewDetailFields!.fld_children = columns.map(
+            ({ id, name, masked }) => ({
+                ...detailField(),
+                fieldId: id,
+                fieldName: name,
+                childFormField: null,
+                fieldIsInEditingChildForm: false,
+                miniExtConfig: masked ? { obscurePassword: true } : {},
+            })
+        );
+        const before = structuredClone(returned);
+        const fixture = await mount(test, returned);
+        const node: HTMLElement = fixture.view.node;
+        const table = node.querySelector('table');
+        assert.ok(table);
+        assert.deepEqual(
+            Array.from(
+                table.querySelectorAll('thead th'),
+                (cell) => cell.textContent
+            ),
+            [...columns.map(({ name }) => name), 'Actions']
+        );
+        assert.deepEqual(fixture.routes, [
+            'fetchRecordsForLinkedTableOnPortal',
+        ]);
+        assert.deepEqual(fixture.saves, []);
+        assert.deepEqual(returned, before);
+        const cells = Array.from(table.querySelectorAll('tbody td')).slice(
+            0,
+            columns.length
+        );
+        assert.deepEqual(
+            cells.map((cell) =>
+                Array.from(cell.childNodes)
+                    .filter((node) => node.nodeType === 3)
+                    .map((node) => node.textContent)
+                    .join('')
+            ),
+            [
+                '12.6%',
+                '13%',
+                '0.126',
+                '0%',
+                '',
+                '••••••••',
+                'CHF12.35',
+                '€12.345',
+                '12.345',
+                'CHF0.00',
+                '',
+                '••••••••',
+                '12.345',
+            ]
+        );
+    });
+
     const cases: {
         name: string;
         config: unknown;

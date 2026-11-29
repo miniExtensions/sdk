@@ -1,4 +1,4 @@
-import { createElement as h, useId, type ReactNode } from 'react';
+import { createElement as h, Fragment, useId, type ReactNode } from 'react';
 import {
     captureReadonlyPrintDocument,
     type ReadonlyPrintCapture,
@@ -18,6 +18,7 @@ import { PersonBadge } from './PersonBadge.js';
 import { RecoverableImage } from './RecoverableImage.js';
 import {
     fieldPresentationDescribedBy,
+    hasFieldDescription,
     type FieldPresentationComposition,
 } from './fieldPresentation.js';
 
@@ -468,6 +469,10 @@ function Field({
     context: Context;
     path: string;
 }): ReactNode {
+    const tooltipDescription =
+        field.description?.placement === 'tooltip' ? field.description : null;
+    const diagramUrl = tooltipDescription?.imageUrl?.trim();
+    const tooltipHtml = tooltipDescription?.html;
     return h(CompleteFormFieldPresentation, {
         title: field.title,
         fieldName: field.fieldName,
@@ -489,12 +494,37 @@ function Field({
         error: field.error,
         className: 'mx-sdk-print-field',
         children: (composition) =>
-            h(Facet, {
-                facet: field.facet,
-                context: { ...context, semanticTitle: field.semanticTitle },
-                path,
-                composition,
-            }),
+            h(
+                Fragment,
+                null,
+                diagramUrl
+                    ? h(RecoverableImage, {
+                          className:
+                              'mx-sdk-field-description-image mx-sdk-print-tooltip-image',
+                          sources: [diagramUrl],
+                          alt: '',
+                          loading: 'lazy',
+                          renderFallback: () => null,
+                      })
+                    : null,
+                typeof tooltipHtml === 'string' &&
+                    hasFieldDescription(tooltipHtml)
+                    ? h(
+                          'div',
+                          {
+                              className:
+                                  'mx-sdk-field-description mx-sdk-field-description-text mx-sdk-print-tooltip-text',
+                          },
+                          h(CompleteQuillHTMLRenderer, { html: tooltipHtml })
+                      )
+                    : null,
+                h(Facet, {
+                    facet: field.facet,
+                    context: { ...context, semanticTitle: field.semanticTitle },
+                    path,
+                    composition,
+                })
+            ),
     });
 }
 

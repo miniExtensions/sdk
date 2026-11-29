@@ -10,6 +10,7 @@ import {
 import { createServer } from 'node:http';
 import { basename, join, resolve } from 'node:path';
 import { build } from 'esbuild';
+import { expect } from 'playwright/test';
 import { assertBrowserInputs } from './package-checks.mjs';
 
 const dateFilterContext = {
@@ -254,11 +255,12 @@ let ownerToken = 1;
 const intents = [];
 const otherIntents = [];
 let visible = choices;
+let viewBadgeDescription;
 function renderViews() {
     viewRoot.render(h(StrictMode, null, h(PortalVisitorViewButtons, {
         views: visible, selectedViewId: selection, ownerToken,
         testId: 'view-owner-' + ownerToken,
-        unnamedViewLabel: 'Vue sans nom', groupLabel: 'Primary views',
+        unnamedViewLabel: 'Vue sans nom', groupLabel: 'Primary views', viewBadgeDescription,
         onSelect(id) {
             intents.push(id);
             selection = id;
@@ -275,6 +277,11 @@ renderViews();
 globalThis.viewButtonsFixture = {
     summary: () => ({ intents, otherIntents, submits }),
     narrow(n) { visible = choices.slice(0, n); renderViews(); },
+    setBadge(showBadge, description) {
+        visible = visible.map((view) => view.id === 'grid' ? {...view, showBadge} : view);
+        viewBadgeDescription = description;
+        renderViews();
+    },
     replaceOwner(token) { ownerToken = token; renderViews(); },
     unmount() { viewRoot.unmount(); otherViewRoot.unmount(); },
 };
@@ -331,8 +338,12 @@ let filterFrame = {
             setting: {fieldType: 'singleSelect', type: 'is', idOrName: {type: 'id', id: 'status'}, value: 'red'}}],
     }, {
         id: 'labels', name: 'Labels',
-        operators: [{label: 'Any of', operand: {kind: 'choices', choices: quickChoices},
-            setting: {fieldType: 'multipleSelects', type: 'hasAnyOf', idOrName: {type: 'id', id: 'labels'}, value: []}}],
+        operators: [
+            {label: 'Has any of', operand: {kind: 'choices', choices: quickChoices},
+                setting: {fieldType: 'multipleSelects', type: 'hasAnyOf', idOrName: {type: 'id', id: 'labels'}, value: []}},
+            {label: 'Has all of', operand: {kind: 'choices', choices: quickChoices.slice(0, 3)},
+                setting: {fieldType: 'multipleSelects', type: 'hasAllOf', idOrName: {type: 'id', id: 'labels'}, value: []}},
+        ],
     }, ...dateOperators.map((operator) => ({
         id: operator.setting.idOrName.id, name: operator.label,
         operators: [{...operator, operand: {kind: 'date', dateFormat: 'D/M/YYYY'}}],
@@ -377,6 +388,14 @@ globalThis.filterFixture = {
     seedTitleOperator() {
         const criteria = {logicalOperator: 'and', conditions: [
             {id: 'saved-title', type: 'singleCondition', setting: currentTitle},
+            {id: 'sibling', type: 'singleCondition', setting: dateOperators[0].setting},
+        ]};
+        publishFilter({...filterFrame, stamp: {...filterFrame.stamp, generation: filterFrame.stamp.generation + 1}, criteria, effectiveSettings: {}});
+        return criteria;
+    },
+    seedChoiceOperator(value) {
+        const criteria = {logicalOperator: 'and', conditions: [
+            {id: 'saved-labels', type: 'singleCondition', setting: {fieldType: 'multipleSelects', type: 'hasAnyOf', idOrName: {type: 'id', id: 'labels'}, value}},
             {id: 'sibling', type: 'singleCondition', setting: dateOperators[0].setting},
         ]};
         publishFilter({...filterFrame, stamp: {...filterFrame.stamp, generation: filterFrame.stamp.generation + 1}, criteria, effectiveSettings: {}});
@@ -797,6 +816,69 @@ async function checkFilter(page) {
     });
     assert.equal(afterOperatorChange.outcomes.at(-1).type, 'allocated');
     assert.equal(afterOperatorChange.submits, 0);
+
+    const choiceRow = dialog.locator('li').first();
+    const choiceOperator = choiceRow.getByRole('combobox', {
+        name: 'Operator',
+    });
+    const choiceValue = choiceRow.getByRole('listbox', { name: 'Value' });
+    const selectedLabels = () =>
+        choiceValue.evaluate((select) =>
+            Array.from(select.selectedOptions, (option) => option.text)
+        );
+    const validChoices = ['Blue', 'Red'];
+    const validSeed = await page.evaluate(() =>
+        globalThis.filterFixture.seedChoiceOperator(['blue', 'red'])
+    );
+    const beforeChoices = await summary();
+    await open();
+    assert.equal(await choiceOperator.inputValue(), 'hasAnyOf');
+    assert.deepEqual((await selectedLabels()).sort(), validChoices);
+    await choiceOperator.selectOption('hasAllOf');
+    assert.deepEqual((await selectedLabels()).sort(), validChoices);
+    await choiceOperator.selectOption('hasAnyOf');
+    assert.deepEqual((await selectedLabels()).sort(), validChoices);
+    assert.deepEqual((await summary()).commands, beforeChoices.commands);
+    await done.press('Enter');
+    await closed(beforeChoices.outcomes.length + 1);
+    assert.deepEqual((await summary()).commands, beforeChoices.commands);
+    assert.deepEqual((await summary()).outcomes.at(-1), { type: 'unchanged' });
+
+    const assertChoiceCommit = async (seed, labels, orderedIds) => {
+        const before = await summary();
+        await open();
+        await choiceOperator.selectOption('hasAllOf');
+        assert.deepEqual((await selectedLabels()).sort(), labels);
+        assert.deepEqual((await summary()).commands, before.commands);
+        assert.equal((await summary()).submits, 0);
+        await done.press('Enter');
+        await closed(before.outcomes.length + 1);
+        const after = await summary();
+        const [condition, sibling] = seed.conditions;
+        assert.equal(after.commands.length, before.commands.length + 1);
+        assert.deepEqual(after.commands.at(-1).criteria, {
+            ...seed,
+            conditions: [
+                {
+                    ...condition,
+                    setting: {
+                        ...condition.setting,
+                        type: 'hasAllOf',
+                        value: orderedIds,
+                    },
+                },
+                sibling,
+            ],
+        });
+        assert.equal(after.outcomes.at(-1).type, 'allocated');
+        assert.equal(after.submits, 0);
+    };
+    await assertChoiceCommit(validSeed, validChoices, ['blue', 'red']);
+    const invalidSeed = await page.evaluate(() =>
+        globalThis.filterFixture.seedChoiceOperator(['blue', 'yellow'])
+    );
+    await assertChoiceCommit(invalidSeed, [], []);
+
     await page.evaluate(() => globalThis.filterFixture.unmount());
     assert.equal((await summary()).listeners, 0);
     return {
@@ -811,12 +893,13 @@ async function checkFilter(page) {
         heldQuick,
         date,
         textOperatorRetainedOperand: true,
+        choiceOperatorRetainedOperand: true,
         focusRestored: true,
         cleanup: 'completed',
     };
 }
 
-async function checkViewButtons(page) {
+async function checkViewButtons(page, evidence) {
     const root = page.getByRole('group', { name: 'Primary views' });
     const other = page.getByRole('group', { name: 'Other views' });
     await root.waitFor();
@@ -905,6 +988,56 @@ async function checkViewButtons(page) {
         await second.evaluate((button) => button === document.activeElement),
         true
     );
+    const badge = second.locator('.me-portal-visitor-view-button__badge');
+    const original = await second.elementHandle();
+    const beforeBadgeUpdates = await summary();
+    const verifyBadge = async (description) => {
+        await expect(second).toHaveAccessibleName('Vue sans nom');
+        await expect(second).toHaveAccessibleDescription(description);
+        await expect(badge).toHaveCount(description === '' ? 0 : 1);
+        assert.equal(await second.getAttribute('aria-pressed'), 'true');
+        assert.equal(
+            await second.evaluate(
+                (button, originalButton) =>
+                    button === originalButton &&
+                    button === document.activeElement,
+                original
+            ),
+            true
+        );
+    };
+    const setBadge = (showBadge, description) =>
+        page.evaluate(
+            ({ showBadge, description }) =>
+                globalThis.viewButtonsFixture.setBadge(showBadge, description),
+            { showBadge, description }
+        );
+    const descriptions = {
+        default: 'Flagged view',
+        cleared: '',
+        localized: 'Vue signalée',
+    };
+    try {
+        await verifyBadge(descriptions.default);
+        await setBadge(false);
+        await verifyBadge(descriptions.cleared);
+        await setBadge(true, descriptions.localized);
+        await verifyBadge(descriptions.localized);
+        await expect(first).toHaveAccessibleDescription('');
+        await expect(
+            other.getByRole('button', { name: 'Vue sans nom', exact: true })
+        ).toHaveAccessibleDescription(descriptions.default);
+        assert.deepEqual(await summary(), beforeBadgeUpdates);
+        evidence.viewButtonBadges = {
+            descriptions,
+            sameFocusedButton: true,
+            pressed: true,
+            callbacks: 0,
+        };
+    } finally {
+        await original.dispose();
+    }
+
     await page.keyboard.press('Space');
     assert.deepEqual((await summary()).intents, ['grid']);
     await page.keyboard.press('Tab');
@@ -1323,7 +1456,7 @@ export async function checkPortalVisitorSortBrowser({
         });
         await page.goto(origin);
         if (includeViewButtons)
-            evidence.viewButtons = await checkViewButtons(page);
+            evidence.viewButtons = await checkViewButtons(page, evidence);
         const summary = () =>
             page.evaluate(() => globalThis.sortFixture.summary());
         const trigger = page.getByRole('button', { name: 'Sort', exact: true });

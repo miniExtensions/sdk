@@ -1507,6 +1507,9 @@ const renderForm = (page: FormLoadedResult): void => {
             const choice = element('input');
             choice.placeholder = 'New choice name';
             choice.setAttribute('aria-label', 'New choice name');
+            choice.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter') event.preventDefault();
+            });
             const creator = bindingOwner?.selectChoice(
                 fieldId,
                 { journal: recovery, scope, loadVersion },
@@ -1621,6 +1624,7 @@ const renderForm = (page: FormLoadedResult): void => {
             const search = element('input');
             search.placeholder = 'Search available linked records';
             const choices = element('div', undefined, 'choice-list');
+            const renderedChoiceIds = new Set<string>();
             let offset: string | null = null;
             let generation = 0;
             let requestVersion = 0;
@@ -1636,6 +1640,7 @@ const renderForm = (page: FormLoadedResult): void => {
                     offset = null;
                     currentLoader = null;
                     choices.replaceChildren();
+                    renderedChoiceIds.clear();
                     finder.hidden = true;
                     bindingOwner?.field(fieldId).selection?.cancel();
                 }
@@ -1708,6 +1713,7 @@ const renderForm = (page: FormLoadedResult): void => {
                 requestVersion += 1;
                 offset = null;
                 choices.replaceChildren();
+                renderedChoiceIds.clear();
                 moreButton.disabled = true;
                 if (bindingOwner != null) {
                     bindingOwner.setLinkedLoader(fieldId, (request) => {
@@ -1830,6 +1836,7 @@ const renderForm = (page: FormLoadedResult): void => {
                         );
                         offset = result.offset;
                         for (const record of result.records) {
+                            if (renderedChoiceIds.has(record.id)) continue;
                             const choice = element('input');
                             choice.type = 'checkbox';
                             const selectedValue = control.read();
@@ -1905,6 +1912,7 @@ const renderForm = (page: FormLoadedResult): void => {
                             );
                             if (!accepted()) return;
                             choices.append(labeled(caption, choice));
+                            renderedChoiceIds.add(record.id);
                         }
                         moreButton.disabled = offset == null;
                         status(
@@ -1917,6 +1925,11 @@ const renderForm = (page: FormLoadedResult): void => {
             moreButton.disabled = true;
             search.addEventListener('input', () => {
                 if (canStartFinder()) resetChoices();
+            });
+            search.addEventListener('keydown', (event) => {
+                if (event.key !== 'Enter' || event.isComposing) return;
+                event.preventDefault();
+                fetchOptions(false);
             });
             conditionalFilters = createConditionalLinkedFilters({
                 schema,
@@ -2756,6 +2769,11 @@ const renderForm = (page: FormLoadedResult): void => {
         return true;
     };
     if (manualPages && bindingOwner != null) {
+        const fieldTitles = new Map(
+            bindingOwner.controller
+                .getState()
+                .fields.map(({ fieldId, title }) => [fieldId, title])
+        );
         formPages = createFormPageOwner({
             fields: bindingOwner,
             isCurrent: () => ownsLinkedRender() && !formRetired,
@@ -2812,7 +2830,7 @@ const renderForm = (page: FormLoadedResult): void => {
                         request.draft.data,
                         linkedSnapshot,
                         dateContext,
-                        { formatReadOnlyPercent: true }
+                        { formatReadOnlyPercent: true, formatCurrency: true }
                     );
                     const clientDateZoneRequired = rows.some(({ fieldId }) => {
                         const config =
@@ -2943,8 +2961,10 @@ const renderForm = (page: FormLoadedResult): void => {
                 const title =
                     problem.fieldId == null
                         ? 'Form'
-                        : (page.payload.fieldIdsToSchemas[problem.fieldId]
-                              ?.airtableField.name ?? 'Field');
+                        : (fieldTitles.get(problem.fieldId) ??
+                          page.payload.fieldIdsToSchemas[problem.fieldId]
+                              ?.airtableField.name ??
+                          'Field');
                 pageProblems.append(
                     element(
                         'li',
@@ -3364,7 +3384,7 @@ const renderForm = (page: FormLoadedResult): void => {
                 snapshot.data,
                 linkedSnapshot,
                 dateContext,
-                { formatReadOnlyPercent: true }
+                { formatReadOnlyPercent: true, formatCurrency: true }
             );
             const clientDateZoneRequired = rows.some(({ fieldId }) => {
                 const config =

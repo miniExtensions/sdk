@@ -203,50 +203,73 @@ async function checkMountedRollup(container, trigger) {
         options: { linkedTableId: 'tblLinked' },
     };
     const links = Object.freeze(['rec12345678901234', 'Supplied label']);
-    const linkedInput = (value) => ({
-        ...rollupInput(value, linkedResult, 'Related'),
-        unavailableLinkedRecordPlaceholder: 'Unavailable',
-    });
-    const linked = linkedInput(links);
-    const linkedDescriptor = linked.rows[0].fields[1];
-    let linkedFormatterCalls = 0;
-    const empty = await readControl(linkedInput([]));
-    const custom = await readControl({
-        ...linked,
-        formatField({ field, value }) {
-            if (field.name !== 'Related') return value;
-            linkedFormatterCalls++;
-            assert.equal(field, linkedDescriptor.field);
-            assert.equal(value, linkedDescriptor.value);
-            return 'Host-formatted links';
-        },
-    });
-    const linkDownload = await clickMountedCSV(
-        container, trigger, linked, 'Synthetic Rollup links.csv'
-    );
-    const linkedRecords = {
-        ...linkDownload,
-        rows: linkDownload.csv.map(parseRows),
-        empty,
-        custom,
-        linkedFormatterCalls,
-        hiddenReads,
+    const checkLinkedRollup = async (cohort, filename) => {
+        const linkedInput = (value) => {
+            const input = rollupInput(value, linkedResult, 'Related');
+            return {
+                ...input,
+                admission: { ...input.admission, cohort },
+                unavailableLinkedRecordPlaceholder: 'Unavailable',
+            };
+        };
+        const linked = linkedInput(links);
+        const projectedRows = await readControl(linked);
+        const linkedDescriptor = linked.rows[0].fields[1];
+        let linkedFormatterCalls = 0;
+        const empty = await readControl(linkedInput([]));
+        const custom = await readControl({
+            ...linked,
+            formatField({ field, value }) {
+                if (field.name !== 'Related') return value;
+                linkedFormatterCalls++;
+                assert.equal(field, linkedDescriptor.field);
+                assert.equal(value, linkedDescriptor.value);
+                return 'Host-formatted links';
+            },
+        });
+        const linkDownload = await clickMountedCSV(container, trigger, linked, filename);
+        const receipt = {
+            ...linkDownload,
+            projectedRows,
+            rows: linkDownload.csv.map(parseRows),
+            empty,
+            custom,
+            linkedFormatterCalls,
+            hiddenReads,
+        };
+        assert.deepEqual(receipt, {
+            outcome: { status: 'delivered' },
+            blobs: 1,
+            createdUrls: ['blob:synthetic'],
+            filenames: [filename],
+            revoked: ['blob:synthetic'],
+            csv: ['Company,Related\nAcme,"Unavailable, Supplied label"\n'],
+            projectedRows: [['Company', 'Related'], ['Acme', 'Unavailable, Supplied label']],
+            rows: [[['Company', 'Related'], ['Acme', 'Unavailable, Supplied label']]],
+            empty: [['Company', 'Related'], ['Acme', '']],
+            custom: [['Company', 'Related'], ['Acme', 'Host-formatted links']],
+            linkedFormatterCalls: 1,
+            hiddenReads: 0,
+            alert: null,
+        }, cohort + ' must export the linked Rollup without exposing opaque IDs');
+        return receipt;
     };
-    assert.deepEqual(linkedRecords, {
-        outcome: { status: 'delivered' },
-        blobs: 1,
-        createdUrls: ['blob:synthetic'],
-        filenames: ['Synthetic Rollup links.csv'],
-        revoked: ['blob:synthetic'],
-        csv: ['Company,Related\nAcme,"Unavailable, Supplied label"\n'],
-        rows: [[['Company', 'Related'], ['Acme', 'Unavailable, Supplied label']]],
-        empty: [['Company', 'Related'], ['Acme', '']],
-        custom: [['Company', 'Related'], ['Acme', 'Host-formatted links']],
-        linkedFormatterCalls: 1,
-        hiddenReads: 0,
-        alert: null,
-    });
-    return { ...actual, linkedRecords };
+    const linkedRecords = await checkLinkedRollup('portal-grid', 'Synthetic Rollup links.csv');
+    let networkRequests = 0;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => {
+        networkRequests++;
+        throw new Error('Unexpected linked Rollup lookup');
+    };
+    try {
+        const formLinkedRecords = await checkLinkedRollup(
+            'form-linked-grid', 'Synthetic Form-linked Rollup.csv'
+        );
+        assert.equal(networkRequests, 0);
+        return { ...actual, linkedRecords, formLinkedRecords: { ...formLinkedRecords, networkRequests } };
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
 }
 
 async function checkMountedFormulaLinks(container, trigger) {

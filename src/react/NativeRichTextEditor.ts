@@ -63,6 +63,7 @@ type NativeCallbackBinding = { attachment?: NativeAttachment };
 
 type NativeRichTextEditorWithSerializationProps = NativeRichTextEditorProps & {
     serialization?: {
+        load: typeof convertStoredRichTextToEditorMarkdown;
         convert: typeof convertEditorValueToStoredRichText;
         normalize: typeof normalizeRichTextForComparison;
     };
@@ -80,6 +81,7 @@ export const NativeRichTextEditorWithSerialization = forwardRef<
     NativeRichTextEditorWithSerializationProps
 >(function NativeRichTextEditor(props, forwardedRef) {
     const {
+        load = convertStoredRichTextToEditorMarkdown,
         convert = convertEditorValueToStoredRichText,
         normalize = normalizeRichTextForComparison,
     } = props.serialization ?? {};
@@ -201,9 +203,7 @@ export const NativeRichTextEditorWithSerialization = forwardRef<
         : props.renderEditor(
               {
                   ref: attachEditor,
-                  defaultValue: convertStoredRichTextToEditorMarkdown(
-                      props.value
-                  ),
+                  defaultValue: load(props.value),
                   readOnly: props.readOnly ?? false,
                   placeholder: props.placeholder ?? '',
                   onChange: handleChange,

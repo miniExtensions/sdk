@@ -314,12 +314,16 @@ export const createAddressAutocompleteControl = (
         )
             requests.retry(value);
     };
+    const dismissOutside = (event: MouseEvent): void => {
+        if (!list.hidden && !event.composedPath().includes(element)) retire();
+    };
     input.addEventListener('input', typed);
     input.addEventListener('compositionstart', startComposition);
     input.addEventListener('compositionend', endComposition);
     input.addEventListener('keydown', keydown);
     clear.addEventListener('click', clearValue);
     retry.addEventListener('click', retryRead);
+    document.addEventListener('click', dismissOutside, true);
     return {
         element,
         input,
@@ -355,6 +359,7 @@ export const createAddressAutocompleteControl = (
             input.removeEventListener('keydown', keydown);
             clear.removeEventListener('click', clearValue);
             retry.removeEventListener('click', retryRead);
+            document.removeEventListener('click', dismissOutside, true);
             input.disabled = true;
             clear.disabled = true;
             retry.disabled = true;

@@ -10,7 +10,10 @@ import {
     TextSelection,
     theme,
 } from '../../vendor/rich-markdown-editor/sdk-runtime.js';
-import { serializeEditorRichText } from '../forms/richTextSerialization.js';
+import {
+    loadEditorRichText,
+    serializeEditorRichText,
+} from '../forms/richTextSerialization.js';
 import { GeneralPasteHandlerExtension } from './completeRichTextPaste.js';
 import type {
     NativeRichTextEditorHandle,
@@ -26,30 +29,37 @@ const inheritedTheme = {
 
 const markdownTokenizer = markdownIt();
 
-function convertRichTextEditorValue(value: string): string {
-    if (!value.includes('\n\\\n') || !/```|~~~/.test(value))
-        return serializeEditorRichText(value);
-
+function fencedCodeAt(
+    value: string
+): ((offset: number) => boolean) | undefined {
+    if (!/```|~~~/.test(value)) return;
     const lineStarts = [0];
     for (const match of value.matchAll(/\r\n?|\n/g))
         lineStarts.push(match.index + match[0].length);
-    const codeBackslashes = new Set<number>();
+    const fences: { start: number; end: number }[] = [];
     for (const token of markdownTokenizer.parse(value, {})) {
         if (token.type !== 'fence' || token.map == null) continue;
         const [start, end] = token.map;
-        for (let line = start + 1; line < end; line++) {
-            const offset = lineStarts[line];
-            if (value[offset] === '\\') codeBackslashes.add(offset);
-        }
+        fences.push({
+            start: lineStarts[start + 1] ?? value.length,
+            end: lineStarts[end] ?? value.length,
+        });
     }
-    // A blank paragraph and a literal backslash in a code fence serialize to
-    // the same sequence. Only the paragraph is an editor artifact.
-    return serializeEditorRichText(value, (offset) =>
-        codeBackslashes.has(offset)
-    );
+    if (fences.length === 0) return;
+    return (offset) =>
+        fences.some(({ start, end }) => offset >= start && offset < end);
+}
+
+function convertRichTextEditorValue(value: string): string {
+    return serializeEditorRichText(value, fencedCodeAt(value));
 }
 
 export const richTextEditorSerialization = {
+    load(value: string | null | undefined): string {
+        return value == null
+            ? ''
+            : loadEditorRichText(value, fencedCodeAt(value));
+    },
     convert: convertRichTextEditorValue,
     normalize(value: string | null | undefined): string {
         return value == null

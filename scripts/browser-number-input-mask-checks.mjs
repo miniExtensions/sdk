@@ -78,6 +78,62 @@ async function checkNumberCaret(page, origin, evidence) {
     }
 }
 
+async function checkCustomNumberMask(page, origin, evidence) {
+    const cases = [];
+    evidence.custom = { cases };
+    for (const mask of [
+        'obscurePassword',
+        'maskPasswordOnLoginScreen',
+        'none',
+    ]) {
+        await page.goto(origin);
+        await page.evaluate(
+            (flag) => window.numberInputMaskProbe.mountForm(flag),
+            mask
+        );
+        const read = () =>
+            page.evaluate(() => window.formNumberProbe.snapshot());
+        const result = { mask, initial: await read() };
+        cases.push(result);
+        try {
+            const masked = mask !== 'none';
+            const presentation = {
+                type: masked ? 'password' : 'text',
+                textSecurity: masked ? 'disc' : 'none',
+                value: '1234',
+            };
+            assert.deepEqual(result.initial.pair.stock, presentation);
+            assert.deepEqual(result.initial.pair.custom, presentation);
+            assert.equal(result.initial.native, 1234);
+            assert.deepEqual(result.initial.saves, []);
+            const custom = page.locator(
+                '[data-number-renderer="custom"] input'
+            );
+            await custom.press('ControlOrMeta+A');
+            await custom.pressSequentially('5678');
+            result.edited = await read();
+            assert.equal(result.edited.pair.stock.value, '5678');
+            assert.equal(result.edited.pair.custom.value, '5678');
+            assert.equal(result.edited.native, 5678);
+            assert.equal(result.edited.trusted, true);
+            assert.deepEqual(result.edited.saves, []);
+            await page
+                .getByRole('button', { name: 'Save', exact: true })
+                .click();
+            await page.waitForFunction(
+                () => window.formNumberProbe.snapshot().saves.length === 1
+            );
+            result.saved = await read();
+            assert.deepEqual(result.saved.saves, [5678]);
+            assert.deepEqual(result.saved.pair.dirty, [['fld_number']]);
+            assert.deepEqual(result.saved.requests, []);
+        } finally {
+            await page.evaluate(() => window.formNumberProbe.destroy());
+        }
+    }
+    evidence.custom.status = 'passed';
+}
+
 // Native keyboard input is essential: assigning/filling a number input cannot
 // represent Chrome's nonempty invalid editing buffer with value === ''.
 export async function checkNumberInputMaskBrowser({
@@ -121,25 +177,28 @@ export async function checkNumberInputMaskBrowser({
     try {
         const root = realpathSync(consumer);
         directory = mkdtempSync(join(root, '.number-input-mask-'));
-        evidence.starterSources = ['fields.ts', 'dom.ts', 'privacy.ts'].map(
-            (name) => {
-                const installed = join(
-                    root,
-                    'node_modules/@miniextensions/sdk/examples/browser/src',
-                    name
-                );
-                const copied = join(directory, name);
-                const bytes = readFileSync(installed);
-                writeFileSync(copied, bytes);
-                assert.deepEqual(readFileSync(copied), bytes);
-                return {
-                    installed: relative(root, installed),
-                    copied: relative(root, copied),
-                    bytes: bytes.length,
-                    sha256: hash(bytes),
-                };
-            }
-        );
+        evidence.starterSources = [
+            'fields.ts',
+            'dom.ts',
+            'privacy.ts',
+            'customFieldRenderer.ts',
+        ].map((name) => {
+            const installed = join(
+                root,
+                'node_modules/@miniextensions/sdk/examples/browser/src',
+                name
+            );
+            const copied = join(directory, name);
+            const bytes = readFileSync(installed);
+            writeFileSync(copied, bytes);
+            assert.deepEqual(readFileSync(copied), bytes);
+            return {
+                installed: relative(root, installed),
+                copied: relative(root, copied),
+                bytes: bytes.length,
+                sha256: hash(bytes),
+            };
+        });
         const loaded = portalRecipeFixtures.makeForm({
             childExtensionInfo: { accessType: { type: 'create' } },
         });
@@ -164,6 +223,7 @@ export async function checkNumberInputMaskBrowser({
 import { AirtableFieldType } from '@miniextensions/sdk';
 import { createFormFieldBindings } from '@miniextensions/sdk/forms';
 import { fieldControl, mountBoundFormField } from './fields.ts';
+import { mountCustomField } from './customFieldRenderer.ts';
 let control, input, config, changes, inputs;
 const requests = [];
 window.fetch = async (...args) => { requests.push(String(args[0])); throw Error('Unexpected Number transport'); };
@@ -179,14 +239,24 @@ const mount = (flag, masked) => {
     input.addEventListener('input', event => inputs.push({trusted:event.isTrusted,value:input.value,badInput:input.validity.badInput,type:input.type}));
     return snapshot();
 };
-const mountForm = () => {
+const mountForm = (mask) => {
     control.destroy();
     const loaded = ${JSON.stringify(loaded)};
+    const schema = loaded.payload.fieldIdsToSchemas.fld_number;
+    if (mask) {
+        schema.miniExtConfig.obscurePassword = mask === 'obscurePassword';
+        schema.miniExtConfig.maskPasswordOnLoginScreen = mask === 'maskPasswordOnLoginScreen';
+        loaded.payload.formRecord.data.fld_number = 1234;
+        loaded.payload.formFieldIdsWithUnsavedChanges = [];
+        loaded.payload.urlPrefilledFieldIds = [];
+    }
     const saves = [];
+    const dirty = [];
     let saveError = false;
     const owner = createFormFieldBindings({
         client: { getSession: () => ({}), forms: { save: async (request) => {
             saves.push(request.formRecord.data.fld_number);
+            if (mask) dirty.push(request.formFieldIdsWithUnsavedChanges);
             return { type: 'error', formValidationErrors: [], formErrors: {} };
         } } },
         loaded,
@@ -195,10 +265,14 @@ const mountForm = () => {
         saveOptions: { captchaVal: null, isComputeMode: false, context: { type: 'direct-url' }, searchQuery: {}, conditionalLinkedRecordFieldIdsToFilteringValues: {} },
     });
     const binding = owner.field('fld_number');
-    const field = mountBoundFormField(binding, loaded.payload.fieldIdsToSchemas.fld_number, () => {});
+    const field = mountBoundFormField(binding, schema, () => {});
     const input = field.node.querySelector('input');
+    const custom = mask ? mountCustomField(binding, document) : null;
+    if (custom) custom.node.dataset.numberRenderer = 'custom';
+    const customInput = custom?.node.querySelector('input');
     let trusted = false;
     input.addEventListener('input', (event) => { trusted = event.isTrusted; });
+    customInput?.addEventListener('input', (event) => { trusted = event.isTrusted; });
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = 'Save';
@@ -206,13 +280,17 @@ const mountForm = () => {
         try { await owner.save(); }
         catch { saveError = true; }
     });
-    document.querySelector('main').replaceChildren(field.node, button);
+    document.querySelector('main').replaceChildren(field.node, ...(custom ? [custom.node] : []), button);
+    const describe = (control) => ({
+        type: control.type, value: control.value, textSecurity: getComputedStyle(control).webkitTextSecurity,
+    });
     window.formNumberProbe = {
         snapshot: () => ({ value: input.value, start: input.selectionStart, end: input.selectionEnd,
             focused: document.activeElement === input, trusted, native: binding.getSnapshot().value,
-            valid: binding.scalar.getState().valid, saves: [...saves], saveError, requests: [...requests] }),
+            valid: binding.scalar.getState().valid, saves: [...saves], saveError, requests: [...requests],
+            ...(customInput ? { pair: { stock: describe(input), custom: describe(customInput), dirty: [...dirty] } } : {}) }),
         reset: () => binding.setValue(null),
-        destroy: () => { field.destroy(); owner.destroy(); },
+        destroy: () => { field.destroy(); custom?.destroy(); owner.destroy(); },
     };
 };
 window.numberInputMaskProbe = {
@@ -411,6 +489,8 @@ mount('obscurePassword', false);
             );
         evidence.phase = 'stock Form Number caret';
         await checkNumberCaret(page, origin, evidence);
+        evidence.phase = 'custom Form Number masking';
+        await checkCustomNumberMask(page, origin, evidence);
         assert.deepEqual(evidence.unexpectedRequests, []);
         assert.deepEqual(evidence.pageErrors, []);
         evidence.status = 'passed';

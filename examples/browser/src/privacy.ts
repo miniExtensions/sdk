@@ -8,3 +8,31 @@ export const hasMaskedValuePolicy = (config: unknown): boolean => {
     }
     return false;
 };
+import {
+    AirtableFieldType,
+    type RuntimeFieldSchema,
+} from '@miniextensions/sdk';
+
+export const numericInputType = <Unmasked extends 'number' | 'text'>(
+    config: RuntimeFieldSchema['miniExtConfig'],
+    unmasked: Unmasked
+): 'password' | Unmasked =>
+    config != null &&
+    // Unknown defined mask flags must not silently expose a Number value.
+    // Only false and an absent/undefined flag explicitly leave it unmasked.
+    (('obscurePassword' in config &&
+        config.obscurePassword !== undefined &&
+        config.obscurePassword !== false) ||
+        ('maskPasswordOnLoginScreen' in config &&
+            config.maskPasswordOnLoginScreen !== undefined &&
+            config.maskPasswordOnLoginScreen !== false))
+        ? 'password'
+        : unmasked;
+
+export const boundNumberInputType = (
+    schema: RuntimeFieldSchema | undefined
+): 'password' | 'text' =>
+    schema?.fieldType === AirtableFieldType.NUMBER &&
+    schema.airtableField.config.type === AirtableFieldType.NUMBER
+        ? numericInputType(schema.miniExtConfig, 'text')
+        : 'text';

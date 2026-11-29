@@ -143,6 +143,8 @@ export type FormHeaderDisplayInput = {
     };
     logo?: FormDisplaySource;
     isChildForm?: boolean;
+    /** The host is rendering a direct public root Form. */
+    isRootPublicForm?: boolean;
     preview?: { showPlaceholders: boolean; showFieldSources: boolean };
 };
 export function resolveFormFooterDescription(input: {
@@ -161,7 +163,8 @@ export function projectFormHeader(input: FormHeaderDisplayInput): {
         title: resolveTitle(
             input.title,
             input.extensionName,
-            !input.isChildForm &&
+            input.isRootPublicForm === true &&
+                !input.isChildForm &&
                 !input.preview?.showPlaceholders &&
                 !input.preview?.showFieldSources
         ),

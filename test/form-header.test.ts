@@ -141,6 +141,7 @@ describe('complete Form display source selection', () => {
             projectFormHeader({
                 title: source,
                 extensionName: 'Extension',
+                isRootPublicForm: true,
                 isChildForm: true,
             }).title,
             ''

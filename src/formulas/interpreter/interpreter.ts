@@ -624,6 +624,12 @@ export default class Interpreter implements Visitor<AirtablePrimitive> {
             case 'VALUE': {
                 const value = convertedArgs[0];
                 if (typeof value !== 'string') throw new FormulaRuntimeError();
+                if (
+                    !this.options.legacyRuntime &&
+                    /^\$\d+(?:\.\d+)?$/.test(value)
+                ) {
+                    return Number(value.slice(1));
+                }
                 return Number(value);
             }
             case 'DATETIME_FORMAT': {
@@ -635,7 +641,11 @@ export default class Interpreter implements Visitor<AirtablePrimitive> {
             case 'WEEKDAY': {
                 const date = unconvertedArgs[0];
                 if (!this.isDateOrString(date)) throw new FormulaRuntimeError();
-                return moment.utc(date).isoWeekday() % 7;
+                const isoDay = moment.utc(date).isoWeekday();
+                const startsOnMonday =
+                    !this.options.legacyRuntime &&
+                    unconvertedArgs[1] === 'Monday';
+                return startsOnMonday ? isoDay - 1 : isoDay % 7;
             }
             case 'TODAY': {
                 return moment().format('YYYY-MM-DD');

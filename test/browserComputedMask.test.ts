@@ -387,3 +387,115 @@ describe('starter readonly computed masking', () => {
             assert.equal(control.read(), 'Public replacement');
         });
 });
+
+describe('starter read-only Barcode presentation', () => {
+    const cases = [
+        {
+            name: 'direct root',
+            root: true,
+            masked: false,
+            hide: false,
+            value: { text: '004', type: 'code128' },
+            displayed: '004',
+        },
+        {
+            name: 'masked direct root',
+            root: true,
+            masked: true,
+            hide: false,
+            value: { text: '004', type: 'code128' },
+            displayed: '••••••••',
+        },
+        {
+            name: 'blank direct root',
+            root: true,
+            masked: false,
+            hide: true,
+            value: { text: '  ', type: 'code128' },
+            displayed: '',
+        },
+        {
+            name: 'non-root generic',
+            root: false,
+            masked: false,
+            hide: false,
+            value: { text: '004', type: 'code128' },
+            displayed: JSON.stringify(
+                { text: '004', type: 'code128' },
+                null,
+                2
+            ),
+        },
+    ] as const;
+
+    for (const scene of cases) {
+        it(`preserves native data in a ${scene.name} control`, async (test) => {
+            const { window, mountBoundFormField } = await environment(test);
+            const loaded = loadedForm();
+            loaded.payload.formRecord = {
+                type: 'edit',
+                tableId: 'table_projects',
+                recordId: 'record_barcode_fixture',
+                data: loaded.payload.formRecord.data,
+            };
+            // Older wire responses can carry the shared mask flag on Barcode.
+            const config = {
+                readOnly: true,
+                hideFieldIfEmpty: true,
+                ...(scene.masked ? { obscurePassword: true } : {}),
+            };
+            const barcode: RuntimeFieldSchema = {
+                fieldType: 'barcode',
+                airtableField: {
+                    id: 'fld_barcode',
+                    name: 'Barcode',
+                    description: null,
+                    isComputed: false,
+                    isPrimaryField: false,
+                    config: { type: 'barcode', options: null },
+                },
+                miniExtConfig: config,
+            };
+            loaded.payload.fieldIdsInForm.push('fld_barcode');
+            loaded.payload.fieldIdsToSchemas.fld_barcode = barcode;
+            loaded.payload.formRecord.data.fld_barcode = scene.value;
+            const owner = createFormFieldBindings({
+                client: createMiniExtensionsClient({
+                    apiOrigin: 'https://sdk.example.test',
+                    fetch: async () =>
+                        assert.fail(
+                            'Read-only presentation attempted a request.'
+                        ),
+                }),
+                loaded,
+                saveOptions: formSaveOptions(),
+                getScope: () => ({
+                    ownerId: 'barcode-presentation',
+                    revision: 0,
+                }),
+            });
+            const binding = owner.field('fld_barcode');
+            const initial = owner.controller.getState().draft;
+            const control = mountBoundFormField(
+                binding,
+                barcode,
+                () => assert.fail('Read-only presentation changed the draft.'),
+                undefined,
+                undefined,
+                undefined,
+                scene.root
+            );
+            test.after(() => {
+                control.destroy();
+                owner.destroy();
+            });
+            window.document.body.append(control.node);
+            const value = control.node.querySelector('textarea');
+            assert.equal(value?.value, scene.displayed);
+            assert.equal(control.node.hidden, scene.hide);
+            assert.equal(control.editable, false);
+            assert.deepEqual(control.read(), scene.value);
+            assert.deepEqual(owner.controller.getState().draft, initial);
+        });
+    }
+});

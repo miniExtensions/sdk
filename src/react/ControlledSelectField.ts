@@ -16,6 +16,7 @@ import {
 import { RadioInput } from './RadioInput.js';
 import { renderReadOnlyEmptyValue } from './CompleteReadOnlyTextField.js';
 import {
+    findUniqueCanonicalSelectChoice,
     publishDeferredSelectChoice,
     type PendingSelectChoice,
 } from '../ui/selectDeferredChoice.js';
@@ -362,20 +363,43 @@ function SelectControl(props: ControlProps): ReactNode {
     const query = normalizeFormSearch
         ? state.text.normalize('NFC')
         : state.text;
-    const found = state.text
+    let found = state.text
         ? (fuse?.search(query).map((result) => result.item) ?? [])
         : candidates;
     const normalized = state.text.trim().toLowerCase();
-    const showCreate =
+    const canCreate =
         canAdd &&
         props.allowAddingNewOptions &&
         props.publishMetadata &&
-        normalized.length > 0 &&
-        !props.choices.some((choice) =>
+        normalized.length > 0;
+    const matchesConfiguredChoice =
+        canCreate &&
+        props.choices.some((choice) =>
             [choice.name, label(choice)].some(
                 (value) => value.trim().toLowerCase() === normalized
             )
         );
+    const canonicalChoice =
+        nativeFormEditable && canCreate && !matchesConfiguredChoice
+            ? findUniqueCanonicalSelectChoice(props.choices, state.text)
+            : undefined;
+    const canonicalCandidate =
+        canonicalChoice == null
+            ? undefined
+            : candidates.find((choice) => choice.name === canonicalChoice.name);
+    if (
+        canonicalCandidate != null &&
+        found[0]?.name !== canonicalCandidate.name
+    ) {
+        found = [
+            canonicalCandidate,
+            ...found.filter(
+                (choice) => choice.name !== canonicalCandidate.name
+            ),
+        ];
+    }
+    const showCreate =
+        canCreate && !matchesConfiguredChoice && canonicalChoice == null;
     const resolveActiveIndex = (active: typeof state.active) => {
         if (active === addChoice) return showCreate ? found.length : -1;
         return typeof active === 'string'

@@ -31,13 +31,48 @@ export type CompleteFormPageNavigationProps = {
     className?: string;
 };
 
-export type FormPageKeyboardFocus = {
-    button: HTMLButtonElement;
-    direction: 'next' | 'back';
-} | null;
+export type FormPageKeyboardFocus =
+    | { button: HTMLButtonElement; direction: 'next' }
+    | {
+          button: HTMLButtonElement;
+          direction: 'back';
+          fields: HTMLDivElement | null;
+      }
+    | null;
 
 export const FormPageKeyboardFocusContext: Context<FormPageKeyboardFocus> =
     createContext<FormPageKeyboardFocus>(null);
+
+const nonAnswerInputTypes = new Set([
+    'hidden',
+    'button',
+    'submit',
+    'reset',
+    'image',
+]);
+
+function firstEditableAnswer(fields: HTMLDivElement | null) {
+    if (!fields?.isConnected) return undefined;
+    return Array.from(
+        fields.querySelectorAll<
+            HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+        >('input, select, textarea')
+    ).find((field) => {
+        if (
+            nonAnswerInputTypes.has(field.type) ||
+            field.tabIndex < 0 ||
+            field.matches(':disabled, [readonly], [aria-readonly="true"]') ||
+            field.closest(
+                '[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"]'
+            ) ||
+            field.getClientRects().length === 0
+        )
+            return false;
+        const visibility =
+            field.ownerDocument.defaultView?.getComputedStyle(field).visibility;
+        return visibility !== 'hidden' && visibility !== 'collapse';
+    });
+}
 
 /** Complete progress, current title and HTML description without a second page index. */
 export function CompleteFormPageNavigation({
@@ -62,7 +97,6 @@ export function CompleteFormPageNavigation({
     useCommitEffect(() => {
         const before = previous.current;
         previous.current = { activePageIndex, keyboardFocus };
-        const destination = heading.current;
         const movedInRequestedDirection =
             keyboardFocus?.direction === 'back'
                 ? activePageIndex < before.activePageIndex
@@ -70,15 +104,15 @@ export function CompleteFormPageNavigation({
         // Consume the request on this commit, even when validation keeps the
         // current page. A later page or visibility update cannot reuse it.
         if (
-            !destination ||
             !keyboardFocus ||
             keyboardFocus === before.keyboardFocus ||
             !movedInRequestedDirection ||
-            activePage?.hidden ||
+            !activePage ||
+            activePage.hidden ||
             canSelectTitle
         )
             return;
-        const document = destination.ownerDocument;
+        const document = keyboardFocus.button.ownerDocument;
         const active = document.activeElement;
         // Next can become Save, and Back disappears on the first page.
         if (
@@ -86,9 +120,18 @@ export function CompleteFormPageNavigation({
             (active === document.body &&
                 (keyboardFocus.direction === 'next' ||
                     !keyboardFocus.button.isConnected))
-        )
-            destination.focus({ preventScroll: true });
-    }, [activePageIndex, activePage?.hidden, canSelectTitle, keyboardFocus]);
+        ) {
+            const destination =
+                heading.current ??
+                (keyboardFocus.direction === 'back' &&
+                activePageIndex === 0 &&
+                activePage.title == null &&
+                activePage.description == null
+                    ? firstEditableAnswer(keyboardFocus.fields)
+                    : undefined);
+            destination?.focus({ preventScroll: true });
+        }
+    }, [activePageIndex, activePage, canSelectTitle, keyboardFocus]);
 
     if (
         !activePage ||

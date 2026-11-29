@@ -162,7 +162,11 @@ function UrlDraft(props: AttachmentUrlInputProps) {
                     setError(null);
                 },
                 onKeyDown(event) {
-                    if (event.key !== 'Enter' || event.nativeEvent.isComposing)
+                    if (
+                        event.key !== 'Enter' ||
+                        event.nativeEvent.isComposing ||
+                        event.nativeEvent.keyCode === 229
+                    )
                         return;
                     event.preventDefault();
                     event.stopPropagation();

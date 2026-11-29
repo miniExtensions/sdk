@@ -136,6 +136,7 @@ function renderItem(item: FormCompositionItem): ReactElement {
 export function CompleteFormComposition<CaptchaOptions = unknown>(
     props: CompleteFormCompositionProps<CaptchaOptions>
 ): ReactElement {
+    const fields = useRef<HTMLDivElement>(null);
     const keyboardClick = useRef<{
         button: HTMLButtonElement;
         event: MouseEvent;
@@ -223,7 +224,11 @@ export function CompleteFormComposition<CaptchaOptions = unknown>(
                         event.detail === 0 &&
                         button.ownerDocument.activeElement === button
                     )
-                        setKeyboardFocus({ direction: 'back', button });
+                        setKeyboardFocus({
+                            direction: 'back',
+                            button,
+                            fields: fields.current,
+                        });
                     back.onClick?.(event);
                 },
                 className: back.className,
@@ -268,6 +273,7 @@ export function CompleteFormComposition<CaptchaOptions = unknown>(
             h(
                 'div',
                 {
+                    ref: fields,
                     className: [
                         'mx-sdk-form-composition__fields',
                         props.fieldsClassName,

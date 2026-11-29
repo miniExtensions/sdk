@@ -18,6 +18,7 @@ import { PersonBadge } from './PersonBadge.js';
 import { RecoverableImage } from './RecoverableImage.js';
 import {
     fieldPresentationDescribedBy,
+    hasFieldDescription,
     type FieldPresentationComposition,
 } from './fieldPresentation.js';
 
@@ -468,10 +469,10 @@ function Field({
     context: Context;
     path: string;
 }): ReactNode {
-    const diagramUrl =
-        field.description?.placement === 'tooltip'
-            ? field.description.imageUrl?.trim()
-            : null;
+    const tooltipDescription =
+        field.description?.placement === 'tooltip' ? field.description : null;
+    const diagramUrl = tooltipDescription?.imageUrl?.trim();
+    const tooltipHtml = tooltipDescription?.html;
     return h(CompleteFormFieldPresentation, {
         title: field.title,
         fieldName: field.fieldName,
@@ -505,6 +506,17 @@ function Field({
                           loading: 'lazy',
                           renderFallback: () => null,
                       })
+                    : null,
+                typeof tooltipHtml === 'string' &&
+                    hasFieldDescription(tooltipHtml)
+                    ? h(
+                          'div',
+                          {
+                              className:
+                                  'mx-sdk-field-description mx-sdk-field-description-text mx-sdk-print-tooltip-text',
+                          },
+                          h(CompleteQuillHTMLRenderer, { html: tooltipHtml })
+                      )
                     : null,
                 h(Facet, {
                     facet: field.facet,

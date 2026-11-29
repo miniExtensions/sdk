@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+    projectFormHeader,
     resolveFormDisplayText,
     resolveFormHeaderTitle,
     resolveFormLogo,
@@ -93,6 +94,68 @@ describe('complete Form display source selection', () => {
             assert.equal(
                 resolveFormDisplayText(source),
                 value == null ? null : ''
+            );
+        }
+    });
+
+    it('uses only the current physical Single collaborator for the title fallback', () => {
+        const emailOnly = {
+            id: 'usr_email_only',
+            name: '',
+            email: 'selected@example.invalid',
+        };
+        const named = {
+            id: 'usr_named',
+            name: 'Selected person',
+            email: 'named@example.invalid',
+        };
+        const field: AirtableField = {
+            id: 'fld_owner',
+            name: 'Case owner',
+            config: {
+                type: AirtableFieldType.SINGLE_COLLABORATOR,
+                options: {
+                    choices: [
+                        { ...emailOnly, email: 'choice@example.invalid' },
+                        named,
+                    ],
+                },
+            },
+        };
+        for (const [value, expected] of [
+            [emailOnly, emailOnly.email],
+            [named, named.name],
+            [{ ...emailOnly, email: '' }, ''],
+            [undefined, ''],
+            [null, ''],
+        ] as const) {
+            assert.equal(
+                resolveFormHeaderTitle(fieldSource(value, field), 'Extension'),
+                expected
+            );
+        }
+
+        const source = fieldSource(emailOnly, field);
+        assert.equal(resolveFormDisplayText(source), '');
+        assert.equal(
+            projectFormHeader({
+                title: source,
+                extensionName: 'Extension',
+                isRootPublicForm: true,
+                isChildForm: true,
+            }).title,
+            ''
+        );
+        for (const excluded of [
+            { ...field, isComputed: true },
+            { ...field, config: { type: AirtableFieldType.CREATED_BY } },
+        ] satisfies AirtableField[]) {
+            assert.equal(
+                resolveFormHeaderTitle(
+                    fieldSource(emailOnly, excluded),
+                    'Extension'
+                ),
+                ''
             );
         }
     });

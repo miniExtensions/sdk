@@ -125,6 +125,54 @@ it('distinguishes missing, valid blank and restored dynamic titles in one mounte
     }
 });
 
+it('renders the Single collaborator email only in a direct public root Form', () => {
+    const title = dynamicSource(
+        { id: 'usr_email_only', name: '', email: 'selected@example.invalid' },
+        {
+            id: 'fld_owner',
+            name: 'Case owner',
+            config: { type: AirtableFieldType.SINGLE_COLLABORATOR },
+        }
+    );
+    const authoring = renderToStaticMarkup(
+        h(CompleteFormHeader, {
+            ...defaults,
+            title,
+            isRootPublicForm: false,
+            preview,
+        })
+    );
+    assert.match(authoring, /Title from Airtable: Case owner/);
+    assert.doesNotMatch(authoring, /<h1|selected@example\.invalid/);
+
+    // The host passes this options object even for public visitors.
+    const flagsOff = { showPlaceholders: false, showFieldSources: false };
+    const publicForm = renderToStaticMarkup(
+        h(CompleteFormHeader, {
+            ...defaults,
+            title,
+            isRootPublicForm: true,
+            preview: flagsOff,
+        })
+    );
+    assert.match(publicForm, /<h1[^>]*>selected@example\.invalid<\/h1>/);
+    assert.doesNotMatch(publicForm, /Title from Airtable/);
+
+    for (const [surface, props] of [
+        ['non-root Form', { isRootPublicForm: false }],
+        [
+            'flags-off authoring preview',
+            { isRootPublicForm: false, preview: flagsOff },
+        ],
+        ['host without a root flag', { preview: flagsOff }],
+    ] as const) {
+        const markup = renderToStaticMarkup(
+            h(CompleteFormHeader, { ...defaults, title, ...props })
+        );
+        assert.doesNotMatch(markup, /<h1|selected@example\.invalid/, surface);
+    }
+});
+
 it('distinguishes a blank Rating title source from an explicit zero', async (t) => {
     const f = await htmlPresentationFixture(t);
     const rating: AirtableField = {

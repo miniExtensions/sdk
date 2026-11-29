@@ -277,6 +277,88 @@ async function checkCompleteDatePresentation({
     );
 }
 
+async function checkRepeatedHourBlur({
+    page,
+    open,
+    snapshot,
+    finish,
+    evidence,
+}) {
+    const adjacent = page.getByRole('textbox', {
+        name: 'Adjacent draft',
+        exact: true,
+    });
+    const save = page.getByRole('button', { name: 'Save', exact: true });
+    const openOccurrence = async (value) => {
+        const input = await open('datetime');
+        // Leave room for a real click outside the floating calendar.
+        await page.addStyleTag({ content: '#adjacent { margin-top: 300px; }' });
+        await page.evaluate(
+            (original) => window.dateProof.change({ value: original }),
+            value
+        );
+        await page.waitForFunction(
+            (display) =>
+                document.querySelector('.mx-sdk-complete-date-input')?.value ===
+                display,
+            '2024-11-03 01:30'
+        );
+        const state = await snapshot();
+        assert.equal(state.value, value);
+        assert.deepEqual(state.writes, []);
+        assert.deepEqual(state.saves, []);
+        return { input, state };
+    };
+
+    const occurrences = [
+        { label: 'daylight', value: '2024-11-03T05:30:00.000Z' },
+        { label: 'standard', value: '2024-11-03T06:30:00.000Z' },
+    ];
+    const unchanged = [];
+    evidence.repeatedHour = { unchanged };
+    for (const { label, value } of occurrences) {
+        const { input, state } = await openOccurrence(value);
+        await input.focus();
+        assert(await input.evaluate((node) => document.activeElement === node));
+        await adjacent.click();
+        assert(
+            await adjacent.evaluate((node) => document.activeElement === node)
+        );
+        const afterBlur = await snapshot();
+        const sample = { original: value, afterBlur };
+        unchanged.push(sample);
+        assert.deepEqual(afterBlur, state, `Unchanged ${label} occurrence`);
+        assert.equal(await input.inputValue(), '2024-11-03 01:30');
+
+        const draft = 'Adjacent appointment notes';
+        await adjacent.fill(draft);
+        await save.click();
+        const afterSave = await snapshot();
+        sample.afterSave = afterSave;
+        assert.deepEqual(afterSave, {
+            ...state,
+            adjacent: draft,
+            saves: [{ value, adjacent: draft }],
+        });
+        await finish(`datetime-repeated-hour-${label}-save`);
+    }
+
+    const { input, state } = await openOccurrence(occurrences[1].value);
+    await input.fill('2024-11-03 02:15');
+    assert.deepEqual(await snapshot(), state);
+    await adjacent.click();
+    const afterEdit = await snapshot();
+    evidence.repeatedHour.deliberateEdit = afterEdit;
+    const editedValue = '2024-11-03T07:15:00.000Z';
+    assert.deepEqual(afterEdit, {
+        ...state,
+        value: editedValue,
+        writes: [{ value: editedValue, writer: 'first' }],
+    });
+    assert.equal(await input.inputValue(), '2024-11-03 02:15');
+    await finish('datetime-repeated-hour-deliberate-edit');
+}
+
 export async function checkCompleteDateBrowser({
     browser,
     consumer,
@@ -363,6 +445,7 @@ export async function checkCompleteDateBrowser({
                 fullPage: true,
             });
         };
+        await checkRepeatedHourBlur({ page, open, snapshot, finish, evidence });
         let input = await open('date');
         await input.click();
         const weekdayWidths = await page

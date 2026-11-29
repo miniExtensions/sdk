@@ -1603,9 +1603,10 @@ export const createPortalView = (options: {
                                     AirtableFieldType.SINGLE_COLLABORATOR &&
                                 !recordField.isComputed
                             ) {
-                                const name = isObject(value)
-                                    ? value.name
-                                    : undefined;
+                                const name =
+                                    isObject(value) && 'name' in value
+                                        ? value.name
+                                        : undefined;
                                 return typeof name === 'string' ? name : '';
                             }
                             return displayValue(value);

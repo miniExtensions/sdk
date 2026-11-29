@@ -450,3 +450,9 @@ export {
     type NativeFormPagesSnapshot,
     type NativeFormPages,
 } from './nativeFormPages.js';
+export {
+    createOuterFormPanel,
+    type OuterFormPanel,
+    type OuterFormPanelDraft,
+    type OuterFormPanelOptions,
+} from './outerFormPanel.js';

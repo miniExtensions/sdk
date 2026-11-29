@@ -554,7 +554,11 @@ export async function checkBrowserChildQueryExample({
                     'North, East'
                 );
                 if (scenario === 'two-children') {
-                    button(w.document, 'Back to Portal').click();
+                    const close = w.document.querySelector(
+                        '[data-outer-form-panel-close]'
+                    );
+                    assert(close);
+                    close.click();
                     const table = [
                         ...w.document.querySelectorAll('select'),
                     ].find((n) =>

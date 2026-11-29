@@ -41,6 +41,7 @@ import {
     type FormControllerSaveOptions,
 } from '@miniextensions/sdk/forms';
 import {
+    createOuterFormPanel,
     getSelectFieldPolicy,
     type SelectionLoader,
     resolveSelectFieldAvailability,
@@ -103,6 +104,14 @@ import {
     type BrowserCreateProgress,
 } from './progress.js';
 
+type OuterCreateOpening = {
+    opener: HTMLButtonElement;
+    page: FormLoadedResult;
+    root: PortalLoadedResult;
+    portal: PortalView;
+    loadVersion: number;
+    revision: number;
+};
 type Visitor = {
     client: MiniExtensionsClient | null;
     remembered: ReturnType<typeof createRememberedSession> | null;
@@ -118,6 +127,7 @@ type Visitor = {
     screen: LoadExtensionResult | null;
     root: PortalLoadedResult | null;
     portal: PortalView | null;
+    outerCreateOpening: OuterCreateOpening | null;
     revision: number;
     formLoadVersion: number;
     recoveryCandidate: RecoveryAttempt | null;
@@ -148,6 +158,7 @@ const newVisitor = (): Visitor => ({
     screen: null,
     root: null,
     portal: null,
+    outerCreateOpening: null,
     revision: 0,
     formLoadVersion: 0,
     recoveryCandidate: null,
@@ -367,6 +378,7 @@ const invalidate = (visitor: Visitor): void => {
     visitor.screen = null;
     visitor.root = null;
     visitor.portal = null;
+    visitor.outerCreateOpening = null;
     visitor.verification = null;
     visitor.formContext = { type: 'direct-url' };
     visitor.formParentScope = null;
@@ -404,6 +416,7 @@ const replaceSession = (visitor: Visitor, next: RuntimeSession): void => {
     visitor.revision += 1;
     visitor.portal = null;
     visitor.root = null;
+    visitor.outerCreateOpening = null;
     visitor.verification = null;
     visitor.formParentScope = null;
     visitor.formQueries = null;
@@ -430,6 +443,7 @@ const acceptRootLoad = (
     visitor.formAuthority = null;
     visitor.root = result.extensionScreen === 'portal_loaded' ? result : null;
     visitor.portal = null;
+    visitor.outerCreateOpening = null;
     visitor.formContext = { type: 'direct-url' };
     visitor.formParentScope = null;
     visitor.formQueries = null;
@@ -850,6 +864,16 @@ const renderForm = (page: FormLoadedResult): void => {
     const context = visitor.formContext;
     const scope = formRecoveryScope(visitor, page);
     const loadVersion = visitor.formLoadVersion;
+    const opening = visitor.outerCreateOpening;
+    const ownsOpening = () =>
+        opening != null &&
+        visitor.outerCreateOpening === opening &&
+        page === opening.page &&
+        loadVersion === opening.loadVersion &&
+        visitor.revision === opening.revision &&
+        visitor.root === opening.root &&
+        visitor.portal === opening.portal;
+    const presentOuterCreate = ownsOpening();
     const formQueries =
         visitor.formQueries?.page === page &&
         visitor.formQueries.loadVersion === loadVersion
@@ -869,30 +893,35 @@ const renderForm = (page: FormLoadedResult): void => {
         );
     card.noValidate = true; // Display the server's complete validation result.
     card.append(element('h2', page.payload.extensionName ?? 'Custom Form'));
-    if (visitor.root != null)
+    const currentBack = () =>
+        !formRetired &&
+        card.isConnected &&
+        visitors[activeVisitor] === visitor &&
+        visitor.screen === page &&
+        visitor.formLoadVersion === loadVersion;
+    const canReturnToPortal = (): boolean => {
+        if (!currentBack()) return false;
+        const pending = mayUseForm() && pendingFiles.pending();
+        if (!currentBack()) return false;
+        if (!pending) return true;
+        status(
+            'Upload or clear pending file selections before returning to the Portal.',
+            true
+        );
+        return false;
+    };
+    const returnToPortal = (): void => {
+        visitor.screen = visitor.root;
+        visitor.formContext = { type: 'direct-url' };
+        visitor.formParentScope = null;
+        visitor.formQueries = null;
+        visitor.outerCreateOpening = null;
+        render();
+    };
+    if (visitor.root != null && !presentOuterCreate)
         card.append(
             button('Back to Portal', () => {
-                const currentBack = (): boolean =>
-                    !formRetired &&
-                    card.isConnected &&
-                    visitors[activeVisitor] === visitor &&
-                    visitor.screen === page &&
-                    visitor.formLoadVersion === loadVersion;
-                if (!currentBack()) return;
-                const pending = mayUseForm() && pendingFiles.pending();
-                if (!currentBack()) return;
-                if (pending) {
-                    status(
-                        'Upload or clear pending file selections before returning to the Portal.',
-                        true
-                    );
-                    return;
-                }
-                visitor.screen = visitor.root;
-                visitor.formContext = { type: 'direct-url' };
-                visitor.formParentScope = null;
-                visitor.formQueries = null;
-                render();
+                if (canReturnToPortal()) returnToPortal();
             })
         );
     const inspectionAttempt =
@@ -977,8 +1006,66 @@ const renderForm = (page: FormLoadedResult): void => {
     // Constructors may read the epoch before the normalized observer exists.
     // All accepted owners begin at zero; later observations use the same clock.
     let bindingConfigurationRevision = () => 0;
+    const outerPanel =
+        presentOuterCreate && opening != null
+            ? createOuterFormPanel({
+                  card,
+                  title: 'Create record',
+                  isCurrent: () => ownsOpening() && currentBack(),
+                  readDraft: () => {
+                      const revision = visitor.drafts.revision(draft);
+                      const snapshot = visitor.drafts.snapshot(draft);
+                      return revision == null || snapshot == null
+                          ? null
+                          : {
+                                revision,
+                                // Load-time prefills also enter dirtyFieldIds
+                                // for Save, but the initial revision has no
+                                // local edits to warn about.
+                                dirty:
+                                    revision > 0 &&
+                                    mayUseForm() &&
+                                    snapshot.dirtyFieldIds.length > 0,
+                            };
+                  },
+                  canDismiss: () =>
+                      request == null &&
+                      !screenNode.inert &&
+                      !reviewPending &&
+                      !childBlocksParent() &&
+                      canReturnToPortal(),
+                  confirmClose: (signal) =>
+                      confirmCurrent({
+                          title: 'Close Create form?',
+                          message:
+                              'You can keep editing or close now and resume your unsaved draft by reopening Create.',
+                          confirmLabel: 'Confirm close',
+                          cancelLabel: 'Keep editing',
+                          signal,
+                      }),
+                  onClose: () => {
+                      returnToPortal();
+                      const { opener, portal, root, revision } = opening;
+                      if (
+                          visitors[activeVisitor] === visitor &&
+                          visitor.revision === revision &&
+                          visitor.screen === root &&
+                          visitor.portal === portal &&
+                          opener.isConnected &&
+                          portal.node.contains(opener) &&
+                          !opener.matches(':disabled') &&
+                          !opener.closest('[hidden], [inert]')
+                      )
+                          opener.focus({ preventScroll: true });
+                  },
+              })
+            : null;
+    const attachForm = (): void => {
+        if (outerPanel) outerPanel.mount(screenNode);
+        else screenNode.append(card);
+    };
     // The controller's accepted-render fence must be live before its first snapshot.
-    screenNode.append(card);
+    attachForm();
     const bindingOwner =
         formClient == null || !ownsForm()
             ? null
@@ -1204,6 +1291,7 @@ const renderForm = (page: FormLoadedResult): void => {
     const formControlDisposers: Array<() => void> = [];
     disposeFormControls = () => {
         formRetired = true;
+        outerPanel?.dispose();
         updateValidationPresentation = () => {};
         updateRecoveryReferences = () => {};
         retirePageReview();
@@ -1266,7 +1354,9 @@ const renderForm = (page: FormLoadedResult): void => {
     let fieldVisibility: Readonly<Record<string, FormFieldVisibility>> = {};
     const ownsAddressReads = (): boolean =>
         ownsLinkedFilters() && !screenNode.inert && !fields.inert;
+    let focusOpening = outerPanel != null;
     updateFormActivity = () => {
+        if (focusOpening && outerPanel?.focusClose()) focusOpening = false;
         observeReviewConfiguration();
         for (const [fieldId, control] of controls) {
             if ('refresh' in control && typeof control.refresh === 'function')
@@ -3443,7 +3533,7 @@ const renderForm = (page: FormLoadedResult): void => {
             if (ownsForm()) updateRecovery();
         }
     });
-    screenNode.append(card);
+    attachForm();
     updateSelectAvailability();
     updateFormActivity();
     if (
@@ -3553,6 +3643,8 @@ const render = (): void => {
     sessionSummary();
     const visitor = visitors[activeVisitor];
     const page = visitor.screen;
+    if (visitor.outerCreateOpening?.page !== page)
+        visitor.outerCreateOpening = null;
     const restoration = visitor.restorationError;
     if (restoration) {
         const card = element('section', undefined, 'card');
@@ -3630,7 +3722,14 @@ const render = (): void => {
                               page
                           ),
                       },
-            openChild: (child, context, scope, recoveryHandoff, queries) => {
+            openChild: (
+                child,
+                context,
+                scope,
+                recoveryHandoff,
+                queries,
+                createOpener
+            ) => {
                 if (
                     recoveryHandoff?.newAttempt != null ||
                     recoveryHandoff?.candidate != null
@@ -3644,6 +3743,19 @@ const render = (): void => {
                     visitor.preparedAttempt.loadVersion =
                         visitor.formLoadVersion;
                 visitor.screen = child;
+                visitor.outerCreateOpening =
+                    createOpener != null &&
+                    visitor.root != null &&
+                    visitor.portal != null
+                        ? {
+                              opener: createOpener,
+                              page: child,
+                              root: visitor.root,
+                              portal: visitor.portal,
+                              loadVersion: visitor.formLoadVersion,
+                              revision: visitor.revision,
+                          }
+                        : null;
                 visitor.formContext = context;
                 visitor.formParentScope = scope;
                 visitor.formQueries = {

@@ -20,6 +20,15 @@ const button = (root, title) => {
     assert(found, `Missing actual example button: ${title}`);
     return found;
 };
+const outerCreateClose = (root) =>
+    root.querySelector(
+        '[data-outer-form-panel] > button[data-outer-form-panel-close]'
+    );
+const closeOuterCreate = (root) => {
+    const close = outerCreateClose(root);
+    assert(close, 'Missing the ordinary Create panel Close button.');
+    close.click();
+};
 const rowIds = (root) =>
     [...root.querySelectorAll('tbody tr')].map((row) => row.dataset.recordId);
 const change = (window, node, type = 'change') =>
@@ -690,9 +699,7 @@ export async function checkBrowserPortalExample({
         };
         const unknownCreate = async () => {
             button(document, 'Create record').click();
-            await waitFor(
-                () => buttons(document, 'Back to Portal').length === 1
-            );
+            await waitFor(() => outerCreateClose(document) != null);
             const title = document.querySelector(
                 'input[data-field-id="fld_title"]'
             );
@@ -2788,9 +2795,7 @@ export async function checkBrowserPortalExample({
                         'Reload reads; it never replays the Grid write.'
                     );
                     button(document, 'Create record').click();
-                    await waitFor(
-                        () => buttons(document, 'Back to Portal').length === 1
-                    );
+                    await waitFor(() => outerCreateClose(document) != null);
                     const child = calls.findLast(
                         (call) =>
                             call.route === 'fetchExtensionForEndUser' &&
@@ -2996,9 +3001,7 @@ export async function checkBrowserPortalExample({
                         'Reload never replays a category move.'
                     );
                     button(document, 'Create record').click();
-                    await waitFor(
-                        () => buttons(document, 'Back to Portal').length === 1
-                    );
+                    await waitFor(() => outerCreateClose(document) != null);
                     const child = calls.findLast(
                         (call) =>
                             call.route === 'fetchExtensionForEndUser' &&
@@ -3134,9 +3137,12 @@ export async function checkBrowserPortalExample({
                 );
                 assert.equal(button(document, 'Next page').disabled, true);
                 assert.equal(button(document, 'Create record').disabled, false);
-                button(document, 'Create record').click();
+                const opener = button(document, 'Create record');
+                opener.click();
                 await waitFor(
-                    () => buttons(document, 'Back to Portal').length === 1
+                    () =>
+                        outerCreateClose(document) != null &&
+                        document.getElementById('screen').inert === false
                 );
                 const child = calls.findLast(
                     (call) =>
@@ -3156,7 +3162,11 @@ export async function checkBrowserPortalExample({
                     ).length,
                     1
                 );
-                button(document, 'Back to Portal').click();
+                const beforeClose = calls.length;
+                closeOuterCreate(document);
+                assert.equal(document.querySelector('dialog[open]'), null);
+                assert.equal(document.activeElement, opener);
+                assert.equal(calls.length, beforeClose);
                 button(document, 'Load records').click();
                 await waitFor(
                     () => buttons(document, 'Move category').length === 1
@@ -3296,7 +3306,7 @@ export async function checkBrowserPortalExample({
                 const h = await recoveryMain();
                 const { document, window } = h;
                 await h.unknownCreate();
-                button(document, 'Back to Portal').click();
+                closeOuterCreate(document);
                 const unknown = () =>
                     assert.match(
                         document.getElementById('screen').textContent,
@@ -3395,7 +3405,7 @@ export async function checkBrowserPortalExample({
                 const save = h.calls.find((call) => call.route === 'saveForm');
                 assert.match(JSON.stringify(save.body), /Same title/);
                 assert.match(JSON.stringify(save.body), /old-upload/);
-                button(document, 'Back to Portal').click();
+                closeOuterCreate(document);
                 const childrenBefore = h.calls.filter(
                     (call) =>
                         call.route === 'fetchExtensionForEndUser' &&
@@ -3505,7 +3515,7 @@ export async function checkBrowserPortalExample({
                 const h = await recoveryMain({ delayedEdit, deletable: true });
                 const { document, window } = h;
                 await h.unknownCreate();
-                button(document, 'Back to Portal').click();
+                closeOuterCreate(document);
                 button(document, 'Check latest requests').click();
                 await waitFor(
                     () =>

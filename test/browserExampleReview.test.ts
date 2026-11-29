@@ -3398,7 +3398,7 @@ describe('actual browser starter prepared review', () => {
         assert.equal(linked.value, JSON.stringify(['record_linked'], null, 2));
     });
 
-    it('retires child review on Back to Portal and confirms a fresh child review with the exact parent context', async (test) => {
+    it('keeps Close guarded during Create review and confirms a fresh review with the exact parent context', async (test) => {
         const child = reviewForm();
         child.extensionId = 'extension_child';
         child.payload.hasParentExtension = true;
@@ -3432,12 +3432,21 @@ describe('actual browser starter prepared review', () => {
         const first = await fixture.openReview();
         const stale = fixture.button('Confirm', first);
         assert.equal(fixture.saves.length, 0);
-        fixture.button('Back to Portal').click();
-        assert.equal(
-            first.isConnected,
-            false,
-            'Returning to the parent retires the child dialog before any stale action.'
-        );
+        const close = fixture.button('Close');
+        close.click();
+        assert.equal(first.isConnected, true);
+        assert.equal(close.isConnected, true);
+        fixture.button('Edit', first).click();
+        await settled();
+        close.click();
+        const closePrompt =
+            fixture.window.document.querySelector('dialog[open]');
+        assert.ok(closePrompt);
+        assert.match(closePrompt.textContent, /Close Create form/);
+        fixture.button('Confirm close', closePrompt).click();
+        await settled();
+        assert.equal(first.isConnected, false);
+        assert.equal(close.isConnected, false);
         stale.click();
         await settled();
         assert.equal(first.isConnected, false);

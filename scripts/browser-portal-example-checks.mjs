@@ -121,6 +121,239 @@ const linkedCellFixture = () => {
     return { portal, loaded };
 };
 
+const checkSingleSelectSummaries = async (mount) => {
+    const cases = [
+        { name: 'captions on', captions: true },
+        { name: 'captions off', captions: false },
+        { name: 'masked', captions: true, masked: true },
+        { name: 'retired owner', captions: true, retired: true },
+    ];
+    const observations = [];
+    for (const { name, captions, masked, retired } of cases) {
+        const portal = makePortal();
+        const fieldConfig =
+            portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig;
+        Object.assign(fieldConfig, {
+            allowEditingRecords: false,
+            allowCreatingRecords: false,
+            allowUsersToUnlinkRecords: false,
+        });
+        const [title, detail] =
+            portal.payload.linkedRecordFieldIdToDetailFields.fld_children;
+        const rows = [
+            ['rec_status_open', 'Adjacent open', 'airtable-open'],
+            ['rec_status_done', 'Adjacent done', 'airtable-done'],
+            ['rec_status_retired', 'Adjacent retired', 'retired-choice'],
+            ['rec_status_null', 'Adjacent blank', null],
+        ];
+        if (masked || retired) rows.splice(1);
+        const loaded = page(
+            rows.map(([id, title, status]) => ({
+                ...record(id, title),
+                fields: { fld_title: title, fld_status: status },
+            })),
+            null,
+            {
+                customViewDetailFields: {
+                    fld_children: [
+                        title,
+                        {
+                            ...detail,
+                            fieldId: 'fld_status',
+                            fieldName: 'Status',
+                            titleOverride: null,
+                            miniExtConfig: {
+                                obscurePassword: masked === true,
+                                enableConditionalOptions: captions,
+                                conditionsForOptions: [
+                                    ['sel_open', 'Open for review'],
+                                    ['sel_done', 'Work completed'],
+                                ].map(([id, label]) => ({
+                                    id: `rule_${id}`,
+                                    config: {
+                                        optionForConditions: id,
+                                        name: label,
+                                        conditionsForOption: {
+                                            logicalOperator: 'and',
+                                            conditions: [],
+                                        },
+                                    },
+                                })),
+                            },
+                        },
+                    ],
+                },
+            }
+        );
+        loaded.tableIdsToLinkedTableStates.tbl_children.airtableFields[1] = {
+            id: 'fld_status',
+            name: 'Status',
+            isComputed: false,
+            config: {
+                type: 'singleSelect',
+                options: {
+                    choices: [
+                        {
+                            id: 'sel_open',
+                            name: 'airtable-open',
+                        },
+                        {
+                            id: 'sel_done',
+                            name: 'airtable-done',
+                        },
+                    ],
+                },
+            },
+        };
+        const original = structuredClone({ portal, loaded });
+        const h = await mount({
+            portal,
+            handlers: { list: () => loaded },
+        });
+        const document = h.window.document;
+        const clone = globalThis.structuredClone;
+        const createElement = document.createElement;
+        const cells = [];
+        let acceptedRecords;
+        let statusReads = 0;
+        let submits = 0;
+        const restoreValues = [];
+        h.view.node.addEventListener('submit', (event) => {
+            submits++;
+            event.preventDefault();
+        });
+        // Observe the accepted clone at the DOM boundary. The
+        // stubbed transport and production collection still clone
+        // ordinary native payloads before the formatter can read.
+        globalThis.structuredClone = (value, options) => {
+            const copy = clone(value, options);
+            if (
+                value?.detailFields?.some(
+                    ({ fieldId }) => fieldId === 'fld_status'
+                )
+            )
+                acceptedRecords =
+                    copy.tableIdsToLinkedTableStates.tbl_children
+                        .recordIdsToAirtableRecords;
+            return copy;
+        };
+        document.createElement = function (tag, ...args) {
+            const node = createElement.call(this, tag, ...args);
+            if (tag === 'tbody') {
+                assert(
+                    acceptedRecords,
+                    'The starter accepted the list response.'
+                );
+                for (const [id] of rows) {
+                    const fields = acceptedRecords[id].fields;
+                    const original = Object.getOwnPropertyDescriptor(
+                        fields,
+                        'fld_status'
+                    );
+                    restoreValues.push(() =>
+                        Object.defineProperty(fields, 'fld_status', original)
+                    );
+                    Object.defineProperty(fields, 'fld_status', {
+                        get() {
+                            statusReads++;
+                            return original.value;
+                        },
+                    });
+                }
+            } else if (tag === 'td') {
+                // The adjacent title has already been formatted.
+                if (retired && cells.length === 0) h.switchOwner('visitor_B');
+                cells.push(node);
+                // Later criteria setup also copies the accepted
+                // snapshot. Count only reads during row rendering.
+                if (cells.length === rows.length * 3)
+                    while (restoreValues.length) restoreValues.pop()();
+            }
+            return node;
+        };
+        try {
+            assert.equal(h.calls.length, 0);
+            await h.click('Load records');
+            assert.deepEqual(
+                h.calls.map(({ operation, input }) => [
+                    operation,
+                    input.portalFieldId,
+                ]),
+                [['list', 'fld_children']],
+                name
+            );
+            assert.deepEqual(h.failures, [], name);
+            assert.deepEqual(h.networkAttempts, [], name);
+            assert.deepEqual(h.handoffs, [], name);
+            assert.equal(submits, 0, name);
+            assert.equal(buttons(h.view.node, 'Edit cell').length, 0, name);
+            assert.equal(buttons(h.view.node, 'Open Form').length, 0, name);
+            assert.equal(h.view.node.querySelector('form'), null, name);
+            assert.deepEqual({ portal, loaded }, original, name);
+            const table = h.view.node.querySelector('table');
+            if (retired) {
+                assert.equal(table, null, name);
+                assert.equal(cells[0].textContent, rows[0][1]);
+                assert.equal(cells[1].title, '');
+                assert.equal(cells[1].isConnected, false);
+                observations.push([name, [cells[1].textContent], statusReads]);
+            } else {
+                assert(table, name);
+                assert.deepEqual(
+                    [...table.querySelectorAll('th')].map(
+                        (cell) => cell.textContent
+                    ),
+                    ['Title', 'Status', 'Actions']
+                );
+                assert.deepEqual(
+                    rowIds(table),
+                    rows.map(([id]) => id)
+                );
+                const titles = [
+                    ...table.querySelectorAll('tbody td:first-child'),
+                ];
+                assert.deepEqual(
+                    titles.map((cell) => cell.textContent),
+                    rows.map(([, title]) => title)
+                );
+                const statuses = [
+                    ...table.querySelectorAll('tbody td:nth-child(2)'),
+                ];
+                assert(statuses.every((cell) => cell.title === ''));
+                if (masked)
+                    assert.doesNotMatch(
+                        table.outerHTML,
+                        /airtable-open|Open for review/
+                    );
+                observations.push([
+                    name,
+                    statuses.map((cell) => cell.textContent),
+                    statusReads,
+                ]);
+            }
+        } finally {
+            globalThis.structuredClone = clone;
+            delete document.createElement;
+            while (restoreValues.length) restoreValues.pop()();
+            await h.dispose();
+        }
+    }
+    assert.deepEqual(observations, [
+        [
+            'captions on',
+            ['Open for review', 'Work completed', 'retired-choice', ''],
+            4,
+        ],
+        [
+            'captions off',
+            ['airtable-open', 'airtable-done', 'retired-choice', ''],
+            4,
+        ],
+        ['masked', ['••••••••'], 0],
+        ['retired owner', ['Value unavailable'], 0],
+    ]);
+};
+
 /** Run the copied browser sources with only the installed archive as their SDK. */
 export async function checkBrowserPortalExample({
     consumerDirectory,
@@ -212,7 +445,12 @@ export async function checkBrowserPortalExample({
         initialCriteria,
         confirm = async () => true,
     } = {}) => {
-        const { window, close } = await environment();
+        const networkAttempts = [];
+        const rejectNetwork = async (input) => {
+            networkAttempts.push(input);
+            throw new Error('Unexpected packed fixture network.');
+        };
+        const { window, close } = await environment(rejectNetwork);
         const { createPortalView } = await loadExample('portal');
         const calls = [];
         const handoffs = [];
@@ -224,9 +462,7 @@ export async function checkBrowserPortalExample({
         let controller;
         const client = createMiniExtensionsClient({
             apiOrigin: 'https://sdk.example.test',
-            fetch: async () => {
-                throw new Error('Unexpected packed fixture network.');
-            },
+            fetch: rejectNetwork,
         });
         const invoke = async (operation, input, options, fallback) => {
             const call = { operation, input: structuredClone(input), options };
@@ -293,6 +529,7 @@ export async function checkBrowserPortalExample({
             handoffs,
             failures,
             statuses,
+            networkAttempts,
             settle,
             click,
             dispose,
@@ -1619,6 +1856,11 @@ export async function checkBrowserPortalExample({
                     await h.dispose();
                 }
             }
+        );
+
+        await check(
+            'physical read-only Single Select rows use returned captions without reading masked or retired Status values',
+            () => checkSingleSelectSummaries(mount)
         );
 
         await check(

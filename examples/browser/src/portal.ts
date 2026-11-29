@@ -1568,6 +1568,25 @@ export const createPortalView = (options: {
                             }
                             if (
                                 config.type ===
+                                    AirtableFieldType.SINGLE_SELECT &&
+                                !recordField.isComputed &&
+                                typeof value === 'string' &&
+                                value !== ''
+                            ) {
+                                const { options } = getSelectFieldPolicy({
+                                    fieldType: config.type,
+                                    airtableField: { ...recordField, config },
+                                    miniExtConfig:
+                                        column.displayConfig ?? undefined,
+                                } as RuntimeFieldSchema);
+                                return (
+                                    options.find(
+                                        (option) => option.value === value
+                                    )?.label ?? value
+                                );
+                            }
+                            if (
+                                config.type ===
                                     AirtableFieldType.MULTIPLE_SELECTS &&
                                 !recordField.isComputed
                             ) {

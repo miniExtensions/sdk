@@ -14,9 +14,11 @@ import {
 import {
     projectFormCompletion,
     projectFormCompletionNavigation,
+    type FormCompletionCommand,
     type FormCompletionConfiguration,
     type ProjectFormCompletionInput,
 } from '../src/forms/index.js';
+import { AirtableFieldType } from '../src/formulas/index.js';
 import { textField } from './fixtures.js';
 
 const project = (
@@ -591,6 +593,157 @@ it('first eligible duration is retained while current config, values and callbac
     await f.tick(100000);
     assert.deepEqual(calls.slice(), ['current:close']);
 });
+for (const change of [
+    'cleared',
+    'changed',
+    'restored',
+    'stay',
+    'readonly',
+] as const) {
+    it(`keeps the original completion deadline when a live redirect is ${change}`, async (t) => {
+        const f = await fixture(t);
+        // Keep the monotonic clock in step with this test's fake timers.
+        const originalNow = performance.now;
+        const clock = t.mock.method(performance, 'now', () => Date.now());
+        t.after(() => {
+            clock.mock.restore();
+            assert.equal(performance.now, originalNow);
+        });
+        const advanceTo = async (elapsed: number) => {
+            await f.tick(elapsed - performance.now());
+            assert.equal(performance.now(), elapsed);
+        };
+        const commands: FormCompletionCommand[] = [];
+        const invocations: string[] = [];
+        const readDispatch = () => ({
+            commands: commands.slice(),
+            invocations: invocations.slice(),
+        });
+        const expectConfirmation = () =>
+            assert(
+                f.container
+                    .querySelector('[role=alert]')
+                    ?.textContent.includes('Saved confirmation')
+            );
+        const currentURL =
+            'https://synthetic.invalid/form/rec_original?keep=one&screen=detail#confirmation';
+        const configuration = {
+            afterFormSubmission: 'redirect',
+            redirectURLType: 'airtableField',
+            redirectURLField: 'destination',
+            enableRedirectDelay: true,
+            redirectDelay: 3,
+            successAction: true,
+            successMessageStatic: 'Saved confirmation',
+        } satisfies FormCompletionConfiguration;
+        const fields: ProjectFormCompletionInput['fields'] = {
+            destination: {
+                airtableField: {
+                    id: 'fld_destination',
+                    name: 'Destination',
+                    config: { type: AirtableFieldType.URL, options: null },
+                },
+            },
+        };
+        const render = async (
+            mode: 'redirect' | 'stay' | 'readonly',
+            destination: string | null
+        ) => {
+            const current = { ...configuration, afterFormSubmission: mode };
+            const projection = projectFormCompletion({
+                configuration: current,
+                language: 'en',
+                fields,
+                filteredValues: {},
+                unfilteredValues: { fld_destination: destination },
+                linkedTableStates: {},
+            });
+            await f.render(
+                h(
+                    StrictMode,
+                    null,
+                    h(CompleteFormCompletion, {
+                        configuration: current,
+                        projection,
+                        canSubmit: true,
+                        onCommand(command) {
+                            invocations.push(command);
+                            commands.push(
+                                ...projectFormCompletionNavigation({
+                                    currentURL,
+                                    inIframe: false,
+                                    redirectURL: projection.redirectURL,
+                                })
+                            );
+                        },
+                    })
+                )
+            );
+            return projection;
+        };
+        assert.equal((await render('redirect', '/first')).action, 'redirect');
+        await advanceTo(1000);
+
+        const mode =
+            change === 'stay' || change === 'readonly' ? change : 'redirect';
+        const current = await render(
+            mode,
+            change === 'changed' ? '/second' : null
+        );
+        assert.equal(
+            current.action,
+            change === 'changed' ? 'redirect' : 'none'
+        );
+        expectConfirmation();
+        if (change === 'restored') {
+            await advanceTo(2000);
+            assert.equal(
+                (await render('redirect', '/second')).action,
+                'redirect'
+            );
+        }
+        await advanceTo(2999);
+        assert.deepEqual(readDispatch(), { commands: [], invocations: [] });
+        await advanceTo(3000);
+        const atDeadline = readDispatch();
+        expectConfirmation();
+        await advanceTo(13000);
+        const tenSecondsLater = readDispatch();
+        expectConfirmation();
+
+        await render('redirect', '/after-expiry');
+        await advanceTo(23000);
+        const afterLateRestoration = readDispatch();
+        expectConfirmation();
+
+        const expected: FormCompletionCommand[] =
+            change === 'cleared'
+                ? []
+                : [
+                      {
+                          type: 'navigate',
+                          route: 'self',
+                          url:
+                              mode === 'redirect'
+                                  ? '/second'
+                                  : 'https://synthetic.invalid/form?keep=one#confirmation',
+                      },
+                  ];
+        const expectedDispatch = {
+            commands: expected,
+            invocations: expected.map(() => 'navigate'),
+        };
+        assert.deepEqual(
+            { atDeadline, tenSecondsLater, afterLateRestoration },
+            {
+                atDeadline: expectedDispatch,
+                tenSecondsLater: expectedDispatch,
+                afterLateRestoration: expectedDispatch,
+            }
+        );
+    });
+}
+
 it('zero action delay is immediate and the independently mounted message clock survives countdown stop/reset', async (t) => {
     const f = await fixture(t);
     let count!: ReturnType<typeof useFormCompletionCountdown>;

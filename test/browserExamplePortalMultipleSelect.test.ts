@@ -14,7 +14,7 @@ import {
 import { createOwnedCompiler } from './ownedCompiler.js';
 import { portalFixture, portalListPage, portalPage } from './portalFixtures.js';
 
-it('presents returned Multiple Select captions in stored order on passive Portal rows', async (test) => {
+it('presents returned Select captions on passive Portal rows while preserving computed values', async (test) => {
     const compiler = createOwnedCompiler();
     const directory = await mkdtemp(
         join(tmpdir(), 'sdk-portal-select-labels-')
@@ -94,6 +94,10 @@ it('presents returned Multiple Select captions in stored order on passive Portal
         isComputed: false,
         config: { type: AirtableFieldType.SINGLE_LINE_TEXT, options: null },
     };
+    const choices = [
+        { id: 'sel_a', name: 'internal-a' },
+        { id: 'sel_b', name: 'internal-b' },
+    ];
     const choice: RuntimeAirtableField = {
         ...title,
         id: 'fld_tags',
@@ -101,12 +105,16 @@ it('presents returned Multiple Select captions in stored order on passive Portal
         isPrimaryField: false,
         config: {
             type: AirtableFieldType.MULTIPLE_SELECTS,
-            options: {
-                choices: [
-                    { id: 'sel_a', name: 'internal-a' },
-                    { id: 'sel_b', name: 'internal-b' },
-                ],
-            },
+            options: { choices },
+        },
+    };
+    const status: RuntimeAirtableField = {
+        ...choice,
+        id: 'fld_status',
+        name: 'Status',
+        config: {
+            type: AirtableFieldType.SINGLE_SELECT,
+            options: { choices },
         },
     };
     const conditionsForOption = {
@@ -140,6 +148,13 @@ it('presents returned Multiple Select captions in stored order on passive Portal
         choice,
         { ...choice, id: 'fld_masked', name: 'Masked' },
         { ...choice, id: 'fld_hidden', name: 'Hidden' },
+        status,
+        {
+            ...status,
+            id: 'fld_computed_status',
+            name: 'Computed Status',
+            isComputed: true,
+        },
     ];
     const details: RuntimeLinkedRecordDetailField[] = fields.map((field) => ({
         fieldId: field.id,
@@ -169,6 +184,8 @@ it('presents returned Multiple Select captions in stored order on passive Portal
                             fld_tags: ['internal-b', 'internal-a'],
                             fld_masked: ['internal-a'],
                             fld_hidden: ['internal-b'],
+                            fld_status: 'internal-a',
+                            fld_computed_status: 'internal-a',
                         },
                     },
                     rec_blank: {
@@ -177,6 +194,8 @@ it('presents returned Multiple Select captions in stored order on passive Portal
                             fld_title: 'Adjacent blank',
                             fld_tags: [],
                             fld_masked: [],
+                            fld_status: null,
+                            fld_computed_status: null,
                         },
                     },
                 },
@@ -237,7 +256,7 @@ it('presents returned Multiple Select captions in stored order on passive Portal
         Array.from(rendered.node.querySelectorAll('thead th'), (heading) =>
             heading.textContent?.trim()
         ),
-        ['Title', 'Tags', 'Masked', 'Actions']
+        ['Title', 'Tags', 'Masked', 'Status', 'Computed Status', 'Actions']
     );
     assert.deepEqual(
         Array.from(rendered.node.querySelectorAll('tbody tr'), (row) =>
@@ -246,8 +265,15 @@ it('presents returned Multiple Select captions in stored order on passive Portal
             )
         ),
         [
-            ['Adjacent title', 'Approved, Intake', '••••••••', ''],
-            ['Adjacent blank', '', '••••••••', ''],
+            [
+                'Adjacent title',
+                'Approved, Intake',
+                '••••••••',
+                'Intake',
+                'internal-a',
+                '',
+            ],
+            ['Adjacent blank', '', '••••••••', '', '', ''],
         ]
     );
     assert.deepEqual(result, original);

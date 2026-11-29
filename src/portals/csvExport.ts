@@ -12,6 +12,7 @@ import {
     type AirtableField,
     type AirtableValue,
 } from '../formulas/types.js';
+import { isFieldReadValue } from '../ui/rendererRegistry.js';
 import { serializeCSVExportDocument } from './csvSerialization.js';
 
 export type CSVExportColumn = Readonly<{
@@ -197,6 +198,15 @@ export function projectCSVExport(input: CSVExportInput): CSVExportProjection {
                 if (collaboratorLabel !== undefined) return collaboratorLabel;
                 const { field, value } = descriptor;
                 const { config } = field;
+                if (
+                    input.admission.cohort === 'portal-grid' &&
+                    config.type === AirtableFieldType.BARCODE &&
+                    value !== null &&
+                    typeof value === 'object' &&
+                    !('text' in value) &&
+                    isFieldReadValue('barcode', value)
+                )
+                    return '';
                 // The legacy formatter uses scientific notation at 1e21 after scaling.
                 if (
                     input.admission.cohort === 'portal-grid' &&

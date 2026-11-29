@@ -442,6 +442,55 @@ it('rounds physical Portal Grid percentages from the original fraction', async (
     );
 });
 
+it('exports blank Barcode objects without dropping Portal Grid rows or changing legacy formatting', async () => {
+    const barcode = (value: unknown): CSVExportFieldValue => ({
+        field: {
+            id: 'fldBarcode',
+            name: 'Barcode',
+            config: { type: AirtableFieldType.BARCODE, options: null },
+        },
+        value: value as AirtableValue,
+    });
+    const withBarcode = (value: unknown): CSVExportInput => ({
+        ...input(),
+        columns: [
+            { key: 'Name', title: 'Name' },
+            { key: 'Barcode', title: 'Barcode' },
+        ],
+        rows: [
+            row([field('Name', 'First project'), barcode(value)]),
+            row([
+                field('Name', 'Second project'),
+                barcode({ text: '00001234', type: 'ean13' }),
+            ]),
+        ],
+    });
+    for (const value of [{}, { type: 'pdf417' }, null, { text: '' }]) {
+        assert.equal(
+            await serializeCSVExportDocument(ready(withBarcode(value))),
+            'Name,Barcode\nFirst project,\nSecond project,00001234\n'
+        );
+    }
+    assert.equal(
+        await serializeCSVExportDocument(
+            ready(withBarcode({ text: 'Legacy', type: 7, extra: true }))
+        ),
+        'Name,Barcode\nFirst project,Legacy\nSecond project,00001234\n'
+    );
+    for (const value of [
+        1234,
+        [{ text: 'other' }],
+        { type: 7 },
+        { text: 1234 },
+        { extra: true },
+        { type: 'pdf417', extra: true },
+    ]) {
+        const result = projectCSVExport(withBarcode(value));
+        assert.equal(result.status, 'blocked');
+        assert.equal(result.failure.reason, 'unexpected');
+    }
+});
+
 it('preserves header-only Unicode, quotes and newlines without mutating lookup keys', async () => {
     const document = Object.freeze({
         columns: Object.freeze([

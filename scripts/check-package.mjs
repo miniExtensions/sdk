@@ -506,6 +506,7 @@ import { checkBrowserCombinedEmptyReviewExample } from './browser-review-example
 import { checkBrowserLinkedFilterExample } from './browser-linked-filter-example-checks.mjs';
 import { createHash } from 'node:crypto';
 import { buildPrivacyBrowserProof } from './build-privacy-browser-proof.mjs';
+import { assertGeneratedPortalPrivacyFixture } from './privacy-portal-fixture-checks.mjs';
 import { retainCheckedPackage } from './retain-checked-package.mjs';
 import { assertPublicDistribution } from './distribution-checks.mjs';
 import { assertModuleFormatReceipt } from './module-format-checks.mjs';
@@ -5034,8 +5035,9 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
                     )
                     .digest('hex'),
             });
+            await assertGeneratedPortalPrivacyFixture(result.outputDirectory);
             console.log(
-                `Synthetic manual browser fixture generated (${result.manifestSha256}); browser execution pending`
+                `Synthetic manual browser fixture generated (${result.manifestSha256}); Portal fixture checks passed; browser execution pending`
             );
         }
     }

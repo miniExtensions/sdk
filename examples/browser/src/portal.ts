@@ -364,7 +364,8 @@ export const createPortalView = (options: {
             newAttempt?: RecoveryAttempt;
             isCurrent(): boolean;
         },
-        queries?: ChildQuerySnapshots
+        queries?: ChildQuerySnapshots,
+        createOpener?: HTMLButtonElement
     ): void;
 }): PortalView => {
     const { run, status } = options;
@@ -858,7 +859,8 @@ export const createPortalView = (options: {
 
     const openChild = async (
         recordId: string | null,
-        candidate?: RecoveryAttempt
+        candidate?: RecoveryAttempt,
+        createOpener?: HTMLButtonElement
     ): Promise<void> => {
         if (!selectionAvailable()) {
             status(
@@ -1010,7 +1012,8 @@ export const createPortalView = (options: {
                         isCurrent: () =>
                             selectionAvailable() && plan.isCurrent(),
                     },
-                    childQuerySnapshots(dispatchedDynamic, loaded)
+                    childQuerySnapshots(dispatchedDynamic, loaded),
+                    creating && prior == null ? createOpener : undefined
                 );
                 status(
                     creating
@@ -2004,7 +2007,7 @@ export const createPortalView = (options: {
             status('Reload the Portal before creating a record.', true);
             return;
         }
-        void openChild(null);
+        void openChild(null, undefined, create);
     });
     actions.append(first, next, create);
     fieldSelect.addEventListener('change', () => {

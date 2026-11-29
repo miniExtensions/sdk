@@ -231,10 +231,24 @@ test('omits a failed print-only diagram and keeps preview help out of Form Tab t
         diagram?.getAttribute('src'),
         'https://example.test/diagram.svg'
     );
+    const instructions = f.container.querySelector(
+        '.mx-sdk-print-tooltip-text'
+    );
+    assert.equal(instructions?.textContent, 'Read the guide.');
+    assert.ok(instructions?.querySelector('a[href="#guide"]'));
+    assert.equal(diagram?.nextElementSibling, instructions);
+    assert.match(
+        instructions?.nextElementSibling?.textContent ?? '',
+        /Retained answer/
+    );
     await act(async () => diagram?.dispatchEvent(new f.window.Event('error')));
     assert.equal(
         f.container.querySelector('.mx-sdk-print-tooltip-image'),
         null
+    );
+    assert.equal(
+        f.container.querySelector('.mx-sdk-print-tooltip-text'),
+        instructions
     );
     assert.match(f.container.textContent ?? '', /Retained answer/);
     assert.equal(f.container.querySelector('[role="status"]'), null);

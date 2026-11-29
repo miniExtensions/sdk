@@ -14,7 +14,14 @@ function fixture(test: TestContext) {
     title.setAttribute('aria-label', 'Title');
     card.append(title);
     document.body.append(parent);
-    const state = { dirty: false, revision: 0, current: true, allowed: true };
+    const state = {
+        dirty: false,
+        revision: 0,
+        rawRevision: 0,
+        current: true,
+        allowed: true,
+        focusCorrection: false,
+    };
     const confirmations: Array<{
         signal: AbortSignal;
         settle(value: boolean): void;
@@ -30,7 +37,10 @@ function fixture(test: TestContext) {
         title: 'Create Form',
         isCurrent: () => state.current,
         readDraft: () => state,
-        canDismiss: () => state.allowed,
+        canDismiss: () => {
+            if (state.focusCorrection) title.focus();
+            return state.allowed;
+        },
         confirmClose: (signal) =>
             new Promise((settle) => confirmations.push({ signal, settle })),
         onClose: () => {
@@ -136,7 +146,12 @@ it('captures the committed revision when Escape moves focus off an edited field'
     assert.equal(f.submits(), 0);
 });
 
-for (const change of ['stale opening', 'draft revision', 'pending files']) {
+for (const change of [
+    'stale opening',
+    'draft revision',
+    'raw input revision',
+    'pending files',
+]) {
     it(`refuses confirmation after a change to ${change}`, async (test) => {
         const f = fixture(test);
         f.edit('Original Title');
@@ -144,6 +159,7 @@ for (const change of ['stale opening', 'draft revision', 'pending files']) {
         assert.equal(f.confirmations.length, 1);
         if (change === 'stale opening') f.state.current = false;
         else if (change === 'draft revision') f.edit('Later Title');
+        else if (change === 'raw input revision') f.state.rawRevision++;
         else f.state.allowed = false;
         f.confirmations[0].settle(true);
         await flush();
@@ -152,6 +168,26 @@ for (const change of ['stale opening', 'draft revision', 'pending files']) {
         assert.equal(f.submits(), 0);
     });
 }
+
+it('lets the current host focus a newly invalid value before rejecting stale confirmation', async (test) => {
+    const f = fixture(test);
+    f.edit('Accepted draft value');
+    f.close.click();
+    assert.equal(f.confirmations.length, 1);
+    assert.equal(f.document.activeElement, f.close);
+    f.title.value = 'Later invalid value';
+    f.state.rawRevision++;
+    f.state.allowed = false;
+    f.state.focusCorrection = true;
+    f.title.addEventListener('focus', () => f.close.click(), { once: true });
+    f.confirmations[0].settle(true);
+    await flush();
+    assert.equal(f.document.activeElement, f.title);
+    assert.equal(f.title.value, 'Later invalid value');
+    assert.equal(f.card.parentNode, f.region);
+    assert.equal(f.confirmations.length, 1);
+    assert.equal(f.closes(), 0);
+});
 
 it('honors the host dismissal guard before confirming and aborts a retired prompt', async (test) => {
     const f = fixture(test);

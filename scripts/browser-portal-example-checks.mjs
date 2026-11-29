@@ -3300,6 +3300,92 @@ export async function checkBrowserPortalExample({
                 await close();
             }
         );
+        for (const lateInput of [false, true]) {
+            await check(
+                lateInput
+                    ? 'actual main outer Create rejects confirmation after a late invalid Quantity'
+                    : 'actual main outer Create retains an invalid raw Quantity on Close',
+                async () => {
+                    const h = await recoveryMain();
+                    const { document, window } = h;
+                    const dialog = () => document.querySelector('dialog[open]');
+                    const quantityInput = () =>
+                        document.querySelector(
+                            'input[data-field-id="fld_quantity"]'
+                        );
+                    const openCreate = async () => {
+                        button(document, 'Create record').click();
+                        await waitFor(
+                            () =>
+                                outerCreateClose(document) != null &&
+                                document.getElementById('screen').inert ===
+                                    false
+                        );
+                    };
+                    const childReads = () =>
+                        h.calls.filter(
+                            ({ route, body }) =>
+                                route === 'fetchExtensionForEndUser' &&
+                                body.childExtensionInfo
+                        ).length;
+                    await openCreate();
+                    const quantity = quantityInput();
+                    assert.equal(quantity.value, '2');
+                    const card = quantity.closest('form');
+                    let formSubmits = 0;
+                    card.addEventListener('submit', () => formSubmits++);
+                    if (lateInput) {
+                        const title = card.querySelector(
+                            'input[data-field-id="fld_title"]'
+                        );
+                        title.value = 'Locally edited title';
+                        change(window, title, 'input');
+                        closeOuterCreate(document);
+                        await waitFor(() => dialog() != null);
+                    }
+                    quantity.value = '2x';
+                    change(window, quantity, 'input');
+                    assert.equal(quantity.getAttribute('aria-invalid'), 'true');
+                    if (lateInput) button(dialog(), 'Confirm close').click();
+                    else closeOuterCreate(document);
+                    await new Promise((resolve) => setImmediate(resolve));
+                    assert.equal(dialog(), null);
+                    assert(
+                        quantityInput() === quantity &&
+                            quantity.closest('form') === card,
+                        'Invalid input must keep its exact field and Form mounted.'
+                    );
+                    assert.equal(quantity.value, '2x');
+                    assert(
+                        document.activeElement === quantity,
+                        'Refused Close must focus the exact invalid field.'
+                    );
+                    assert.equal(
+                        document.getElementById('status').textContent,
+                        'Correct the highlighted value before closing the Create form.'
+                    );
+                    assert.equal(childReads(), 1);
+                    quantity.value = '3';
+                    change(window, quantity, 'input');
+                    closeOuterCreate(document);
+                    await waitFor(() => dialog() != null);
+                    button(dialog(), 'Confirm close').click();
+                    await waitFor(
+                        () => buttons(document, 'Create record').length === 1
+                    );
+                    assert.equal(childReads(), 1);
+                    await openCreate();
+                    assert.equal(quantityInput().value, '3');
+                    assert.equal(childReads(), 2);
+                    assert.equal(formSubmits, 0);
+                    assert.deepEqual(
+                        h.calls.map(({ route }) => route),
+                        Array(3).fill('fetchExtensionForEndUser')
+                    );
+                    await h.close();
+                }
+            );
+        }
         await check(
             'actual main unknown create survives criteria, owner changes, logout, Reload and new clients without candidate inference',
             async () => {

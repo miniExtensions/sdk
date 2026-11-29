@@ -1,5 +1,7 @@
 export type OuterFormPanelDraft = {
     readonly revision: number;
+    /** Version of local control input, including values the draft cannot read. */
+    readonly rawRevision: number;
     readonly dirty: boolean;
 };
 
@@ -51,20 +53,24 @@ export function createOuterFormPanel(
         close.focus({ preventScroll: true });
         return document.activeElement === close;
     };
-    const sameDraft = (revision: number) =>
-        current() && options.readDraft()?.revision === revision;
+    const sameDraft = (revision: number, rawRevision: number) => {
+        if (!current()) return false;
+        const live = options.readDraft();
+        return live?.revision === revision && live.rawRevision === rawRevision;
+    };
     const dismiss = async () => {
-        if (pending != null || !current() || !options.canDismiss()) return;
+        if (pending != null || !current()) return;
         const attempt = new AbortController();
         pending = attempt;
         try {
+            if (!options.canDismiss()) return;
             // Escape starts inside the card. Moving focus can commit an
             // input's native change, so snapshot only after that blur.
             focusClose();
             if (!current() || !options.canDismiss()) return;
             const draft = options.readDraft();
             if (draft == null || !current()) return;
-            const { dirty, revision } = draft;
+            const { dirty, revision, rawRevision } = draft;
             if (dirty) {
                 let accepted: boolean;
                 try {
@@ -77,9 +83,11 @@ export function createOuterFormPanel(
                     focusClose();
                     return;
                 }
-                if (!sameDraft(revision) || !options.canDismiss()) return;
+                // A new invalid control value may trip the host's guard and
+                // focus correction even when its raw revision changed.
+                if (!current() || !options.canDismiss()) return;
             }
-            if (!sameDraft(revision)) return;
+            if (!sameDraft(revision, rawRevision)) return;
             options.onClose();
         } finally {
             pending = null;

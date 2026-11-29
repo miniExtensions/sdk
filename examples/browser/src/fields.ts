@@ -61,6 +61,7 @@ export type FieldControl = {
     write(value: AirtableValue): void;
     editable: boolean;
     plainTextInput?: HTMLInputElement;
+    invalidInput?(): HTMLInputElement | null;
     updateSelectChoices?(choices: readonly SelectFieldChoice[]): void;
     updateSelectAvailability?(availability: SelectFieldAvailability): void;
     selectAvailabilityReady?(): boolean;
@@ -678,6 +679,8 @@ export function mountBoundFormField(
         };
         input.addEventListener('input', change);
         input.addEventListener('change', change);
+        const invalid = (state: FormFieldSnapshot): boolean =>
+            state.scalar?.valid === false || state.date?.valid === false;
         const render = () => {
             const state = binding.getSnapshot();
             if (state.scalar?.kind === 'number')
@@ -693,12 +696,7 @@ export function mountBoundFormField(
                 (!applyingNumberInput && input.value !== nextInput)
             )
                 input.value = nextInput;
-            input.setAttribute(
-                'aria-invalid',
-                String(
-                    state.scalar?.valid === false || state.date?.valid === false
-                )
-            );
+            input.setAttribute('aria-invalid', String(invalid(state)));
             node.setAttribute('aria-busy', String(state.pending));
             status.textContent = fieldValidationText(state);
         };
@@ -706,12 +704,15 @@ export function mountBoundFormField(
         return {
             node,
             editable: !initial.readOnly,
+            invalidInput() {
+                const state = binding.getSnapshot();
+                return !input.disabled && state.canEdit && invalid(state)
+                    ? input
+                    : null;
+            },
             read() {
                 const state = binding.getSnapshot();
-                if (
-                    state.scalar?.valid === false ||
-                    state.date?.valid === false
-                )
+                if (invalid(state))
                     throw new Error(
                         'This field needs a valid value before saving.'
                     );

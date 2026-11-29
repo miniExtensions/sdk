@@ -976,6 +976,10 @@ const renderForm = (page: FormLoadedResult): void => {
     let pageReviewPresentation: AbortController | null = null;
     let retirePageReview = (): void => {};
     const controls = new Map<string, FieldControl>();
+    const editedFields = new Set<string>();
+    const invalidCloseMessage =
+        'Correct the highlighted value before closing the Create form.';
+    let invalidCloseField: string | null = null;
     const childPanels = new Map<
         string,
         ReturnType<typeof createLinkedChildPanel>
@@ -1006,6 +1010,24 @@ const renderForm = (page: FormLoadedResult): void => {
     // Constructors may read the epoch before the normalized observer exists.
     // All accepted owners begin at zero; later observations use the same clock.
     let bindingConfigurationRevision = () => 0;
+    const canCloseWithCurrentInput = (): boolean => {
+        for (const [fieldId, control] of controls) {
+            if (
+                !editedFields.has(fieldId) ||
+                !inCurrentPage(fieldId) ||
+                fieldVisibility[fieldId]?.type !== 'visible'
+            )
+                continue;
+            const input = control.invalidInput?.();
+            if (!input?.isConnected || input.closest('[hidden], [inert]'))
+                continue;
+            invalidCloseField = fieldId;
+            status(invalidCloseMessage, true);
+            input.focus();
+            return false;
+        }
+        return true;
+    };
     const outerPanel =
         presentOuterCreate && opening != null
             ? createOuterFormPanel({
@@ -1019,6 +1041,7 @@ const renderForm = (page: FormLoadedResult): void => {
                           ? null
                           : {
                                 revision,
+                                rawRevision: progressInputRevision,
                                 // Load-time prefills also enter dirtyFieldIds
                                 // for Save, but the initial revision has no
                                 // local edits to warn about.
@@ -1033,7 +1056,8 @@ const renderForm = (page: FormLoadedResult): void => {
                       !screenNode.inert &&
                       !reviewPending &&
                       !childBlocksParent() &&
-                      canReturnToPortal(),
+                      canReturnToPortal() &&
+                      canCloseWithCurrentInput(),
                   confirmClose: (signal) =>
                       confirmCurrent({
                           title: 'Close Create form?',
@@ -1453,6 +1477,14 @@ const renderForm = (page: FormLoadedResult): void => {
                             )
                                 return;
                             if (reviewPending) cancelConfirmation();
+                            if (invalidCloseField === fieldId) {
+                                invalidCloseField = null;
+                                if (
+                                    statusNode.textContent ===
+                                    invalidCloseMessage
+                                )
+                                    status('');
+                            }
                             try {
                                 bindingOwner.refresh();
                                 updateFieldVisibility();
@@ -1480,11 +1512,13 @@ const renderForm = (page: FormLoadedResult): void => {
                               },
                         () => {
                             if (
+                                (outerPanel || reviewPending) &&
                                 mayUseForm() &&
-                                fieldVisibility[fieldId]?.type === 'visible' &&
-                                reviewPending
-                            )
-                                cancelConfirmation();
+                                fieldVisibility[fieldId]?.type === 'visible'
+                            ) {
+                                if (outerPanel) editedFields.add(fieldId);
+                                if (reviewPending) cancelConfirmation();
+                            }
                         },
                         (error) => {
                             if (ownsForm())

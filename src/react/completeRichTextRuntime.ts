@@ -1,6 +1,7 @@
 import type * as React from 'react';
 import { createElement, useMemo, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
+import markdownIt from 'markdown-it';
 import {
     Editor,
     Extension,
@@ -9,6 +10,10 @@ import {
     TextSelection,
     theme,
 } from '../../vendor/rich-markdown-editor/sdk-runtime.js';
+import {
+    loadEditorRichText,
+    serializeEditorRichText,
+} from '../forms/richTextSerialization.js';
 import { GeneralPasteHandlerExtension } from './completeRichTextPaste.js';
 import type {
     NativeRichTextEditorHandle,
@@ -20,6 +25,50 @@ const inheritedTheme = {
     text: 'inherit',
     background: 'inherit',
     link: 'inherit',
+};
+
+const markdownTokenizer = markdownIt();
+
+function fencedCodeAt(
+    value: string
+): ((offset: number) => boolean) | undefined {
+    if (!/```|~~~/.test(value)) return;
+    const lineStarts = [0];
+    for (const match of value.matchAll(/\r\n?|\n/g))
+        lineStarts.push(match.index + match[0].length);
+    const fences: { start: number; end: number }[] = [];
+    for (const token of markdownTokenizer.parse(value, {})) {
+        if (token.type !== 'fence' || token.map == null) continue;
+        const [start, end] = token.map;
+        fences.push({
+            start: lineStarts[start + 1] ?? value.length,
+            end: lineStarts[end] ?? value.length,
+        });
+    }
+    if (fences.length === 0) return;
+    return (offset) =>
+        fences.some(({ start, end }) => offset >= start && offset < end);
+}
+
+function convertRichTextEditorValue(value: string): string {
+    return serializeEditorRichText(value, fencedCodeAt(value));
+}
+
+export const richTextEditorSerialization = {
+    load(value: string | null | undefined): string {
+        return value == null
+            ? ''
+            : loadEditorRichText(value, fencedCodeAt(value));
+    },
+    convert: convertRichTextEditorValue,
+    normalize(value: string | null | undefined): string {
+        return value == null
+            ? ''
+            : convertRichTextEditorValue(value.replace(/\r\n/g, '\n')).replace(
+                  /\n+$/g,
+                  ''
+              );
+    },
 };
 
 type PortalOwner = {

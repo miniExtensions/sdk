@@ -693,6 +693,146 @@ window.canonicalRichText={update,snapshot:()=>({state:{...current},writes:[...wr
         await page.locator('#empty-notes').waitFor();
         assert.equal(await page.locator('.ProseMirror').count(), 0);
         assert.equal((await snapshot()).saves.length, 1);
+        const codeLines = ['alpha', '\\', 'omega'];
+        const codeSample = ['```', ...codeLines, '```'].join('\n');
+        const beforeCodeEdit = await snapshot();
+        await update({
+            readOnly: false,
+            identity: 'code-sample:notes',
+            value: `${codeSample}\n\nSample prose`,
+        });
+        const code = editor.locator('pre code');
+        await code.waitFor();
+        const mountedCode = (await code.textContent()).split('\n');
+        assert.deepEqual(mountedCode, codeLines);
+        assert.deepEqual((await snapshot()).writes, beforeCodeEdit.writes);
+        await editor.locator('p').filter({ hasText: 'Sample prose' }).click();
+        await editor.press(documentKeys.end);
+        await page.keyboard.type('!');
+        await page.waitForFunction(() =>
+            window.canonicalRichText
+                .snapshot()
+                .state.value.includes('Sample prose!')
+        );
+        const afterCodeEdit = await snapshot();
+        const codeWrites = afterCodeEdit.writes.slice(
+            beforeCodeEdit.writes.length
+        );
+        assert.equal(codeWrites.length, 1);
+        await page.evaluate(() => window.canonicalRichText.remember());
+        await update({ identity: 'remounted-code-sample:notes' });
+        await code.waitFor();
+        const remountedCode = (await code.textContent()).split('\n');
+        evidence.codeSampleSerialization = {
+            mountedCode,
+            draftWrites: codeWrites,
+            remountedCode,
+        };
+        assert.equal(
+            await page.evaluate(() => window.canonicalRichText.same()),
+            false
+        );
+        assert.deepEqual((await snapshot()).writes, afterCodeEdit.writes);
+        assert.deepEqual(afterCodeEdit.saves, beforeCodeEdit.saves);
+        assert.deepEqual(
+            codeWrites[0].value.split('\n').slice(1, 4),
+            codeLines
+        );
+        assert.deepEqual(remountedCode, codeLines);
+        evidence.results.push(
+            'literal backslash in code survives a native prose edit, one draft write and remount'
+        );
+        const checklistCodeLines = ['[x] example', '- [x] example'];
+        const checklistCodeSample = ['```', ...checklistCodeLines, '```'].join(
+            '\n'
+        );
+        const checklistBefore = await snapshot();
+        const checklistIdentity = 'checklist-code-sample:notes';
+        await update({
+            identity: checklistIdentity,
+            value: `${checklistCodeSample}\n\n[x] Completed\n\nSample prose`,
+        });
+        const checklistCode = async () =>
+            (await code.textContent()).split('\n');
+        const checkedTasks = () =>
+            editor.locator('input[type="checkbox"]').evaluateAll((inputs) =>
+                inputs.map((input) => ({
+                    checked: input.checked,
+                    text: input.closest('li')?.textContent,
+                }))
+            );
+        await code.waitFor();
+        const checklistMounted = {
+            code: await checklistCode(),
+            tasks: await checkedTasks(),
+            writes: (await snapshot()).writes.length,
+        };
+        await editor.locator('p').filter({ hasText: 'Sample prose' }).click();
+        await editor.press(documentKeys.end);
+        await page.keyboard.type('!');
+        await page.waitForFunction(() =>
+            window.canonicalRichText
+                .snapshot()
+                .state.value.includes('Sample prose!')
+        );
+        const checklistAfter = await snapshot();
+        const checklistWrites = checklistAfter.writes.slice(
+            checklistBefore.writes.length
+        );
+        await page.evaluate(() => window.canonicalRichText.remember());
+        await update({ identity: 'remounted-checklist-code-sample:notes' });
+        await code.waitFor();
+        const checklistRemounted = {
+            code: await checklistCode(),
+            tasks: await checkedTasks(),
+            sameEditor: await page.evaluate(() =>
+                window.canonicalRichText.same()
+            ),
+            writes: (await snapshot()).writes.length,
+        };
+        evidence.checklistCodeSerialization = {
+            mounted: checklistMounted,
+            writes: checklistWrites,
+            remounted: checklistRemounted,
+            savesBefore: checklistBefore.saves.length,
+            savesAfter: checklistAfter.saves.length,
+        };
+        const expectedTasks = [{ checked: true, text: 'Completed' }];
+        assert.deepEqual(checklistMounted, {
+            code: checklistCodeLines,
+            tasks: expectedTasks,
+            writes: checklistBefore.writes.length,
+        });
+        assert.deepEqual(checklistWrites, [
+            {
+                identity: checklistIdentity,
+                value: `${checklistCodeSample}\n\n[x] Completed\n\nSample prose!`,
+            },
+        ]);
+        assert.deepEqual(checklistRemounted, {
+            code: checklistCodeLines,
+            tasks: expectedTasks,
+            sameEditor: false,
+            writes: checklistAfter.writes.length,
+        });
+        assert.deepEqual((await snapshot()).saves, checklistBefore.saves);
+        evidence.results.push(
+            'literal checklist markers in code survive one native prose edit and remount beside a checked task'
+        );
+        await page.evaluate(() => window.canonicalRichText.remember());
+        const externalValue = checklistWrites[0].value.replace(
+            '\n[x] example\n',
+            '\n- [x] example\n'
+        );
+        await update({ value: externalValue });
+        await page.waitForFunction(() => !window.canonicalRichText.same());
+        assert.deepEqual(await checklistCode(), [
+            '- [x] example',
+            '- [x] example',
+        ]);
+        assert.deepEqual(await checkedTasks(), expectedTasks);
+        assert.deepEqual((await snapshot()).writes, checklistAfter.writes);
+        assert.deepEqual((await snapshot()).saves, checklistBefore.saves);
         await page.evaluate(() => window.canonicalRichText.unmount());
         assert.equal(await page.locator('.ProseMirror').count(), 0);
         assert.deepEqual(evidence.pageErrors, []);

@@ -5,8 +5,10 @@ import {
     useLayoutEffect,
     useMemo,
     useRef,
+    useState,
     useSyncExternalStore,
     type CSSProperties,
+    type MouseEvent,
     type ReactNode,
     type ReactElement,
     type SyntheticEvent,
@@ -114,6 +116,32 @@ export function CompleteRecordComments(
     const { appearance, controller, labels } = props;
     const { state, act } = useCommentsView(controller);
     const titleId = useId();
+    const [composerOwner, setComposerOwner] = useState({
+        controller,
+        key: 0,
+    });
+    // Keep browser Undo scoped to the controller that owns the draft.
+    if (composerOwner.controller !== controller)
+        setComposerOwner({ controller, key: composerOwner.key + 1 });
+    const retryFocus = useRef<HTMLButtonElement | null>(null);
+    useCommitEffect(
+        () => () => {
+            retryFocus.current = null;
+        },
+        [controller]
+    );
+    useCommitEffect(() => {
+        if (state.sending) return;
+        const button = retryFocus.current;
+        retryFocus.current = null;
+        if (!state.sendError || !button?.isConnected || button.disabled) return;
+
+        // Disabling a focused Send can move focus to the document body.
+        // Leave focus alone when the user has already moved to another control.
+        const document = button.ownerDocument;
+        if (document.activeElement === document.body)
+            button.focus({ preventScroll: true });
+    }, [state.sending, state.sendError]);
     if (state.retired) return null;
     const loading =
         state.readStatus === 'idle' || state.readStatus === 'loading';
@@ -205,18 +233,24 @@ export function CompleteRecordComments(
             )
         ),
         h('div', { className: 'mx-sdk-comments-body' }, body),
-        state.readStatus === 'ready' &&
-            !state.loadingOlder &&
-            !state.disableSending
+        state.readStatus === 'ready' && !state.disableSending
             ? h(
                   'footer',
-                  { className: 'mx-sdk-comments-footer' },
+                  {
+                      key: composerOwner.key,
+                      className: 'mx-sdk-comments-footer',
+                      // Keep the native textarea and its Undo history across paging.
+                      hidden: state.loadingOlder,
+                      style: state.loadingOlder
+                          ? { display: 'none' }
+                          : undefined,
+                  },
                   h(TextareaInput, {
                       value: state.draft,
                       onChange: (event) =>
                           act(() => controller.setDraft(event.target.value)),
                       autoSize: { minRows: 2, maxRows: 5 },
-                      disabled: state.sending,
+                      disabled: state.sending || state.loadingOlder,
                       placeholder: labels.addComment,
                       'aria-label': labels.addComment,
                       autoComplete: 'off',
@@ -226,8 +260,30 @@ export function CompleteRecordComments(
                       {
                           type: 'button',
                           className: 'mx-sdk-comments-send',
-                          disabled: state.sending || state.draft.length === 0,
-                          onClick: () => act(() => controller.send()),
+                          disabled:
+                              state.sending ||
+                              state.loadingOlder ||
+                              state.draft.length === 0,
+                          onClick: (event: MouseEvent<HTMLButtonElement>) => {
+                              const button = event.currentTarget;
+                              const keyboardActivation = event.detail === 0;
+                              act(() => {
+                                  const before = controller.getSnapshot();
+                                  if (
+                                      keyboardActivation &&
+                                      !before.sending &&
+                                      button.ownerDocument.activeElement ===
+                                          button
+                                  )
+                                      retryFocus.current = button;
+                                  void controller.send();
+                                  if (
+                                      !before.sending &&
+                                      controller.getSnapshot() === before
+                                  )
+                                      retryFocus.current = null;
+                              });
+                          },
                       },
                       labels.send
                   ),

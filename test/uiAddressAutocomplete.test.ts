@@ -625,6 +625,78 @@ describe('address autocomplete native control', { concurrency: false }, () => {
         assert.equal(h.control.getValue(), 'Failure');
     });
 
+    it('dismisses visible suggestions on an outside click and preserves option selection', async (test) => {
+        const queries: string[] = [];
+        const places: string[] = [];
+        const h = fixture(test, {
+            listPredictions: async (request) => {
+                queries.push(request.addressFieldValue);
+                return [
+                    { description: 'Selected address', placeId: 'one' },
+                    { description: 'Second address', placeId: 'two' },
+                ];
+            },
+            getFormattedAddress: async (request) => {
+                places.push(request.placeId);
+                return 'Formatted address';
+            },
+        });
+        const next = h.document.createElement('input');
+        h.document.body.append(next);
+        const popup = h.control.element.querySelector<HTMLElement>(
+            '[data-address-suggestions]'
+        );
+        const list = popup?.querySelector<HTMLElement>('[role="listbox"]');
+        assert.ok(popup && list);
+
+        h.control.input.focus();
+        h.type('Typed address');
+        test.mock.timers.tick(800);
+        await settle();
+        assert.equal(list.children.length, 2);
+        h.key('ArrowDown');
+        assert.ok(h.control.input.hasAttribute('aria-activedescendant'));
+
+        next.focus();
+        next.click();
+        assert.equal(h.document.activeElement, next);
+        assert.equal(h.control.input.getAttribute('aria-expanded'), 'false');
+        assert.equal(
+            h.control.input.hasAttribute('aria-activedescendant'),
+            false
+        );
+        assert.equal(popup.hidden, true);
+        assert.equal(list.hidden, true);
+        assert.equal(h.control.input.value, 'Typed address');
+        assert.equal(h.control.getValue(), 'Typed address');
+        assert.deepEqual(h.changes, ['Typed address']);
+        assert.deepEqual(queries, ['Typed address']);
+        assert.deepEqual(places, []);
+
+        h.control.input.focus();
+        h.type('Another address');
+        test.mock.timers.tick(800);
+        await settle();
+        const option = Array.from(
+            list.querySelectorAll<HTMLButtonElement>('[role="option"]')
+        ).find((node) => node.textContent === 'Second address');
+        assert.ok(option);
+        option.focus();
+        option.click();
+        await settle();
+        assert.deepEqual(queries, ['Typed address', 'Another address']);
+        assert.deepEqual(places, ['two']);
+        assert.deepEqual(h.changes, [
+            'Typed address',
+            'Another address',
+            'Second address',
+            'Formatted address',
+        ]);
+        assert.equal(h.control.getValue(), 'Formatted address');
+        assert.equal(h.document.activeElement, h.control.input);
+        assert.equal(list.hidden, true);
+    });
+
     it('ignores stale prediction success and failure when adapters ignore abort', async (test) => {
         const old = deferred<AddressPrediction[]>();
         const fresh = deferred<AddressPrediction[]>();

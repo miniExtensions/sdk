@@ -349,6 +349,62 @@ it('pending append keeps Close/backdrop available and settles captured cache aft
     assert.equal(writes, 1);
 });
 
+it('restores keyboard retry focus after rejection only when no control has focus', async (t) => {
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const writes: AddRecordCommentInput[] = [];
+    let invalidations = 0;
+    const controller = createRecordCommentsController({
+        owner: { isCurrent: () => true },
+        childExtensionAccessToken: 'A',
+        list: async () => empty,
+        append: (input) => {
+            writes.push(input);
+            return writes.length === 1 ? first.promise : second.promise;
+        },
+        invalidate: () => {
+            invalidations++;
+        },
+    });
+    const f = await fixture(t, { controller, appearance: 'native' });
+    await act(async () => controller.setDraft('Retained draft'));
+    const send = f.button(recordCommentsLabels.send);
+    const close = f.button(recordCommentsLabels.close);
+    const activate = (dropFocus = false) =>
+        act(async () => {
+            send.dispatchEvent(
+                new f.window.MouseEvent('click', { bubbles: true, detail: 0 })
+            );
+            // Happy DOM does not remove focus when a button becomes disabled.
+            if (dropFocus) send.blur();
+        });
+
+    send.focus();
+    await activate(true);
+    assert.equal(send.disabled, true);
+    assert.ok(f.window.document.activeElement === f.window.document.body);
+    await act(async () => first.reject(new Error('Synthetic append failure')));
+    assert.equal(send.disabled, false);
+    assert.ok(f.window.document.activeElement === send);
+    assert.equal(f.host.querySelector('textarea')?.value, 'Retained draft');
+    assert.equal(
+        f.host.querySelector('[role=alert]')?.textContent,
+        'Synthetic append failure'
+    );
+
+    await activate();
+    assert.equal(send.disabled, true);
+    close.focus();
+    await act(async () => second.reject(new Error('Synthetic append failure')));
+    assert.equal(send.disabled, false);
+    assert.ok(f.window.document.activeElement === close);
+    assert.deepEqual(writes, [
+        { childExtensionAccessToken: 'A', comment: 'Retained draft' },
+        { childExtensionAccessToken: 'A', comment: 'Retained draft' },
+    ]);
+    assert.equal(invalidations, 0);
+});
+
 it('restores a stable host invoker after a temporary activation control is removed', async (t) => {
     const returnFocusTo: { current: HTMLElement | null } = { current: null };
     let temporary: HTMLButtonElement | undefined;
@@ -418,6 +474,43 @@ it('owner replacement isolates successor draft from original pending append sett
     assert.equal(f.host.querySelector('textarea')?.value, 'successor');
     assert.equal(next.getSnapshot().sending, false);
     assert.equal(next.getSnapshot().sendError, null);
+});
+
+it('replaces the retained composer when an already loaded owner takes over during paging', async (t) => {
+    const pending = deferred<ListRecordCommentsResult>();
+    const first = createRecordCommentsController({
+        owner: { isCurrent: () => true },
+        childExtensionAccessToken: 'A',
+        list: async ({ cursor }) =>
+            cursor ? pending.promise : { ...empty, nextCursor: 'older' },
+        append: async () => assert.fail('Unexpected append'),
+        invalidate: () => assert.fail('Unexpected invalidation'),
+    });
+    const next = createRecordCommentsController({
+        owner: { isCurrent: () => true },
+        childExtensionAccessToken: 'B',
+        list: async () => empty,
+        append: async () => assert.fail('Unexpected append'),
+        invalidate: () => assert.fail('Unexpected invalidation'),
+    });
+    await next.start();
+    next.setDraft('successor');
+
+    const f = await fixture(t, { controller: first });
+    const firstComposer = f.host.querySelector('textarea');
+    assert.ok(firstComposer);
+    await f.click(recordCommentsLabels.older);
+    assert.equal(f.host.querySelector('textarea'), firstComposer);
+
+    await f.update({ controller: next });
+    const nextComposer = f.host.querySelector('textarea');
+    assert.ok(nextComposer);
+    assert.notEqual(nextComposer, firstComposer);
+    assert.equal(firstComposer.isConnected, false);
+    assert.equal(nextComposer.value, 'successor');
+    await act(async () => pending.resolve(empty));
+    assert.equal(f.host.querySelector('textarea'), nextComposer);
+    assert.equal(nextComposer.value, 'successor');
 });
 
 it('two dialogs give Escape only to the top and restore the original opener after lower unmount', async (t) => {
@@ -549,8 +642,12 @@ it('older-page loading hides the composer and explicit recovery retains its draf
     const f = await fixture(t, { controller });
     f.host.addEventListener('submit', () => submits++);
     await act(async () => controller.setDraft('retained raw draft'));
+    const composer = f.host.querySelector('textarea');
+    assert.ok(composer);
     await f.click(recordCommentsLabels.older);
-    assert.equal(f.host.querySelector('textarea'), null);
+    assert.equal(f.host.querySelector('textarea'), composer);
+    assert.equal(composer.closest('footer')?.hasAttribute('hidden'), true);
+    assert.equal(composer.disabled, true);
     assert.equal(await controller.send(), false);
     await act(async () =>
         older.reject(new Error('Synthetic older-page failure'))
@@ -559,7 +656,9 @@ it('older-page loading hides the composer and explicit recovery retains its draf
         f.host.querySelector('[role=alert]')?.textContent,
         'Synthetic older-page failure'
     );
-    assert.equal(f.host.querySelector('textarea')?.value, 'retained raw draft');
+    assert.equal(f.host.querySelector('textarea'), composer);
+    assert.equal(composer.value, 'retained raw draft');
+    assert.equal(composer.disabled, false);
     assert.equal(reads, 2);
     await f.click(recordCommentsLabels.older);
     const commentBodies = () => [
@@ -596,7 +695,10 @@ it('older-page loading hides the composer and explicit recovery retains its draf
     assert.equal(selection.anchorNode === originalText, true);
     assert.equal(selection.focusNode === originalText, true);
     assert.equal(selection.toString(), gate);
-    assert.equal(f.host.querySelector('textarea')?.value, 'retained raw draft');
+    assert.equal(f.host.querySelector('textarea'), composer);
+    assert.equal(composer.value, 'retained raw draft');
+    assert.equal(composer.closest('footer')?.hasAttribute('hidden'), false);
+    assert.equal(composer.disabled, false);
     assert.equal(controller.getSnapshot().disableSending, false);
     assert.equal(writes, 0);
     assert.equal(submits, 0);

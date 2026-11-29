@@ -1,8 +1,9 @@
 import type { RuntimeLanguage } from '../runtime/types.js';
-import type {
-    AirtableField,
-    AirtableValue,
-    TableIdsToLinkedTableLoadingStates,
+import {
+    AirtableFieldType,
+    type AirtableField,
+    type AirtableValue,
+    type TableIdsToLinkedTableLoadingStates,
 } from '../formulas/types.js';
 import {
     getReadableStringFromAirtableValue,
@@ -211,16 +212,35 @@ export function projectFormCompletion(
                 ? undefined
                 : input.fields[c.successMessageField]?.airtableField;
         const value = field ? input.filteredValues[field.id] : null;
-        const text =
-            field != null && value != null
-                ? getReadableStringFromAirtableValue({
-                      value,
-                      airtableFieldConfig: field.config,
-                      source,
-                      fieldName: field.name,
-                      doNotRemoveMarkdownFormatting: true,
-                  })
-                : '';
+        let text = '';
+        if (field != null && value != null) {
+            const { config } = field;
+            // These result formatters consume the whole Rollup array.
+            const messageConfig =
+                Array.isArray(value) &&
+                config.type === AirtableFieldType.ROLLUP &&
+                config.options.isValid &&
+                (config.options.result.type ===
+                    AirtableFieldType.MULTIPLE_COLLABORATORS ||
+                    ((config.options.result.type ===
+                        AirtableFieldType.MULTIPLE_SELECTS ||
+                        (c.afterFormSubmission === 'stay' &&
+                            config.options.result.type ===
+                                AirtableFieldType.MULTIPLE_RECORD_LINKS)) &&
+                        value.every(
+                            (label) =>
+                                label == null || typeof label === 'string'
+                        )))
+                    ? config.options.result
+                    : config;
+            text = getReadableStringFromAirtableValue({
+                value,
+                airtableFieldConfig: messageConfig,
+                source,
+                fieldName: field.name,
+                doNotRemoveMarkdownFormatting: true,
+            });
+        }
         message = {
             text: text.trim() === '' ? fallback : text,
             format: 'text',
@@ -271,7 +291,7 @@ export function projectFormCompletion(
         ...(labels.copySubmitted !== '' && labels.copySubmitted.trim() === ''
             ? { copySubmittedAccessibleName: defaults.copySubmitted }
             : {}),
-        duration,
+        duration: Number.isFinite(duration) ? Math.max(0, duration) : duration,
         action,
         labels,
     };

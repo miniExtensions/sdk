@@ -114,6 +114,7 @@ function SignatureSession(props: SignatureFieldProps) {
     const canvas = useRef<SignatureCanvasHandle>(null);
     const input = useRef<HTMLInputElement>(null);
     const root = useRef<HTMLDivElement>(null);
+    const typedPreview = useRef<HTMLDivElement>(null);
     const generations = useRef({ type: 0, draw: 0, upload: 0 });
     const mounted = useRef(false);
     const committed = useRef({ props, active, enabled });
@@ -224,6 +225,12 @@ function SignatureSession(props: SignatureFieldProps) {
                     context.fillRect(0, 0, 600, 200);
                     context.fillStyle = '#000000';
                     context.font = `48px ${font}`;
+                    const preview = typedPreview.current;
+                    const direction =
+                        preview?.ownerDocument.defaultView?.getComputedStyle(
+                            preview
+                        ).direction;
+                    context.direction = direction === 'rtl' ? 'rtl' : 'ltr';
                     context.textAlign = 'center';
                     context.textBaseline = 'middle';
                     const centerX = surface.width / 2;
@@ -395,6 +402,7 @@ function SignatureSession(props: SignatureFieldProps) {
                               h(
                                   'div',
                                   {
+                                      ref: typedPreview,
                                       className:
                                           'mx-sdk-signature-type-preview',
                                       style: { fontFamily: font },

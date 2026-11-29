@@ -531,7 +531,13 @@ export default class Interpreter implements Visitor<AirtablePrimitive> {
                         typeof value !== 'string'
                     )
                         throw new FormulaRuntimeError();
-                    const regex = new RegExp(regexString);
+                    const inlineFlag = '(?i)';
+                    const ignoreCase =
+                        !this.options.legacyRuntime &&
+                        regexString.startsWith(inlineFlag);
+                    const regex = ignoreCase
+                        ? new RegExp(regexString.slice(inlineFlag.length), 'i')
+                        : new RegExp(regexString);
                     return Number(regex.test(value));
                 } catch (e) {
                     if (this.options.legacyRuntime)

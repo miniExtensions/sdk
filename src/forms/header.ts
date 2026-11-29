@@ -60,6 +60,14 @@ export function resolveFormHeaderTitle(
     source: FormDisplaySource,
     extensionName: string | null
 ): string | null {
+    return resolveTitle(source, extensionName, true);
+}
+
+function resolveTitle(
+    source: FormDisplaySource,
+    extensionName: string | null,
+    allowCollaboratorEmailFallback: boolean
+): string | null {
     if (source.type === 'none') return null;
     if (source.type === 'static')
         return source.value?.trim() ? source.value : extensionName;
@@ -80,6 +88,17 @@ export function resolveFormHeaderTitle(
         return readable(field, config.options.result);
     }
     const title = readable(field);
+    if (
+        title === '' &&
+        allowCollaboratorEmailFallback &&
+        config.type === 'singleCollaborator' &&
+        field.field.isComputed !== true &&
+        typeof value === 'object' &&
+        'name' in value &&
+        value.name === '' &&
+        typeof value.email === 'string'
+    )
+        return value.email;
     return config.type === 'formula' ? removeFormTitleMarkdown(title) : title;
 }
 
@@ -124,6 +143,7 @@ export type FormHeaderDisplayInput = {
     };
     logo?: FormDisplaySource;
     isChildForm?: boolean;
+    preview?: { showPlaceholders: boolean; showFieldSources: boolean };
 };
 export function resolveFormFooterDescription(input: {
     enabled: boolean;
@@ -138,7 +158,13 @@ export function projectFormHeader(input: FormHeaderDisplayInput): {
     description: string | null;
 } {
     return {
-        title: resolveFormHeaderTitle(input.title, input.extensionName),
+        title: resolveTitle(
+            input.title,
+            input.extensionName,
+            !input.isChildForm &&
+                !input.preview?.showPlaceholders &&
+                !input.preview?.showFieldSources
+        ),
         logo: resolveFormLogo(
             input.logo ?? { type: 'none' },
             input.isChildForm

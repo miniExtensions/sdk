@@ -125,6 +125,32 @@ it('distinguishes missing, valid blank and restored dynamic titles in one mounte
     }
 });
 
+it('keeps the Single collaborator title placeholder in authoring preview', () => {
+    const title = dynamicSource(
+        { id: 'usr_email_only', name: '', email: 'selected@example.invalid' },
+        {
+            id: 'fld_owner',
+            name: 'Case owner',
+            config: { type: AirtableFieldType.SINGLE_COLLABORATOR },
+        }
+    );
+    const authoring = renderToStaticMarkup(
+        h(CompleteFormHeader, { ...defaults, title, preview })
+    );
+    assert.match(authoring, /Title from Airtable: Case owner/);
+    assert.doesNotMatch(authoring, /<h1|selected@example\.invalid/);
+
+    const publicForm = renderToStaticMarkup(
+        h(CompleteFormHeader, {
+            ...defaults,
+            title,
+            preview: { showPlaceholders: false, showFieldSources: false },
+        })
+    );
+    assert.match(publicForm, /<h1[^>]*>selected@example\.invalid<\/h1>/);
+    assert.doesNotMatch(publicForm, /Title from Airtable/);
+});
+
 it('distinguishes a blank Rating title source from an explicit zero', async (t) => {
     const f = await htmlPresentationFixture(t);
     const rating: AirtableField = {

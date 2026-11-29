@@ -1598,6 +1598,17 @@ export const createPortalView = (options: {
                                     .map((name) => labels.get(name) ?? name)
                                     .join(', ');
                             }
+                            if (
+                                config.type ===
+                                    AirtableFieldType.SINGLE_COLLABORATOR &&
+                                !recordField.isComputed
+                            ) {
+                                const name =
+                                    isObject(value) && 'name' in value
+                                        ? value.name
+                                        : undefined;
+                                return typeof name === 'string' ? name : '';
+                            }
                             return displayValue(value);
                         },
                         () => {

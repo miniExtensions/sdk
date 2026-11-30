@@ -288,6 +288,103 @@ test('omits a failed print-only diagram and keeps preview help out of Form Tab t
     assert.equal(f.window.document.querySelector('[role="tooltip"]'), null);
 });
 
+test('numeric progress bars use their own visible or hidden title in each document', async (t) => {
+    const cases = [
+        {
+            key: 'delivery',
+            title: 'Delivery complete',
+            showTitle: true,
+            display: '37.5%',
+            fraction: 0.375,
+            value: '37.5',
+            valueText: null,
+        },
+        {
+            key: 'budget',
+            title: 'Budget used',
+            showTitle: false,
+            display: '125,00%',
+            fraction: 1.25,
+            value: '100',
+            valueText: '125,00%',
+        },
+    ];
+    const document = doc(
+        ...cases.map(({ key, title, showTitle, display, fraction }) => ({
+            ...field(
+                key,
+                {
+                    kind: 'numeric',
+                    text: display,
+                    emptyLabel: 'No number',
+                    progress: { fraction, color: '#123456' },
+                },
+                title
+            ),
+            showTitle,
+        })),
+        field('plain', {
+            kind: 'numeric',
+            text: '12.0',
+            emptyLabel: 'No number',
+        })
+    );
+    const f = await mount(
+        t,
+        h(
+            'div',
+            null,
+            h(ReadonlyPrintDocumentView, { document }),
+            h(ReadonlyPrintDocumentView, { document })
+        )
+    );
+    const instances = f.container.querySelectorAll('[data-mx-print-document]');
+    assert.equal(instances.length, 2);
+    const titleIds = new Set<string>();
+    for (const instance of instances) {
+        const fields = instance.querySelectorAll('.mx-sdk-print-field');
+        const bars = instance.querySelectorAll('[role="progressbar"]');
+        assert.equal(fields.length, 3);
+        assert.equal(bars.length, 2);
+        for (const [index, expected] of cases.entries()) {
+            const title = fields[index].querySelector('.mx-sdk-field-title');
+            const bar = bars[index];
+            assert.ok(title?.id);
+            assert.equal(title.textContent, expected.title);
+            assert.equal(
+                title.classList.contains('mx-sdk-field-sr-only'),
+                !expected.showTitle
+            );
+            assert.equal(bar.getAttribute('aria-labelledby'), title.id);
+            assert.equal(f.window.document.getElementById(title.id), title);
+            assert.equal(bar.closest('.mx-sdk-print-field'), fields[index]);
+            titleIds.add(title.id);
+            assert.equal(bar.getAttribute('aria-valuenow'), expected.value);
+            assert.equal(bar.getAttribute('aria-valuemin'), '0');
+            assert.equal(bar.getAttribute('aria-valuemax'), '100');
+            assert.equal(
+                bar.getAttribute('aria-valuetext'),
+                expected.valueText
+            );
+            assert.equal(
+                bar.querySelector('div')?.style.width,
+                `${expected.value}%`
+            );
+            assert.equal(
+                fields[index].querySelector('.mx-sdk-print-numeric')
+                    ?.textContent,
+                expected.display
+            );
+        }
+        assert.equal(fields[2].querySelector('[role="progressbar"]'), null);
+        assert.equal(
+            fields[2].querySelector('.mx-sdk-print-numeric')?.textContent,
+            '12.0'
+        );
+    }
+    assert.equal(titleIds.size, 4);
+});
+
 test('admitted physical and rich facts preserve readonly formatting, literal labels and resource policy', async (t) => {
     const document = doc(
         field('notice', {

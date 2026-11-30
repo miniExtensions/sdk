@@ -155,6 +155,8 @@ function Facet({
                           {
                               className: 'mx-sdk-print-progress',
                               role: 'progressbar',
+                              'aria-labelledby':
+                                  composition?.association.labelId,
                               'aria-valuenow': percent,
                               'aria-valuemin': 0,
                               'aria-valuemax': 100,

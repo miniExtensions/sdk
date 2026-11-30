@@ -40,6 +40,33 @@ export function Compositions({ form, portal }: { form: FormRenderScope; portal: 
 }
 `;
 
+const durationRendererCases = [
+    ['h:mm', '1:00'],
+    ['h:mm:ss', '1:00:00'],
+    ['h:mm:ss.S', '1:00:00.1'],
+    ['h:mm:ss.SS', '1:00:00.12'],
+    ['h:mm:ss.SSS', '1:00:00.123'],
+].map(([format, displayedNative]) => ({
+    format,
+    displayedNative,
+    native: 3600.123456,
+    displayOnly: false,
+}));
+
+const durationCarryCases = [
+    ['h:mm:ss.S', 59.94, '0:59.9'],
+    ['h:mm:ss.S', 59.96, '1:00.0'],
+    ['h:mm:ss.S', -59.96, '-1:00.0'],
+    ['h:mm:ss.S', 3599.96, '1:00:00.0'],
+    ['h:mm:ss.SS', 59.96, '0:59.96'],
+    ['h:mm:ss.SSS', 59.96, '0:59.960'],
+].map(([format, native, displayedNative]) => ({
+    format,
+    native,
+    displayedNative,
+    displayOnly: true,
+}));
+
 /** Installed ESM/CJS public renderer APIs; synthetic owners and drafts only. */
 export async function checkDurationRendererConsumer({
     consumerDirectory,
@@ -93,14 +120,10 @@ export async function checkDurationRendererConsumer({
             assert.equal(typeof react.DurationField, 'function');
             assert.equal(typeof react.NumberField, 'function');
             assert.equal(ui.renderDurationField, undefined);
-            for (const [format, displayedNative] of [
-                ['h:mm', '1:00'],
-                ['h:mm:ss', '1:00:00'],
-                ['h:mm:ss.S', '1:00:00.1'],
-                ['h:mm:ss.SS', '1:00:00.12'],
-                ['h:mm:ss.SSS', '1:00:00.123'],
+            for (const { format, native, displayedNative, displayOnly } of [
+                ...durationRendererCases,
+                ...durationCarryCases,
             ]) {
-                const native = 3600.123456;
                 const loaded = portalRecipeFixtures.makeForm({
                     childExtensionInfo: { accessType: { type: 'create' } },
                 });
@@ -154,6 +177,12 @@ export async function checkDurationRendererConsumer({
                         conditionalLinkedRecordFieldIdsToFilteringValues: {},
                     },
                 });
+                let writes = 0;
+                const write = fields.controller.write;
+                fields.controller.write = (...args) => {
+                    writes++;
+                    return write(...args);
+                };
                 let configurationRevision = 0;
                 const host = ui.createFormFieldRendererHost({
                     fields,
@@ -168,6 +197,56 @@ export async function checkDurationRendererConsumer({
                     const input = () => container.querySelector('input');
                     const clear = () => container.querySelector('button');
                     const binding = fields.field('duration');
+                    const quantity = displayOnly
+                        ? fields.field('number')
+                        : null;
+                    const quantityField = quantity
+                        ? h(react.NumberField, { binding: quantity })
+                        : null;
+                    const draftRevision =
+                        fields.controller.getState().draftRevision;
+                    const assertUntouchedDisplay = (stage) => {
+                        const description = `${moduleFormat} ${format} ${native}: ${stage}`;
+                        assert.equal(
+                            input().value,
+                            displayedNative,
+                            description
+                        );
+                        assert.equal(
+                            binding.getSnapshot().value,
+                            native,
+                            description
+                        );
+                        assert.equal(
+                            binding.getSnapshot().dirty,
+                            false,
+                            description
+                        );
+                        assert.equal(
+                            fields.controller.getState().draftRevision,
+                            draftRevision,
+                            description
+                        );
+                        if (quantity) {
+                            assert.equal(
+                                container.querySelectorAll('input')[1]?.value,
+                                '12.25',
+                                description
+                            );
+                            assert.equal(
+                                quantity.getSnapshot().value,
+                                12.25,
+                                description
+                            );
+                            assert.equal(
+                                quantity.getSnapshot().dirty,
+                                false,
+                                description
+                            );
+                        }
+                        assert.equal(writes, 0, description);
+                        assert.equal(saves, 0, description);
+                    };
                     const edit = async (value) =>
                         act(async () => {
                             Object.getOwnPropertyDescriptor(
@@ -189,27 +268,38 @@ export async function checkDurationRendererConsumer({
                                         react.renderDurationField,
                                 },
                                 fallback: () => null,
-                            })
+                            }),
+                            quantityField
                         );
                     await act(async () => root.render(tree()));
-                    assert.equal(input().value, displayedNative, format);
+                    assertUntouchedDisplay('editable initial');
                     assert.equal(input().type, 'text');
                     assert.equal(input().placeholder, format);
-                    assert.equal(binding.getSnapshot().dirty, false);
-                    const draftRevision =
-                        fields.controller.getState().draftRevision;
                     await act(async () => input().focus());
                     assert.equal(binding.getSnapshot().scalar.focused, true);
                     await act(async () => input().blur());
                     assert.equal(binding.getSnapshot().scalar.focused, false);
-                    assert.equal(binding.getSnapshot().value, native);
-                    assert.equal(
-                        fields.controller.getState().draftRevision,
-                        draftRevision
-                    );
-                    assert.equal(binding.getSnapshot().dirty, false);
-                    assert.equal(input().value, displayedNative);
-                    assert.equal(saves, 0);
+                    assertUntouchedDisplay('editable after untouched blur');
+                    if (displayOnly) {
+                        await act(async () =>
+                            root.render(
+                                h(
+                                    StrictMode,
+                                    null,
+                                    react.renderDurationField({
+                                        ...host.getSnapshot().fields[0],
+                                        capability: { type: 'readonly' },
+                                    }),
+                                    quantityField
+                                )
+                            )
+                        );
+                        assert.equal(input().disabled, true);
+                        assert.equal(clear().disabled, true);
+                        assertUntouchedDisplay('readonly');
+                        // The extra display rows extend this group's coverage.
+                        continue;
+                    }
                     checks++;
 
                     await act(async () => input().focus());

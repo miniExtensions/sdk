@@ -41,6 +41,13 @@ const portalCSVVoidTags = new Set(
         ' '
     )
 );
+// HTML permits these end tags to be omitted, so a missing closer is not
+// evidence that the opener is comparison text.
+const portalCSVOptionalEndTags = new Set(
+    'html head body li dt dd p rt rp optgroup option colgroup caption thead tbody tfoot tr td th'.split(
+        ' '
+    )
+);
 const portalCSVTagName = String.raw`[a-z][\w.:-]*`;
 const portalCSVMarkup = new RegExp(
     [
@@ -74,7 +81,7 @@ function stripPortalCSVMarkup(text: string): string {
     for (const token of tokens) {
         const [tag, closing, opening, attributes, selfClosing] = token;
         const name = (closing ?? opening)?.toLowerCase();
-        if (!name || selfClosing) {
+        if (!name || selfClosing || portalCSVOptionalEndTags.has(name)) {
             removed.add(token.index);
             continue;
         }

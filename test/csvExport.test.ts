@@ -432,6 +432,8 @@ it('keeps literal comparisons in default physical Portal Grid Rich Text CSV cell
         ],
         ["<time datetime='2026-11-30'>" + elapsed + '</time>', elapsed],
         ["<time datetime='2026-11-30'>Release</time>", 'Release'],
+        ['<ul><li>One<li hidden>Two</li></ul>', 'OneTwo'],
+        ['<p>First<p hidden>Second</p>', 'FirstSecond'],
         ['A<input disabled>B', 'AB'],
         ['Alpha <https://example.com/path>Beta', 'Alpha Beta'],
         ['Mail <alerts@example.com>.', 'Mail .'],
@@ -474,6 +476,8 @@ it('keeps literal comparisons in default physical Portal Grid Rich Text CSV cell
             'Open and Close',
             elapsed,
             'Release',
+            'OneTwo',
+            'FirstSecond',
             'AB',
             'Alpha Beta',
             'Mail .',
@@ -578,6 +582,7 @@ it('keeps only tight unpaired bare-attribute non-void openers as literal compari
         ["A<time datetime='2026-11-30'>B", 'AB'],
         ['A<time disabled />B', 'AB'],
         ['A<input disabled>B', 'AB'],
+        ['elapsed<p or errors>limit', 'elapsedlimit'],
         ['A<time or errors>B</time>', 'AB'],
         [
             "<time datetime='2026-11-30'>elapsed<time or errors>limit</time>",
@@ -597,6 +602,7 @@ it('keeps only tight unpaired bare-attribute non-void openers as literal compari
 it('keeps inline code angles literal while preserving CSV Markdown handling around them', () => {
     for (const [stored, expected] of [
         ['Use `<strong>Keep</strong>` now', 'Use <strong>Keep</strong> now'],
+        ['`elapsed<p or errors>limit`', 'elapsed<p or errors>limit'],
         [
             '<span title="`">Open</span> and <span title="`">Close</span>',
             'Open and Close',

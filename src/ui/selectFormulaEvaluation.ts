@@ -1,5 +1,6 @@
 import { compileSelectConditions } from '../forms/selectConditions.js';
-import FormulaRunner, { parseFormula } from '../formulas/runner.js';
+import FormulaRunner from '../formulas/runner.js';
+import { parseFormula } from '../formulas/parseFormula.js';
 import { extractIdentifiersFromExpr } from '../formulas/helpers/extractIdentifiersFromExpr.js';
 import Interpreter, {
     type FormulaInterpreterOptions,
@@ -56,7 +57,10 @@ export function createSelectFormulaEvaluation<T>(
     return {
         type: 'evaluate',
         matches(choice) {
-            const expression = parseFormula(input.formulaForChoice(choice));
+            const expression = parseFormula(
+                input.formulaForChoice(choice),
+                context.airtableFields
+            );
             const byId = new Map(
                 context.airtableFields.map((field) => [field.id, field])
             );

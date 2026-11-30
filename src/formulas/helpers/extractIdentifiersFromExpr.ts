@@ -1,5 +1,5 @@
 import { assertUnreachable } from '../valueConversion.js';
-import Lexer from '../lexer/lexer.js';
+import { parseFormula, type FormulaFieldSchema } from '../parseFormula.js';
 import {
     Binary,
     Literal,
@@ -9,7 +9,6 @@ import {
     Identifier,
     type Expr,
 } from '../parser/ast.js';
-import Parser from '../parser/parser.js';
 
 /**
  * Recursively traverses a formula expression tree and returns a list of identifiers (field references) used.
@@ -30,10 +29,13 @@ export const extractIdentifiersFromExpr: (expr: Expr) => string[] = (expr) => {
     assertUnreachable(expr);
 };
 
-export const extractIdentifiersFromFormula: (formula: string) => string[] = (
-    formula
-) => {
-    return extractIdentifiersFromExpr(
-        new Parser(new Lexer(formula).tokenize()).parse()
-    );
-};
+/**
+ * With field schema, extract the references selected by contextual arithmetic
+ * parsing. A schema-less call retains the original bare-identifier grammar.
+ */
+export function extractIdentifiersFromFormula(
+    formula: string,
+    schema: FormulaFieldSchema | undefined = undefined
+): string[] {
+    return extractIdentifiersFromExpr(parseFormula(formula, schema));
+}

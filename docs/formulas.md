@@ -224,6 +224,30 @@ References can use a field name or ID. Record values may be keyed by either. If
 both are present, the current engine prefers the name-keyed value. Linked-record
 primary values prefer field IDs, with name-keyed fallback.
 
+When assigning `runner.context`, the SDK uses `context.airtableFields` to
+interpret bare references containing `+`, `-`, `*`, or `/`. An exact field
+name or ID keeps its original meaning. For example, `Net-Price` still reads the
+field named `Net-Price` when it exists. Otherwise, the same spelling subtracts
+`Price` from `Net`, and `Price*Quantity` multiplies the two fields. Use
+`{Net-Price}` for an explicit field lookup, or `{Net}-{Price}` to always subtract.
+If an entire bare token does not match a field, the SDK interprets its arithmetic
+without matching field names partway through that token. Put braces around a
+literal operand in such an expression, as in `Price+{Net-Price}`.
+
+Use `extractIdentifiersFromFormula(source, context.airtableFields)` to get the
+dependencies selected for a schema, or `extractIdentifiersFromExpr(runner.expr)`
+after assigning that context. Reassign the context after changing field names or
+IDs. A previously captured AST continues to represent the parse at the time it
+was captured. The one-argument extractor and direct Lexer/Parser calls keep
+their original grammar. Before context is available, the runner uses the
+original parse when it is valid. A compact-only expression can be parsed before
+context and is checked again when a schema is assigned. A failed assignment
+keeps the previous binding. If a formula already parsed with the original
+grammar and its arithmetic interpretation is invalid, the runner keeps the
+original parse and evaluation-time lookup. Runners using a custom
+`resolveFieldReference` keep the original grammar because that resolver can
+provide names absent from SDK metadata.
+
 Linked-record labels require supplied linked-table metadata and records. The
 engine uses record IDs when that context is unavailable. It performs no network
 request to fill missing data.

@@ -3,7 +3,7 @@ import { hasSelectCondition } from '../forms/scalarConditionBoundary.js';
 import { compileRuntimeConditions } from '../forms/conditions.js';
 import { evaluateFormFieldVisibility } from '../forms/visibility.js';
 import FormulaRunner from '../formulas/runner.js';
-import { extractIdentifiersFromExpr } from '../formulas/helpers/extractIdentifiersFromExpr.js';
+import { extractIdentifiersFromFormula } from '../formulas/helpers/extractIdentifiersFromExpr.js';
 import type {
     AirtableRecord,
     RuntimeAirtableField,
@@ -141,7 +141,10 @@ export function resolveSelectFieldAvailability(
             // Preserve the scalar resolver's metadata guards for mixed rules
             // too. Saved tagged references become untyped identifiers, and
             // the legacy engine reads a field's name before its native ID.
-            for (const identifier of extractIdentifiersFromExpr(runner.expr)) {
+            for (const identifier of extractIdentifiersFromFormula(
+                compiled.formula,
+                input.airtableFields
+            )) {
                 const matches = input.airtableFields.filter(
                     (field) =>
                         field.id === identifier || field.name === identifier

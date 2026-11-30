@@ -1,6 +1,7 @@
 import moment from 'moment-timezone';
 import {
     formatAirtablePrimitive,
+    getFormattedDuration,
     getReadableStringFromAirtableValue,
 } from '@miniextensions/sdk/formulas';
 import {
@@ -37,6 +38,13 @@ const numericTypes = new Set<string>([
     AirtableFieldType.PERCENT,
     AirtableFieldType.CURRENCY,
     AirtableFieldType.RATING,
+]);
+const durationFormats = new Set([
+    'h:mm',
+    'h:mm:ss',
+    'h:mm:ss.S',
+    'h:mm:ss.SS',
+    'h:mm:ss.SSS',
 ]);
 function unavailable(): never {
     throw new Error(
@@ -193,18 +201,28 @@ export const prepareFormReviewRows = (
     const fields = describeLoadedFormFields(page);
     for (const field of fields) {
         const type = field.fieldType;
+        if (field.isComputed) unavailable();
+        if (type === AirtableFieldType.DURATION) {
+            const config = field.schema.airtableField.config;
+            if (
+                page.payload.hasParentExtension !== false ||
+                config.type !== AirtableFieldType.DURATION ||
+                !durationFormats.has(config.options?.durationFormat)
+            )
+                unavailable();
+            continue;
+        }
         if (
-            field.isComputed ||
-            (!textTypes.has(type) &&
-                !numericTypes.has(type) &&
-                type !== AirtableFieldType.DATE &&
-                type !== AirtableFieldType.DATE_TIME &&
-                type !== AirtableFieldType.SINGLE_SELECT &&
-                type !== AirtableFieldType.MULTIPLE_SELECTS &&
-                type !== AirtableFieldType.MULTIPLE_RECORD_LINKS &&
-                type !== AirtableFieldType.MULTIPLE_ATTACHMENTS &&
-                type !== AirtableFieldType.CHECKBOX &&
-                type !== AirtableFieldType.BARCODE)
+            !textTypes.has(type) &&
+            !numericTypes.has(type) &&
+            type !== AirtableFieldType.DATE &&
+            type !== AirtableFieldType.DATE_TIME &&
+            type !== AirtableFieldType.SINGLE_SELECT &&
+            type !== AirtableFieldType.MULTIPLE_SELECTS &&
+            type !== AirtableFieldType.MULTIPLE_RECORD_LINKS &&
+            type !== AirtableFieldType.MULTIPLE_ATTACHMENTS &&
+            type !== AirtableFieldType.CHECKBOX &&
+            type !== AirtableFieldType.BARCODE
         )
             unavailable();
     }
@@ -228,7 +246,12 @@ export const prepareFormReviewRows = (
         const type = field.fieldType;
         const value = projection.record.fields[field.fieldId];
         // Canonical emptiness accepts whitespace before field-specific shapes.
-        if (value == null || (typeof value === 'string' && value.trim() === ''))
+        if (
+            value == null ||
+            (type !== AirtableFieldType.DURATION &&
+                typeof value === 'string' &&
+                value.trim() === '')
+        )
             continue;
         if (
             (type === AirtableFieldType.MULTIPLE_SELECTS ||
@@ -329,6 +352,19 @@ export const prepareFormReviewRows = (
                 config.obscurePassword === true
                     ? '••••••••'
                     : value;
+        } else if (type === AirtableFieldType.DURATION) {
+            const config = field.schema.airtableField.config;
+            if (
+                config.type !== AirtableFieldType.DURATION ||
+                typeof value !== 'number' ||
+                !Number.isFinite(value * 1000)
+            )
+                unavailable();
+            text = getFormattedDuration(
+                String(value),
+                config.options.durationFormat,
+                true
+            );
         } else if (numericTypes.has(type)) {
             if (typeof value !== 'number' || !Number.isFinite(value))
                 unavailable();

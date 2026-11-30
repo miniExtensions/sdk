@@ -10,6 +10,10 @@ import { addSelectReviewAnswers } from './form-review-recipe-checks.mjs';
 import { addAttachmentReviewAnswers } from './attachment-review-recipe-checks.mjs';
 import { addLinkedReviewAnswers } from './linked-review-recipe-checks.mjs';
 import {
+    durationReviewIds,
+    setDurationReviewAnswers,
+} from './review-duration-recipe-checks.mjs';
+import {
     createReviewFixture,
     createHideEmptyReviewFixture,
 } from './build-privacy-browser-proof.mjs';
@@ -105,6 +109,8 @@ export async function checkBrowserReviewExample({
         'text-limit-multipage',
         'answers',
         'percent-multipage',
+        'duration',
+        'duration-multipage',
         'date-client-zone',
         'date-client-unsupported-zone',
         'refused-date-client-unsupported',
@@ -356,6 +362,12 @@ export async function checkBrowserReviewExample({
             addAttachmentReviewAnswers(form);
         const multipagePercent = scenario === 'percent-multipage';
         const multipageTextLimit = scenario === 'text-limit-multipage';
+        const durationMode =
+            scenario === 'duration-multipage'
+                ? 'multi-page'
+                : scenario === 'duration'
+                  ? 'one-page'
+                  : undefined;
         if (multipageTextLimit) {
             form.payload.publicFields.state.multiPageFormMode = 'multi-page';
             const schemas = form.payload.fieldIdsToSchemas;
@@ -423,6 +435,7 @@ export async function checkBrowserReviewExample({
             form.payload.fieldNamesToSchemas[currencyName] = currencySchema;
             form.payload.formRecord.data[currencyId] = currencyValue;
         }
+        if (durationMode) setDurationReviewAnswers(form, durationMode);
         const initial = structuredClone(form.payload.formRecord.data);
         const window = new Window({
             url: 'https://review-starter.example.test',
@@ -583,7 +596,11 @@ export async function checkBrowserReviewExample({
             const saves = () =>
                 fixture.state.calls.filter((call) => call.route === 'saveForm');
             const open = async () => {
-                if (multipagePercent || multipageTextLimit) {
+                if (
+                    multipagePercent ||
+                    multipageTextLimit ||
+                    durationMode === 'multi-page'
+                ) {
                     const review = button(document, 'Review answers');
                     assert.equal(review.hidden, false);
                     assert.equal(review.disabled, false);
@@ -1094,6 +1111,66 @@ export async function checkBrowserReviewExample({
                     'actual installed handler rejects newly selecting the restricted name'
                 );
                 assert.equal(saves().length, 1);
+            } else if (durationMode) {
+                const { job, writable, readOnly, zero } = durationReviewIds;
+                if (durationMode === 'multi-page') {
+                    assert.ok(field(writable).closest('[hidden]'));
+                    button(document, 'Next').click();
+                    await waitFor(
+                        () => field(writable).closest('[hidden]') === null
+                    );
+                    assert.ok(field(job).closest('[hidden]'));
+                }
+                const durationRows = (dialog) =>
+                    [...dialog.querySelectorAll('dt')].map((title) => [
+                        title.dataset.reviewFieldId,
+                        title.nextElementSibling.textContent,
+                    ]);
+                const expectedRows = [
+                    [job, 'Pump maintenance'],
+                    [writable, '1:01:01'],
+                    [readOnly, '1:01:01'],
+                    [zero, '0:00'],
+                ];
+                let dialog = await open();
+                assert.deepEqual(durationRows(dialog), expectedRows);
+                assert.equal(field(writable).value, '1:01:01');
+                assert.equal(saves().length, 0);
+                button(dialog, 'Edit').click();
+                await settled();
+                assert.equal(saves().length, 0);
+                assert.equal(field(writable).value, '1:01:01');
+
+                edit(writable, '1:00');
+                expectedRows[1][1] = '1:00';
+                dialog = await open();
+                assert.deepEqual(durationRows(dialog), expectedRows);
+                dialog.dispatchEvent(
+                    new window.Event('cancel', { cancelable: true })
+                );
+                await settled();
+                assert.equal(saves().length, 0);
+
+                dialog = await open();
+                assert.deepEqual(durationRows(dialog), expectedRows);
+                const confirm = button(dialog, 'Confirm');
+                confirm.click();
+                confirm.click();
+                await waitFor(() => saves().length === 1);
+                await settled();
+                assert.equal(saves().length, 1);
+                assert.deepEqual(saves()[0].input.formRecord, {
+                    ...form.payload.formRecord,
+                    data: { ...initial, [writable]: 60 },
+                });
+                assert.deepEqual(
+                    saves()[0].input.formFieldIdsWithUnsavedChanges,
+                    [writable]
+                );
+                assert.equal(saves()[0].input.isComputeMode, false);
+                assert.deepEqual(saves()[0].input.context, {
+                    type: 'direct-url',
+                });
             } else if (scenario === 'answers' || multipagePercent) {
                 edit('fld_review_title', 'SecondExactReviewSecret');
                 edit('fld_review_conditional', 'Edited conditional answer');

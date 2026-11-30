@@ -412,6 +412,7 @@ it('keeps literal comparisons in default physical Portal Grid Rich Text CSV cell
     const comparison = 'Alert if stock < 10 or orders > 20';
     const compact = 'qty<limit && orders>target';
     const compactOr = 'qty<limit or orders>target';
+    const elapsed = 'elapsed<time or errors>limit';
     const markup = '<strong>Restock</strong> **today**';
     const malformed = 'Keep <limit=10> and <strong title="unfinished>';
     const cases = [
@@ -423,6 +424,10 @@ it('keeps literal comparisons in default physical Portal Grid Rich Text CSV cell
         ],
         [compact, compact],
         [compactOr, compactOr],
+        [elapsed, elapsed],
+        ['`' + elapsed + '`', elapsed],
+        ["<time datetime='2026-11-30'>Release</time>", 'Release'],
+        ['A<input disabled>B', 'AB'],
         ['Alpha <https://example.com/path>Beta', 'Alpha Beta'],
         ['Mail <alerts@example.com>.', 'Mail .'],
         ['Mail <mailto:alerts+ops@example.com>.', 'Mail .'],
@@ -459,6 +464,10 @@ it('keeps literal comparisons in default physical Portal Grid Rich Text CSV cell
             'Stock < 10 Restock today',
             compact,
             compactOr,
+            elapsed,
+            elapsed,
+            'Release',
+            'AB',
             'Alpha Beta',
             'Mail .',
             'Mail .',
@@ -479,6 +488,8 @@ it('keeps literal comparisons in default physical Portal Grid Rich Text CSV cell
     assert.equal(removeMarkdown(comparison), legacy);
     assert.equal(removeMarkdown(compact), 'qtytarget');
     assert.equal(removeMarkdown(compactOr), 'qtytarget');
+    assert.equal(removeMarkdown(elapsed), 'elapsedlimit');
+    assert.equal(removeMarkdown('`' + elapsed + '`'), 'elapsedlimit');
 
     const firstRow = {
         ...request,
@@ -545,6 +556,48 @@ it('strips matched Portal CSV markup across prose without consuming literal unkn
         ],
         ['Memo <x-note>\n~~~\n</x-note>\n~~~', 'Memo <x-note>\n\n</x-note>'],
         ['<x-note><span title="</x-note>">Text</span>', '<x-note>Text'],
+    ]) {
+        assert.equal(removePortalCSVRichTextMarkdown(stored), expected);
+    }
+});
+
+it('keeps only tight unpaired bare-attribute non-void openers as literal comparison text', () => {
+    for (const [stored, expected] of [
+        ['elapsed<time or errors>limit', 'elapsed<time or errors>limit'],
+        ['π<time or errors>界', 'π<time or errors>界'],
+        ['A<time>B', 'AB'],
+        ['A <time or errors>B', 'A B'],
+        ['A<time or errors> B', 'A B'],
+        ["A<time datetime='2026-11-30'>B", 'AB'],
+        ['A<time disabled />B', 'AB'],
+        ['A<input disabled>B', 'AB'],
+        ['A<time or errors>B</time>', 'AB'],
+        [
+            "elapsed<time or errors>limit then <time datetime='2026-11-30'>Release</time>",
+            'elapsed<time or errors>limit then Release',
+        ],
+    ]) {
+        assert.equal(removePortalCSVRichTextMarkdown(stored), expected);
+    }
+});
+
+it('keeps inline code angles literal while preserving CSV Markdown handling around them', () => {
+    for (const [stored, expected] of [
+        ['Use `<strong>Keep</strong>` now', 'Use <strong>Keep</strong> now'],
+        [
+            'Use ``<strong>a`b</strong>`` and **ready**',
+            'Use <strong>a`b</strong> and ready',
+        ],
+        ['Use `**<strong>**` now', 'Use <strong> now'],
+        ['Use `unfinished <strong>Ready</strong>', 'Use `unfinished Ready'],
+        ['Keep \\`<strong>Hi</strong>`', 'Keep \\`Hi`'],
+        ['Use \\``<br>` here', 'Use \\`<br> here'],
+        ['Use `<br>\\` here', 'Use <br>\\ here'],
+        ['Use \\\\`<br>` here', 'Use \\\\<br> here'],
+        [
+            '\uE000\uE001 Use `<br>` \uE000\uE002',
+            '\uE000\uE001 Use <br> \uE000\uE002',
+        ],
     ]) {
         assert.equal(removePortalCSVRichTextMarkdown(stored), expected);
     }

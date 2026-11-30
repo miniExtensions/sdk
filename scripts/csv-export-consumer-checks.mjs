@@ -345,6 +345,8 @@ async function checkMountedRichText(container, trigger) {
     });
     const comparison = 'Alert if stock < 10 or orders > 20';
     const compact = 'qty<limit && orders>target';
+    const timeComparison = 'elapsed<time or errors>limit';
+    const backtick = '\u0060';
     const quoted = 'Orders < 10, status "low" > 5';
     const fixture = [
         ['Comparison', comparison, comparison],
@@ -352,6 +354,12 @@ async function checkMountedRichText(container, trigger) {
         ['Quoted attribute', '<strong title="a > b">Ready</strong>', 'Ready'],
         ['Compact', compact, compact],
         ['Compact or', 'qty<limit or orders>target', 'qty<limit or orders>target'],
+        ['Time comparison', timeComparison, timeComparison],
+        ['Inline comparison', backtick + timeComparison + backtick, timeComparison],
+        ['Inline tag', 'Use ' + backtick + '<strong>' + backtick + ' here', 'Use <strong> here'],
+        ['Time tag', "<time datetime='2026-11-30'>Release</time>", 'Release'],
+        ['Input tag', 'A<input disabled>B', 'AB'],
+        ['Entities', 'Stock &lt; 10 &amp; orders &gt; 20', 'Stock &lt; 10 &amp; orders &gt; 20'],
         ['URL autolink', 'Alpha <https://example.com/path>Beta', 'Alpha Beta'],
         ['Email autolink', 'Mail <alerts@example.com>.', 'Mail .'],
         ['Line break tag', 'North<br>South', 'NorthSouth'],
@@ -410,6 +418,12 @@ async function checkMountedRichText(container, trigger) {
         'Quoted attribute,Ready',
         'Compact,qty<limit && orders>target',
         'Compact or,qty<limit or orders>target',
+        'Time comparison,elapsed<time or errors>limit',
+        'Inline comparison,elapsed<time or errors>limit',
+        'Inline tag,Use <strong> here',
+        'Time tag,Release',
+        'Input tag,AB',
+        'Entities,Stock &lt; 10 &amp; orders &gt; 20',
         'URL autolink,Alpha Beta',
         'Email autolink,Mail .',
         'Line break tag,NorthSouth',

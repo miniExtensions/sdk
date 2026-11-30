@@ -36,6 +36,11 @@ const portalCSVTagNames = new Set(
         .trim()
         .split(/\s+/)
 );
+const portalCSVVoidTags = new Set(
+    'area base basefont bgsound br col embed frame hr img input keygen link meta param source track wbr'.split(
+        ' '
+    )
+);
 const portalCSVTagName = String.raw`[a-z][\w.:-]*`;
 const portalCSVMarkup = new RegExp(
     [
@@ -45,7 +50,7 @@ const portalCSVMarkup = new RegExp(
         String.raw`<!--.*?-->|<!doctype[ \t\r\f]+[a-z][^<>\n]*>`,
         String.raw`</(${portalCSVTagName})[ \t\r\f]*>`,
         // Attributes require complete values. Quoted values may contain >.
-        String.raw`<(${portalCSVTagName})(?:[ \t\r\f]+[a-z_:][\w.:-]*(?:[ \t\r\f]*=[ \t\r\f]*(?:"[^"\n]*"|'[^'\n]*'|[^\s"'=<>\x60]+))?)*[ \t\r\f]*(/)?>`,
+        String.raw`<(${portalCSVTagName})((?:[ \t\r\f]+[a-z_:][\w.:-]*(?:[ \t\r\f]*=[ \t\r\f]*(?:"[^"\n]*"|'[^'\n]*'|[^\s"'=<>\x60]+))?)*[ \t\r\f]*)(/)?>`,
     ].join('|'),
     'gi'
 );
@@ -56,19 +61,51 @@ const emphasis =
 function stripPortalCSVMarkup(text: string): string {
     const tokens = Array.from(text.matchAll(portalCSVMarkup));
     const followingClosers = new Map<string, number>();
-    for (const [, closing] of tokens) {
-        if (!closing) continue;
-        const name = closing.toLowerCase();
-        followingClosers.set(name, (followingClosers.get(name) ?? 0) + 1);
+    const pairedKnownOpeners = new Set<number>();
+    // Claim known closers from the nearest eligible opener of the same name.
+    for (let index = tokens.length - 1; index >= 0; index--) {
+        const token = tokens[index];
+        const [, closing, opening, , selfClosing] = token;
+        const name = (closing ?? opening)?.toLowerCase();
+        if (!name) continue;
+        const closers = followingClosers.get(name) ?? 0;
+        if (closing) {
+            followingClosers.set(name, closers + 1);
+        } else if (
+            !selfClosing &&
+            closers > 0 &&
+            portalCSVTagNames.has(name) &&
+            !portalCSVVoidTags.has(name)
+        ) {
+            pairedKnownOpeners.add(token.index);
+            followingClosers.set(name, closers - 1);
+        }
     }
 
     const pending: { name: string; index: number }[] = [];
     const removed = new Set<number>();
     for (const token of tokens) {
-        const [, closing, opening, selfClosing] = token;
+        const [tag, closing, opening, attributes, selfClosing] = token;
         const name = (closing ?? opening)?.toLowerCase();
-        if (!name || selfClosing || portalCSVTagNames.has(name)) {
+        if (!name || selfClosing) {
             removed.add(token.index);
+            continue;
+        }
+        if (portalCSVTagNames.has(name)) {
+            const end = token.index + tag.length;
+            // A known non-void name with only bare attributes can be prose
+            // when it has no closer and abuts identifier characters.
+            const ambiguous =
+                opening &&
+                !portalCSVVoidTags.has(name) &&
+                !pairedKnownOpeners.has(token.index) &&
+                attributes.trim() !== '' &&
+                !attributes.includes('=') &&
+                /[\p{L}\p{M}\p{N}_]$/u.test(
+                    text.slice(Math.max(0, token.index - 2), token.index)
+                ) &&
+                /^[\p{L}\p{M}\p{N}_]/u.test(text.slice(end, end + 2));
+            if (!ambiguous) removed.add(token.index);
             continue;
         }
         if (closing) {
@@ -88,10 +125,58 @@ function stripPortalCSVMarkup(text: string): string {
     }
     return text.replace(
         portalCSVMarkup,
-        (tag, _closing, _opening, _selfClosing, index: number) =>
+        (tag, _closing, _opening, _attributes, _selfClosing, index: number) =>
             removed.has(index) ? '' : tag
     );
 }
+
+// Escape input markers, then hide only angles so the existing Markdown
+// handling of the rest of the code span still applies.
+function protectPortalCSVCodeAngles(line: string): string {
+    line = line.replace(/\uE000/g, '\uE000\uE000');
+    const runs = Array.from(line.matchAll(/`+/g), (run) => {
+        let start = run.index;
+        while (line[start - 1] === '\\') start--;
+        const escaped = (run.index - start) % 2;
+        return { start: run.index, length: run[0].length, escaped };
+    });
+    const nextRunOfLength = new Map<number, number>();
+    const closers: (number | undefined)[] = [];
+    for (let index = runs.length - 1; index >= 0; index--) {
+        const { length, escaped } = runs[index];
+        closers[index] = nextRunOfLength.get(length - escaped);
+        nextRunOfLength.set(length, index);
+    }
+
+    let offset = 0;
+    let protectedLine = '';
+    for (let index = 0; index < runs.length; index++) {
+        const closer = closers[index];
+        if (closer === undefined) continue;
+        const { start, length, escaped } = runs[index];
+        const end = runs[closer];
+        protectedLine += line.slice(offset, start + escaped);
+        protectedLine += line
+            .slice(start + length, end.start)
+            .replace(/[<>]/g, (angle) =>
+                angle === '<' ? '\uE000\uE001' : '\uE000\uE002'
+            );
+        offset = end.start + end.length;
+        index = closer;
+    }
+    return protectedLine + line.slice(offset);
+}
+
+const portalCSVCodeCharacters: Record<string, string> = {
+    '\uE000': '\uE000',
+    '\uE001': '<',
+    '\uE002': '>',
+};
+const restorePortalCSVCodeAngles = (line: string): string =>
+    line.replace(
+        /\uE000([\uE000-\uE002])/g,
+        (_match, code: string) => portalCSVCodeCharacters[code]
+    );
 
 function plainTextFromMarkdown(
     markdown: string,
@@ -109,7 +194,8 @@ function plainTextFromMarkdown(
         if (typeof tags !== 'function' || pendingTagLines.length === 0) return;
         // Close pairs across prose lines, but never across a code fence.
         for (const line of tags(pendingTagLines.join('\n')).split('\n')) {
-            if (line.trim() !== '') processedLines.push(line);
+            const restored = restorePortalCSVCodeAngles(line);
+            if (restored.trim() !== '') processedLines.push(restored);
         }
         pendingTagLines.length = 0;
     };
@@ -163,7 +249,9 @@ function plainTextFromMarkdown(
         line = line.replace(/^(\s*)(\d+\.)\s+/, '$1'); // Ordered
 
         const literals: string[] | undefined = literalMode ? [] : undefined;
-        if (literals) {
+        if (typeof tags === 'function') {
+            line = protectPortalCSVCodeAngles(line);
+        } else if (literals) {
             const protect = (value: string) => {
                 const index = literals.push(value) - 1;
                 return `\uE000${index}\uE000`;

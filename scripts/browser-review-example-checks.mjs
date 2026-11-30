@@ -37,11 +37,25 @@ const button = (document, text) => {
     return matches[0];
 };
 
-const percentAnswers = [
+const writablePercentId = 'fld_review_percent_writable';
+const readOnlyPercentId = 'fld_review_percent_readonly';
+const writableZeroId = 'fld_review_percent_writable_zero';
+const writableEmptyId = 'fld_review_percent_writable_empty';
+const ordinaryNumberId = 'fld_review_ordinary_number';
+const editedPercent = 0.425;
+const numericAnswers = [
     ['fld_review_percent_quarter', 'Quarter percent', 0.25],
     ['fld_review_percent_zero', 'Zero percent', 0],
     ['fld_review_percent_empty', 'Empty percent', null],
+    [writablePercentId, 'Writable percent', 0.375, 1, false],
+    [readOnlyPercentId, 'Read-only percent', 0.375, 1],
+    [writableZeroId, 'Writable zero percent', 0, 1, false],
+    [writableEmptyId, 'Writable empty percent', null, 1, false],
+    [ordinaryNumberId, 'Ordinary number', 0.375, 1, false, 'number'],
 ];
+const numericReviewTitles = numericAnswers
+    .filter(([, , value]) => value !== null)
+    .map(([, title]) => title);
 const currencyId = 'fld_review_currency';
 const currencyName = 'Currency amount';
 const currencyValue = 1234.56789;
@@ -355,21 +369,28 @@ export async function checkBrowserReviewExample({
             if (multipagePercent)
                 form.payload.publicFields.state.multiPageFormMode =
                     'multi-page';
-            for (const [id, name, value] of percentAnswers) {
+            for (const [
+                id,
+                name,
+                value,
+                precision = 0,
+                readOnly = true,
+                type = 'percent',
+            ] of numericAnswers) {
                 const airtableField = {
                     id,
                     name,
                     description: null,
                     isComputed: false,
                     isPrimaryField: false,
-                    config: { type: 'percent', options: { precision: 0 } },
+                    config: { type, options: { precision } },
                 };
                 const schema = {
-                    fieldType: 'percent',
+                    fieldType: type,
                     airtableField,
                     miniExtConfig: {
-                        readOnly: true,
-                        ...(multipagePercent && id === percentAnswers[0][0]
+                        readOnly,
+                        ...(multipagePercent && id === numericAnswers[0][0]
                             ? { headerSectionTitle: 'Percent answers' }
                             : {}),
                     },
@@ -1083,7 +1104,7 @@ export async function checkBrowserReviewExample({
                 if (multipagePercent) {
                     const first = field('fld_review_title');
                     const second = document.querySelector(
-                        `[data-form-page-field-id="${percentAnswers[0][0]}"]`
+                        `[data-form-page-field-id="${numericAnswers[0][0]}"]`
                     );
                     assert.ok(second);
                     assert.equal(first.closest('[hidden]'), null);
@@ -1117,13 +1138,13 @@ export async function checkBrowserReviewExample({
                         'Date answer',
                         'Date answer',
                         ...linkedFixture.ids,
-                        ...percentAnswers.slice(0, 2).map(([, name]) => name),
+                        ...numericReviewTitles,
                         currencyName,
                     ]
                 );
                 assert.deepEqual(
                     [...dialog.querySelectorAll('dd')]
-                        .slice(0, -3)
+                        .slice(0, -(numericReviewTitles.length + 1))
                         .map((node) => node.textContent),
                     [
                         '••••••••',
@@ -1141,17 +1162,19 @@ export async function checkBrowserReviewExample({
                 );
                 const row = (id) =>
                     dialog.querySelector(`[data-review-field-id="${id}"]`);
+                const rowText = (id) => row(id)?.nextElementSibling.textContent;
                 const display = {
                     pages: multipagePercent ? 2 : 1,
-                    quarter: row(percentAnswers[0][0])?.nextElementSibling
-                        .textContent,
-                    zero: row(percentAnswers[1][0])?.nextElementSibling
-                        .textContent,
-                    hasEmpty: row(percentAnswers[2][0]) !== null,
-                    numberZero:
-                        row('fld_review_number')?.nextElementSibling
-                            .textContent,
-                    currency: row(currencyId)?.nextElementSibling.textContent,
+                    quarter: rowText(numericAnswers[0][0]),
+                    zero: rowText(numericAnswers[1][0]),
+                    hasEmpty: row(numericAnswers[2][0]) !== null,
+                    writable: rowText(writablePercentId),
+                    readOnly: rowText(readOnlyPercentId),
+                    writableZero: rowText(writableZeroId),
+                    hasWritableEmpty: row(writableEmptyId) !== null,
+                    ordinaryNumber: rowText(ordinaryNumberId),
+                    numberZero: rowText('fld_review_number'),
+                    currency: rowText(currencyId),
                 };
                 assert.equal(
                     dialog.textContent.includes('SecondExactReviewSecret'),
@@ -1178,14 +1201,20 @@ export async function checkBrowserReviewExample({
                     'SecondExactReviewSecret'
                 );
                 const savesAfterEdit = saves().length;
+                assert.equal(field(writablePercentId).value, '0.375');
+                edit(writablePercentId, String(editedPercent));
                 dialog = await open();
+                assert.equal(rowText(writablePercentId), '42.5%');
                 dialog.dispatchEvent(
                     new window.Event('cancel', { cancelable: true })
                 );
                 await settled();
                 assert.equal(saves().length, 0);
                 const savesAfterCancel = saves().length;
+                assert.equal(field(writablePercentId).value, '0.425');
                 dialog = await open();
+                const editedWritable = rowText(writablePercentId);
+                assert.equal(editedWritable, '42.5%');
                 assert.equal(
                     row(currencyId)?.nextElementSibling.textContent,
                     display.currency
@@ -1212,6 +1241,7 @@ export async function checkBrowserReviewExample({
                         fld_review_title: 'SecondExactReviewSecret',
                         fld_review_conditional: 'Edited conditional answer',
                         fld_review_show: false,
+                        [writablePercentId]: editedPercent,
                     },
                 });
                 assert.deepEqual(
@@ -1219,6 +1249,7 @@ export async function checkBrowserReviewExample({
                     [
                         'fld_review_title',
                         'fld_review_conditional',
+                        writablePercentId,
                         'fld_review_show',
                     ].sort()
                 );
@@ -1237,9 +1268,33 @@ export async function checkBrowserReviewExample({
                             savesAfterConfirm: saves().length,
                             savedCurrency:
                                 saves()[0].input.formRecord.data[currencyId],
-                            savedPercent: percentAnswers.map(
-                                ([id]) => saves()[0].input.formRecord.data[id]
-                            ),
+                            savedPercent: numericAnswers
+                                .slice(0, 3)
+                                .map(
+                                    ([id]) =>
+                                        saves()[0].input.formRecord.data[id]
+                                ),
+                            editedWritable,
+                            savedWritable:
+                                saves()[0].input.formRecord.data[
+                                    writablePercentId
+                                ],
+                            savedReadOnly:
+                                saves()[0].input.formRecord.data[
+                                    readOnlyPercentId
+                                ],
+                            savedWritableZero:
+                                saves()[0].input.formRecord.data[
+                                    writableZeroId
+                                ],
+                            savedWritableEmpty:
+                                saves()[0].input.formRecord.data[
+                                    writableEmptyId
+                                ],
+                            savedOrdinaryNumber:
+                                saves()[0].input.formRecord.data[
+                                    ordinaryNumberId
+                                ],
                             dirty: saves()[0].input
                                 .formFieldIdsWithUnsavedChanges,
                         })
@@ -1252,6 +1307,11 @@ export async function checkBrowserReviewExample({
                             quarter: '25%',
                             zero: '0%',
                             hasEmpty: false,
+                            writable: '37.5%',
+                            readOnly: '37.5%',
+                            writableZero: '0.0%',
+                            hasWritableEmpty: false,
+                            ordinaryNumber: '0.375',
                             numberZero: '0',
                             currency: 'CHF 1.234,57',
                         })),

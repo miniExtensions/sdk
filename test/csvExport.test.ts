@@ -408,6 +408,7 @@ it('keeps literal comparisons in default physical Portal Grid Rich Text CSV cell
     };
     const comparison = 'Alert if stock < 10 or orders > 20';
     const compact = 'qty<limit && orders>target';
+    const compactOr = 'qty<limit or orders>target';
     const markup = '<strong>Restock</strong> **today**';
     const malformed = 'Keep <limit=10> and <strong title="unfinished>';
     const cases = [
@@ -418,10 +419,12 @@ it('keeps literal comparisons in default physical Portal Grid Rich Text CSV cell
             'Stock < 10 Restock today',
         ],
         [compact, compact],
-        [
-            "<x-note data-id=stock hidden title='5 > 3'>Restock</x-note>",
-            'Restock',
-        ],
+        [compactOr, compactOr],
+        ['Alpha <https://example.com/path>Beta', 'Alpha Beta'],
+        ['Mail <alerts@example.com>.', 'Mail .'],
+        ['Mail <mailto:alerts+ops@example.com>.', 'Mail .'],
+        ["<SPAN data-id=stock hidden title='5 > 3'>Restock</SPAN>", 'Restock'],
+        ['North<br>South', 'NorthSouth'],
         [malformed, malformed],
         ['Stock < 10', 'Stock < 10'],
         ['Orders > 20', 'Orders > 20'],
@@ -448,7 +451,12 @@ it('keeps literal comparisons in default physical Portal Grid Rich Text CSV cell
             'Restock today',
             'Stock < 10 Restock today',
             compact,
+            compactOr,
+            'Alpha Beta',
+            'Mail .',
+            'Mail .',
             'Restock',
+            'NorthSouth',
             '"' + malformed.replaceAll('"', '""') + '"',
             'Stock < 10',
             'Orders > 20',
@@ -459,6 +467,7 @@ it('keeps literal comparisons in default physical Portal Grid Rich Text CSV cell
     );
     assert.equal(removeMarkdown(comparison), legacy);
     assert.equal(removeMarkdown(compact), 'qtytarget');
+    assert.equal(removeMarkdown(compactOr), 'qtytarget');
 
     const firstRow = {
         ...request,

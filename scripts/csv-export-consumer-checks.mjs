@@ -338,10 +338,10 @@ async function checkMountedFormulaCollections(container, trigger) {
         [{ type: 'multipleCollaborators', options: { choices: [] } }, [
             { id: 'usrA', name: 'Ada', email: 'ada@example.invalid' },
             { id: 'usrB', name: 'Bo', email: 'bo@example.invalid' },
-        ], 'Ada, Bo'],
+        ], 'Ada, Bo', { id: 'usrA', email: 'ada@example.invalid', name: 42 }],
         [{ type: 'multipleAttachments', options: { isReversed: false } }, [
             { filename: 'file.txt', url: 'https://example.invalid/file' },
-        ], 'file.txt (https://example.invalid/file)'],
+        ], 'file.txt (https://example.invalid/file)', { url: 'https://example.invalid/file', filename: 42 }],
     ];
     const company = { id: 'fldCompany', name: 'Company', config: { type: 'singleLineText' } };
     const columns = [
@@ -359,8 +359,9 @@ async function checkMountedFormulaCollections(container, trigger) {
     };
     globalThis.fetch = window.fetch = rejectNetwork;
     const downloads = [];
+    const malformedDownloads = [];
     try {
-        for (const [result, value, expected] of samples) {
+        for (const [result, value, expected, malformedMember] of samples) {
             const empty = [];
             const formula = { type: 'formula', options: { isValid: true, result } };
             const field = { id: 'fldFormula', name: 'Result', config: formula };
@@ -417,10 +418,27 @@ async function checkMountedFormulaCollections(container, trigger) {
             }
             assert.deepEqual({ formula, value, empty }, original);
             downloads.push({ result: result.type, rows: rows[0], ...effects });
+            if (malformedMember) {
+                const malformed = { ...input, rows: [row('Acme', [malformedMember]), input.rows[1]] };
+                const projection = api.projectCSVExport(malformed);
+                assert.equal(projection.status, 'blocked');
+                assert.equal(projection.failure.reason, 'unexpected');
+                const blocked = await clickMountedCSV(container, trigger, malformed, filename);
+                assert.deepEqual(blocked, {
+                    outcome: { status: 'blocked', reason: 'unexpected' },
+                    blobs: 0,
+                    createdUrls: [],
+                    filenames: [],
+                    revoked: [],
+                    csv: [],
+                    alert: 'Unexpected',
+                }, result.type);
+                malformedDownloads.push({ result: result.type, ...blocked });
+            }
         }
         assert.equal(networkRequests, 0);
         assert.equal(hiddenReads, 0);
-        return { downloads, networkRequests, hiddenReads };
+        return { downloads, malformedDownloads, networkRequests, hiddenReads };
     } finally {
         globalThis.fetch = originalFetch;
         window.fetch = originalWindowFetch;

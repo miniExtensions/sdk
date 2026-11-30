@@ -274,9 +274,10 @@ export function projectCSVExport(input: CSVExportInput): CSVExportProjection {
                             result.type ===
                                 AirtableFieldType.MULTIPLE_COLLABORATORS ||
                             result.type ===
-                                AirtableFieldType.MULTIPLE_ATTACHMENTS)
+                                AirtableFieldType.MULTIPLE_ATTACHMENTS) &&
+                        isFieldReadValue(result.type, value)
                     ) {
-                        // The declared formatter validates and formats the whole collection.
+                        // The declared formatter needs the whole native collection.
                         fieldConfig = result;
                     }
                 }

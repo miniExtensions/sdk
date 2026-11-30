@@ -345,6 +345,11 @@ const detailFields = (
     });
 };
 
+export type PortalFormOpener = {
+    button: HTMLButtonElement;
+    canRestoreFocus?(): boolean;
+};
+
 export const createPortalView = (options: {
     page: PortalLoadedResult;
     client: MiniExtensionsClient;
@@ -365,7 +370,7 @@ export const createPortalView = (options: {
             isCurrent(): boolean;
         },
         queries?: ChildQuerySnapshots,
-        createOpener?: HTMLButtonElement
+        opener?: PortalFormOpener
     ): void;
 }): PortalView => {
     const { run, status } = options;
@@ -860,7 +865,7 @@ export const createPortalView = (options: {
     const openChild = async (
         recordId: string | null,
         candidate?: RecoveryAttempt,
-        createOpener?: HTMLButtonElement
+        opener?: PortalFormOpener
     ): Promise<void> => {
         if (!selectionAvailable()) {
             status(
@@ -1013,7 +1018,14 @@ export const createPortalView = (options: {
                             selectionAvailable() && plan.isCurrent(),
                     },
                     childQuerySnapshots(dispatchedDynamic, loaded),
-                    creating && prior == null ? createOpener : undefined
+                    prior == null && opener != null
+                        ? {
+                              button: opener.button,
+                              canRestoreFocus: () =>
+                                  plan.isCurrent() &&
+                                  (opener.canRestoreFocus?.() ?? true),
+                          }
+                        : undefined
                 );
                 status(
                     creating
@@ -1688,13 +1700,23 @@ export const createPortalView = (options: {
                 row.append(cell);
             }
             const controls = element('td', undefined, 'record-actions');
-            if (allowEditing && configuredChildId(config(), false) != null)
-                controls.append(
-                    button('Open Form', () => {
-                        if (!rowIsCurrent()) return;
-                        void openChild(recordId);
-                    })
-                );
+            if (allowEditing && configuredChildId(config(), false) != null) {
+                const ownsOpener = (): boolean =>
+                    rowIsCurrent() &&
+                    row.dataset.recordId === recordId &&
+                    card.contains(row) &&
+                    controls.parentElement === row &&
+                    opener.parentElement === controls;
+                const opener = button('Open Form', () => {
+                    if (!ownsOpener()) return;
+                    void openChild(recordId, undefined, {
+                        button: opener,
+                        canRestoreFocus: () =>
+                            ownsOpener() && !readRequired && !needsRefresh,
+                    });
+                });
+                controls.append(opener);
+            }
             const pending = pendingForField().find(
                 (attempt) =>
                     attempt.recordId == null || attempt.recordId === recordId
@@ -2007,7 +2029,7 @@ export const createPortalView = (options: {
             status('Reload the Portal before creating a record.', true);
             return;
         }
-        void openChild(null, undefined, create);
+        void openChild(null, undefined, { button: create });
     });
     actions.append(first, next, create);
     fieldSelect.addEventListener('change', () => {

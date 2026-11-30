@@ -1493,13 +1493,21 @@ for (const [format, expected] of [
 if (getFormattedDuration('', 'h:mm') !== '') throw new Error('Empty duration formatting failed');
 if (getFormattedDuration('60', 'h:mm') !== '1:00') throw new Error('Default duration minutes failed');
 if (getFormattedDuration('60', 'h:mm', true) !== '0:01') throw new Error('Explicit duration seconds failed');
-// Native whole seconds must stay exact even when their scaled tenths do not.
+// Native seconds must stay exact even when scaled milliseconds lose precision.
 for (const [seconds, expected] of [
     ['1750556789899184', '486265774971:59:44.0'],
     ['1750556789900099', '486265774972:14:59.0'],
     ['-1750556789899184', '-486265774971:59:44.0'],
     ['-1750556789900099', '-486265774972:14:59.0'],
     ['9007199254740871', '2501999792983:34:31.0'],
+    [String(1750556789900094.25), '486265774972:14:54.3'],
+    ['1750556789900094.5', '486265774972:14:54.5'],
+    ['-1750556789900094.5', '-486265774972:14:54.5'],
+    [String(1750556789900094.75), '486265774972:14:54.8'],
+    [String(2 ** 33 * 3600 + 59.9375), '8589934592:00:59.9'],
+    [String(2 ** 33 * 3600 + 59.96875), '8589934592:01:00.0'],
+    [String(2 ** 33 * 3600 + 3599.96875), '8589934593:00:00.0'],
+    [String(-(2 ** 33 * 3600 + 3599.96875)), '-8589934593:00:00.0'],
     ['4.05', '0:04.1'],
     ['59.94', '0:59.9'],
     ['59.95', '1:00.0'],

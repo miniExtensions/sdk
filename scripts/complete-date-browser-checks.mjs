@@ -359,7 +359,13 @@ async function checkRepeatedHourBlur({
     await finish('datetime-repeated-hour-deliberate-edit');
 }
 
-async function checkDateTimePointerEscape({ page, open, snapshot, finish }) {
+async function checkDateTimePointerEscape({
+    page,
+    open,
+    snapshot,
+    finish,
+    evidence,
+}) {
     const viewport = page.viewportSize();
     await page.setViewportSize({ width: 375, height: 860 });
     const seed = '2024-07-01T10:30:00.000Z';
@@ -425,6 +431,88 @@ async function checkDateTimePointerEscape({ page, open, snapshot, finish }) {
     await checkDismissed(input);
     assert(await outside.evaluate((node) => node === document.activeElement));
     await finish('datetime-pointer-outside-escape');
+
+    input = await openTimePanel();
+    const before = await outside.evaluate((button) => {
+        const document = button.ownerDocument;
+        const field = document.querySelector('input#date');
+        const anchor = field.closest('.mx-sdk-complete-date-control');
+        const popup = document.getElementById(
+            field.getAttribute('aria-controls')
+        );
+        // This isolated control keeps the picker mounted for the Escape test.
+        // Suppress only this focusin, which normally dismisses the picker.
+        let interceptedFocus = false;
+        const holdOpen = (event) => {
+            if (event.target === button) {
+                interceptedFocus = true;
+                event.stopPropagation();
+            }
+        };
+        window.addEventListener('focusin', holdOpen, true);
+        try {
+            button.focus({ preventScroll: true });
+        } finally {
+            window.removeEventListener('focusin', holdOpen, true);
+        }
+        const state = () => ({
+            outsideFocused: document.activeElement === button,
+            inputExpanded: field.getAttribute('aria-expanded') === 'true',
+            popupConnected: popup.isConnected,
+        });
+        // Radix handles outside Escape on document capture. Observe it after
+        // the SDK's window listener and before Radix can close the picker.
+        window.addEventListener(
+            'keydown',
+            (event) => {
+                button.dataset.escapeWitness = JSON.stringify({
+                    ...state(),
+                    key: event.key,
+                    outsideTarget: event.target === button,
+                    trusted: event.isTrusted,
+                    defaultPrevented: event.defaultPrevented,
+                });
+            },
+            { capture: true, once: true }
+        );
+        return {
+            ...state(),
+            outsideOwner: !anchor.contains(button) && !popup.contains(button),
+            interceptedFocus,
+        };
+    });
+    const openOutside = {
+        outsideFocused: true,
+        inputExpanded: true,
+        popupConnected: true,
+    };
+    const observed = (evidence.datetimeMountedOutsideEscape = { before });
+    assert.deepEqual(before, {
+        ...openOutside,
+        outsideOwner: true,
+        interceptedFocus: true,
+    });
+    await page.keyboard.press('Escape');
+    observed.keydown = JSON.parse(
+        (await outside.getAttribute('data-escape-witness')) ?? 'null'
+    );
+    assert.deepEqual(
+        observed.keydown,
+        {
+            ...openOutside,
+            key: 'Escape',
+            outsideTarget: true,
+            trusted: true,
+            defaultPrevented: false,
+        },
+        'The open picker must leave an outside Escape to the host'
+    );
+    await checkDismissed(input);
+    observed.outsideFocusedAfter = await outside.evaluate(
+        (node) => node === document.activeElement
+    );
+    assert.equal(observed.outsideFocusedAfter, true);
+    await finish('datetime-mounted-outside-escape-guard');
     await page.setViewportSize(viewport);
 }
 
@@ -763,7 +851,13 @@ export async function checkCompleteDateBrowser({
         assert.deepEqual((await snapshot()).saves, []);
         await finish('datetime-keyboard-adjust');
 
-        await checkDateTimePointerEscape({ page, open, snapshot, finish });
+        await checkDateTimePointerEscape({
+            page,
+            open,
+            snapshot,
+            finish,
+            evidence,
+        });
 
         input = await open('dialog');
         await input.click();

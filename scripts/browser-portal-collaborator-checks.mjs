@@ -23,6 +23,14 @@ const rows = [
         [{ id: 'usrNameless', name: '', email: '' }],
     ],
     ['recEmail', 'Keep Email', [fallback]],
+    [
+        'recNameOnly',
+        'Keep name-only team',
+        [
+            { id: 'usrZeta', name: 'Zeta Person' },
+            { id: 'usrAlpha', name: 'Alpha Person' },
+        ],
+    ],
 ];
 
 export async function observePortalCollaboratorSummaries(

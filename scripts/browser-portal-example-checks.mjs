@@ -1895,6 +1895,7 @@ export async function checkBrowserPortalExample({
                         '',
                         '',
                         '',
+                        'Zeta Person, Alpha Person',
                     ]
                 );
             }

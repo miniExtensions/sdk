@@ -105,6 +105,23 @@ type DetailField = {
 const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value != null && !Array.isArray(value);
 
+const nameOnlyCollaboratorSummary = (value: unknown): string | undefined => {
+    if (!Array.isArray(value) || value.length === 0) return undefined;
+    const names: string[] = [];
+    for (const person of value) {
+        if (
+            !isObject(person) ||
+            typeof person.id !== 'string' ||
+            typeof person.name !== 'string' ||
+            person.name === '' ||
+            'email' in person
+        )
+            return undefined;
+        names.push(person.name);
+    }
+    return names.join(', ');
+};
+
 // Row display uses returned Detail policy; child settings only govern editing.
 // Keep native value access lazy so a concealed value is never formatted first.
 const portalCellSummary = (
@@ -1646,6 +1663,9 @@ export const createPortalView = (options: {
                                 !recordField.isComputed &&
                                 !canInlineEdit
                             ) {
+                                const names =
+                                    nameOnlyCollaboratorSummary(value);
+                                if (names !== undefined) return names;
                                 // The Grid only shows collaborator labels for a nonblank native summary.
                                 const summary =
                                     getReadableStringFromAirtableValue({

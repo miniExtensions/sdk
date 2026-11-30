@@ -2,6 +2,7 @@ import {
     FormDraftStore,
     type FormDraftHandle,
 } from '@miniextensions/sdk/forms';
+import { samePortalDuplicateValue } from './portalDuplicate.js';
 
 export { FormDraftStore };
 export type {
@@ -64,9 +65,14 @@ export function createBrowserFormDraftStores<Value>() {
                     )
                         continue;
                     const value = snapshot.data[fieldId];
-                    // Only scalar edits are eligible. Values seeded by the
-                    // previous response must not override a fresh response.
-                    if (!Object.is(value, previous.seed.get(fieldId)))
+                    // Values seeded by the previous response must not override
+                    // a fresh response, even when snapshots clone the array.
+                    if (
+                        !samePortalDuplicateValue(
+                            value,
+                            previous.seed.get(fieldId)
+                        )
+                    )
                         edited.push([fieldId, value]);
                 }
                 store.discard(handle);
@@ -86,7 +92,7 @@ export function createBrowserFormDraftStores<Value>() {
                 for (const [fieldId, value] of edited)
                     if (
                         eligible.has(fieldId) &&
-                        !Object.is(value, seed.get(fieldId))
+                        !samePortalDuplicateValue(value, seed.get(fieldId))
                     )
                         store.write(handle, fieldId, value);
             }

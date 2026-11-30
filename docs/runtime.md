@@ -479,7 +479,7 @@ the client does not convert field names, dates, or record values.
 the client does not validate them with another runtime schema.
 
 The packaged declaration snapshot has SHA256
-`fc21700cf0399a556aa5d874847e589d6907199726785cc0df717bc90f6af275`.
+`a2e2e740321dd82577d5610e0ef0e59a445a71e83dbeb0ad05e24e3354d3372e`.
 Both module formats ship the same `runtime/contracts/generated.d.ts` bytes;
 their public provenance includes this `contractDeclarationsSha256` for direct
 verification. Its `generatedSha256` separately identifies the generator's

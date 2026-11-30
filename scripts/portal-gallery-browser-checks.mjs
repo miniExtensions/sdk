@@ -65,10 +65,19 @@ function GalleryTextDetails() {
     }));
     return h(PortalGallery, { label: 'Gallery text', columns: 2, content: { status: 'rows', rows, emptyLabel: null } });
 }
-const root = createRoot(document.querySelector('#root'));
 const parameters = new URLSearchParams(location.search);
 const pagingLanguage = parameters.get('paging');
-if (pagingLanguage) mountPagingAppearance(root, pagingLanguage);
+let mount = document.querySelector('#root');
+if (pagingLanguage && parameters.has('embedded')) {
+    const shadow = mount.attachShadow({ mode: 'open' });
+    const styles = document.createElement('link');
+    styles.rel = 'stylesheet';
+    styles.href = '/portal-gallery-layout.css';
+    mount = document.createElement('div');
+    shadow.append(styles, mount);
+}
+const root = createRoot(mount);
+if (pagingLanguage) mountPagingAppearance(root, pagingLanguage, mount);
 else if (parameters.has('textDetails')) root.render(h(GalleryTextDetails));
 else root.render(h(StrictMode,null,h(App)));
 `;

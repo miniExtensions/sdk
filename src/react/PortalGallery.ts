@@ -142,7 +142,10 @@ function useGalleryPagingFocus(
             return;
         }
         const document = root.ownerDocument;
-        const active = document.activeElement;
+        const focusRoot = root.getRootNode();
+        const active =
+            ('activeElement' in focusRoot ? focusRoot.activeElement : null) ??
+            document.activeElement;
         if (
             focus.recordId !== null &&
             active === focus.element &&
@@ -200,10 +203,12 @@ function useGalleryPagingFocus(
         pending.current?.clear();
         const button = event.currentTarget;
         const document = button.ownerDocument;
+        const focusRoot = button.getRootNode();
         const root = gallery.current;
         if (
             event.detail !== 0 ||
-            document.activeElement !== button ||
+            !('activeElement' in focusRoot) ||
+            focusRoot.activeElement !== button ||
             root === null ||
             content.status !== 'rows' ||
             !paging?.requestMoreWithFocus
@@ -213,6 +218,7 @@ function useGalleryPagingFocus(
         }
 
         const window = document.defaultView;
+        const shadow = focusRoot === document ? null : focusRoot;
         const focus: GalleryPagingFocus = {
             element: button,
             recordId: null,
@@ -222,6 +228,7 @@ function useGalleryPagingFocus(
                 if (pending.current !== focus) return;
                 pending.current = null;
                 document.removeEventListener('focusin', onFocus, true);
+                shadow?.removeEventListener('focusin', onFocus, true);
                 document.removeEventListener('pointerdown', focus.clear, true);
                 document.removeEventListener('keydown', onKeyDown, true);
                 window?.removeEventListener('blur', focus.clear);
@@ -230,8 +237,8 @@ function useGalleryPagingFocus(
         function onKeyDown() {
             if (focus.receipt !== null) focus.clear();
         }
-        function onFocus(event: FocusEvent) {
-            const target = event.target;
+        function onFocus(event: Event) {
+            const target = event.composedPath()[0] ?? event.target;
             if (
                 target === focus.element ||
                 target === document.body ||
@@ -255,6 +262,8 @@ function useGalleryPagingFocus(
         }
         pending.current = focus;
         document.addEventListener('focusin', onFocus, true);
+        // A move within one shadow host may never reach the document.
+        shadow?.addEventListener('focusin', onFocus, true);
         document.addEventListener('pointerdown', focus.clear, true);
         document.addEventListener('keydown', onKeyDown, true);
         window?.addEventListener('blur', focus.clear);

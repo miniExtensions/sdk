@@ -146,7 +146,9 @@ function registryHealthy() {
     } catch {return false;}
 }
 function snapshot() {
-    const canvas = candidateCanvas(),chart = candidate(),dl = document.querySelector('#root dl');
+    const canvas = candidateCanvas(),chart = candidate();
+    const group = document.querySelector('#root .mx-sdk-portal-chart');
+    const dl = group?.querySelector('dl');
     let painted = 0;
     if (canvas && canvas.width > 0 && canvas.height > 0) {
         const pixels = canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
@@ -167,6 +169,8 @@ function snapshot() {
             width:chart.width,height:chart.height} : null,
         canvas:canvas ? {width:canvas.width,height:canvas.height,cssWidth:box.width,cssHeight:box.height,
             painted,ariaHidden:canvas.getAttribute('aria-hidden')} : null,
+        group:group ? {role:group.getAttribute('role'),label:group.getAttribute('aria-label'),
+            listCount:group.querySelectorAll('dl').length,ownsList:dl?.parentElement === group} : null,
         pairs:dl ? Array.from(dl.children,(row) => [row.querySelector('dt').textContent,row.querySelector('dd').textContent]) : [],
         list:dl ? {ariaHidden:dl.getAttribute('aria-hidden'),position:getComputedStyle(dl).position,
             width:getComputedStyle(dl).width,height:getComputedStyle(dl).height,
@@ -175,7 +179,7 @@ function snapshot() {
         sibling:{id:siblingId,registered:ChartJS.getChart(siblingCanvas) === sibling,
             labels:[...sibling.data.labels],data:[...sibling.data.datasets[0].data]},
         lifecycle:lifecycle(),listeners:{candidate:listenerTotals('candidate'),sibling:listenerTotals('sibling'),window:listenerTotals('window')},
-        identity:saved ? {sameChart:chart === saved.chart,sameCanvas:canvas === saved.canvas,
+        identity:saved ? {sameChart:chart === saved.chart,sameCanvas:canvas === saved.canvas,sameList:dl === saved.list,
             savedRegistered:ChartJS.getChart(saved.canvas) === saved.chart,
             entryConnected:saved.entry?.isConnected ?? false,
             entryIndex:dl ? Array.from(dl.children).indexOf(saved.entry) : -1} : null,
@@ -227,7 +231,8 @@ window.__portalChartFixture = {
     },
     async resetRows() { return this.update({rows:mixedRows()}); },
     capture(entryIndex = 0) {
-        saved = {chart:candidate(),canvas:candidateCanvas(),entry:document.querySelector('#root dl')?.children[entryIndex]};
+        const list = document.querySelector('#root dl');
+        saved = {chart:candidate(),canvas:candidateCanvas(),list,entry:list?.children[entryIndex]};
         return snapshot();
     },
     unmount,
@@ -544,6 +549,16 @@ export async function checkCompletePortalChartBrowser({
         assert.equal(value.chart.xTitleDisplayed, true);
         assert.equal(value.chart.yTitleDisplayed, true);
     };
+    const assertNamedGroup = (value, name) => {
+        assert.deepEqual(value.group, {
+            role: 'group',
+            label: name,
+            listCount: 1,
+            ownsList: true,
+        });
+        assert.equal(value.list.ariaHidden, null);
+        assert.equal(value.canvas.ariaHidden, 'true');
+    };
     try {
         await page.waitForFunction(() => {
             const value = window.__nativeProbe.snapshot();
@@ -577,19 +592,16 @@ export async function checkCompletePortalChartBrowser({
             '  <b>literal</b>  ',
         ];
         currentChart(value, labels, [0, -2.5, 1.25, 4]);
-        assert.deepEqual(
-            value.pairs,
-            labels.map((label, index) => [
-                label,
-                String([0, -2.5, 1.25, 4][index]),
-            ])
-        );
+        const mixedPairs = labels.map((label, index) => [
+            label,
+            String([0, -2.5, 1.25, 4][index]),
+        ]);
+        assert.deepEqual(value.pairs, mixedPairs);
         assert.equal(value.chart.title, 'Projects');
         assert.equal(value.chart.xTitle, 'Category');
         assert.equal(value.chart.yTitle, 'Amount');
         assert.equal(value.chart.datasets[0].backgroundColor, 'rgb(37 99 235)');
-        assert.equal(value.canvas.ariaHidden, 'true');
-        assert.equal(value.list.ariaHidden, null);
+        assertNamedGroup(value, 'Projects, Category, Amount');
         assert.deepEqual(
             [
                 value.list.position,
@@ -671,29 +683,40 @@ export async function checkCompletePortalChartBrowser({
         await page.evaluate(() => window.__portalChartFixture.resetRows());
 
         await capture();
+        const metadataLabels = [];
+        const recordMetadata = (value, name) => {
+            assertNamedGroup(value, name);
+            assert.equal(value.identity.sameChart, true);
+            assert.equal(value.identity.sameCanvas, true);
+            assert.equal(value.identity.sameList, true);
+            assert.deepEqual(value.pairs, mixedPairs);
+            metadataLabels.push(value.group.label);
+        };
         value = await update({
-            title: 'Current custom title',
-            xAxisFieldName: 'Updated X',
-            yAxisFieldName: 'Updated Y',
+            title: 'Quarterly revenue',
+            xAxisFieldName: 'Quarter',
+            yAxisFieldName: 'Revenue (USD)',
             backgroundColor: 'rgb(225 29 72)',
         });
-        assert.equal(value.identity.sameChart, true);
-        assert.equal(value.identity.sameCanvas, true);
-        assert.equal(value.chart.title, 'Current custom title');
-        assert.equal(value.chart.xTitle, 'Updated X');
-        assert.equal(value.chart.yTitle, 'Updated Y');
+        assert.equal(value.chart.title, 'Quarterly revenue');
+        assert.equal(value.chart.xTitle, 'Quarter');
+        assert.equal(value.chart.yTitle, 'Revenue (USD)');
         assert.equal(value.chart.datasets[0].backgroundColor, 'rgb(225 29 72)');
         currentChart(value, labels, [0, -2.5, 1.25, 4]);
+        recordMetadata(value, 'Quarterly revenue, Quarter, Revenue (USD)');
         value = await update({ title: '' });
         assert.equal(value.chart.title, '');
+        recordMetadata(value, 'Quarter, Revenue (USD)');
         value = await update({ title: null, fieldName: 'Current fallback' });
         assert.equal(value.chart.title, 'Current fallback');
+        recordMetadata(value, 'Current fallback, Quarter, Revenue (USD)');
         value = await update({
             title: undefined,
             fieldName: 'Undefined fallback',
         });
         assert.equal(value.chart.title, 'Undefined fallback');
-        assert.equal(value.identity.sameChart, true);
+        recordMetadata(value, 'Undefined fallback, Quarter, Revenue (USD)');
+        evidence.metadataLabels = metadataLabels;
         record(
             'current title/nullish/empty fallback, axes and theme update on the same real chart',
             value

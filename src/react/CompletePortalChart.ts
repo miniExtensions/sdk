@@ -64,6 +64,14 @@ ChartJS.register(
 export function CompletePortalChart(
     props: CompletePortalChartProps
 ): ReactElement {
+    const effectiveTitle = props.title ?? props.fieldName;
+    const accessibleName = [
+        effectiveTitle,
+        props.xAxisFieldName,
+        props.yAxisFieldName,
+    ]
+        .filter(Boolean)
+        .join(', ');
     const selected = props.rows.flatMap((row, index) =>
         row.data.type === 'loaded' && row.data.data.viewType === 'chart'
             ? [{ index, data: row.data.data }]
@@ -87,7 +95,7 @@ export function CompletePortalChart(
         },
         responsive: true,
         plugins: {
-            title: { display: true, text: props.title ?? props.fieldName },
+            title: { display: true, text: effectiveTitle },
             legend: { display: false },
             tooltip: {
                 callbacks: {
@@ -113,7 +121,11 @@ export function CompletePortalChart(
     };
     return createElement(
         'div',
-        { className: 'mx-sdk-portal-chart' },
+        {
+            className: 'mx-sdk-portal-chart',
+            role: 'group',
+            'aria-label': accessibleName,
+        },
         createElement(Bar<number[], string>, {
             data,
             options,

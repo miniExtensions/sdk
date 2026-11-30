@@ -38,16 +38,36 @@ const rows = [
  { data: { type: 'loaded', data: { viewType: 'chart', xAxisValue: 'Last', yAxisValue: 4.5 } } },
 ];
 const before = JSON.stringify(rows);
-const render = (value) => renderToStaticMarkup(React.createElement(CompletePortalChart, { rows: value, title: '', fieldName: 'Requests', xAxisFieldName: 'Name', yAxisFieldName: 'Amount', backgroundColor: '#2563eb' }));
-const html = render(rows);
-assert.match(html, /<canvas[^>]*aria-hidden="true"/);
-assert.ok(html.includes('<dt>Same</dt><dd>0</dd>'));
-assert.ok(html.includes('<dt>Same</dt><dd>-2.75</dd>'));
-assert.ok(html.includes('<dt>Last</dt><dd>4.5</dd>'));
-assert.equal((html.match(/<dt>/g) ?? []).length, 3);
+const chart = (metadata = {}, value = rows) => React.createElement(CompletePortalChart, {
+    rows: value, fieldName: 'Linked requests', xAxisFieldName: 'Quarter', yAxisFieldName: 'Revenue (USD)',
+    backgroundColor: '#2563eb', ...metadata,
+});
+const render = (metadata, value) => renderToStaticMarkup(chart(metadata, value));
+${String.raw`
+const readGroups = (html) => Array.from(html.matchAll(/(<div class="mx-sdk-portal-chart"[^>]*>).*?<\/dl><\/div>/g), ([markup, opening]) => {
+    assert.match(opening, /\brole="group"/);
+    assert.doesNotMatch(markup, /\s(?:id|aria-labelledby|aria-describedby)=/);
+    assert.match(markup, /<canvas[^>]*aria-hidden="true"/);
+    assert.equal((markup.match(/<dl\b/g) ?? []).length, 1);
+    assert.match(markup, /<dl class="mx-sdk-portal-chart__data">/);
+    const pairs = Array.from(markup.matchAll(/<dt>([^<]*)<\/dt><dd>([^<]*)<\/dd>/g), ([, key, value]) => [key, value]);
+    assert.deepEqual(pairs, [['Same', '0'], ['Same', '-2.75'], ['Last', '4.5']]);
+    const label = opening.match(/\baria-label="([^"]*)"/)?.[1];
+    assert.ok(label);
+    return label;
+});
+const siblings = renderToStaticMarkup(React.createElement('section', null,
+    chart({ title: 'Quarterly revenue' }),
+    chart({ title: 'Staffing by month', xAxisFieldName: 'Month', yAxisFieldName: 'People' }),
+));
+const siblingLabels = readGroups(siblings);
+assert.deepEqual(siblingLabels, ['Quarterly revenue, Quarter, Revenue (USD)', 'Staffing by month, Month, People']);
+const titleLabels = [{}, { title: null }, { title: '' }].flatMap((metadata) => readGroups(render(metadata)));
+assert.deepEqual(titleLabels, ['Linked requests, Quarter, Revenue (USD)', 'Linked requests, Quarter, Revenue (USD)', 'Quarter, Revenue (USD)']);
+`}
 assert.equal(JSON.stringify(rows), before);
-assert.ok(!render([]).includes('<dt>'));
-console.log(JSON.stringify({ react: React.version, format: '${format}', serverImport: true, pairs: 3, adapterDependencyAbsent: true }));
+assert.ok(!render({}, []).includes('<dt>'));
+console.log(JSON.stringify({ react: React.version, format: '${format}', serverImport: true, pairs: 3, adapterDependencyAbsent: true, siblingLabels, titleLabels }));
 `;
 }
 

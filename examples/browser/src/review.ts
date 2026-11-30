@@ -375,10 +375,26 @@ export const prepareFormReviewRows = (
             if (!value) continue;
             text = 'Checked';
         } else {
+            if (typeof value !== 'object' || Array.isArray(value))
+                unavailable();
+            if (!('text' in value)) {
+                // Projection clones values. Inspect the native object before
+                // accepting a missing text property as a root Form blank.
+                const native = data[field.fieldId];
+                if (
+                    page.payload.hasParentExtension !== false ||
+                    native == null ||
+                    typeof native !== 'object' ||
+                    Object.getPrototypeOf(native) !== Object.prototype ||
+                    Reflect.ownKeys(native).some((key) => key !== 'type') ||
+                    (Object.hasOwn(native, 'type') &&
+                        typeof Object.getOwnPropertyDescriptor(native, 'type')
+                            ?.value !== 'string')
+                )
+                    unavailable();
+                continue;
+            }
             if (
-                typeof value !== 'object' ||
-                Array.isArray(value) ||
-                !('text' in value) ||
                 (value.text != null && typeof value.text !== 'string') ||
                 ('type' in value &&
                     value.type != null &&

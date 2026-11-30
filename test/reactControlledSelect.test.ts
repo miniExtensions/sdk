@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { Window } from 'happy-dom';
-import { it } from 'node:test';
+import { it, type TestContext } from 'node:test';
 import { createElement as h, type FormEvent } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
@@ -176,7 +176,7 @@ it('opts a read-only Multiple Select dropdown into the passive native Form layou
     }
 });
 
-it('real controlled list publishes exact ordered values, permits cap reduction, and retires retained actions', async (t) => {
+async function mountSelect(t: TestContext) {
     const { act } = await import('react');
     const window = new Window();
     const globals = [
@@ -219,6 +219,11 @@ it('real controlled list publishes exact ordered values, permits cap reduction, 
             else Reflect.deleteProperty(globalThis, key);
         }
     });
+    return { act, container, root };
+}
+
+it('real controlled list publishes exact ordered values, permits cap reduction, and retires retained actions', async (t) => {
+    const { act, container, root } = await mountSelect(t);
     let value: readonly string[] = ['Alpha', 'Pending'];
     let availableChoices = choices;
     let readOnly = false;
@@ -326,6 +331,122 @@ it('real controlled list publishes exact ordered values, permits cap reduction, 
     await act(async () => inputs()[1]!.click());
     assert.deepEqual(writes, [['Alpha'], [], ['Beta']]);
     assert.deepEqual(loaded, ['Retired', 'Alpha']);
+    assert.equal(submits, 0);
+});
+
+it('capped controlled checkboxes let the host remove a saved configured choice it no longer offers', async (t) => {
+    const { act, container, root } = await mountSelect(t);
+    const alpha = Object.freeze({ id: 'alpha-id', name: 'Alpha' });
+    const beta = Object.freeze({ id: 'beta-id', name: 'Beta' });
+    const seasonal = Object.freeze({
+        id: 'seasonal-id',
+        name: 'Seasonal',
+        displayName: 'Seasonal department',
+    });
+    const schema = Object.freeze([
+        alpha,
+        beta,
+        seasonal,
+        Object.freeze({ id: 'secret-id', name: 'Secret' }),
+    ]);
+    const offered = Object.freeze([alpha, beta]);
+    const saved = Object.freeze(['Alpha', 'Seasonal']);
+    const proposals: string[][] = [];
+    let submits = 0;
+    const onValueChange = (next: string[]) => {
+        proposals.push(next);
+    };
+    const onSubmit = (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        submits++;
+    };
+    const render = (
+        value: readonly string[] = saved,
+        availableChoices: readonly (typeof schema)[number][] = offered
+    ) =>
+        act(async () =>
+            root.render(
+                h(
+                    'form',
+                    { id: common.formId, onSubmit },
+                    h(MultipleSelectsField, {
+                        ...common,
+                        choices: schema,
+                        availableChoices,
+                        value,
+                        maxSelections: 2,
+                        onValueChange,
+                    })
+                )
+            )
+        );
+    const rows = () =>
+        [...container.querySelectorAll('.mx-sdk-select-list-option')].map(
+            (row) => {
+                const input = row.querySelector('input')!;
+                const label = row.querySelector('label')!;
+                assert.equal(label.htmlFor, input.id);
+                return { label: label.textContent?.trim(), input };
+            }
+        );
+    const labels = () => rows().map(({ label }) => label);
+    const click = (index: number) =>
+        act(async () => rows()[index]!.input.click());
+
+    await render();
+    assert.deepEqual(labels(), ['Alpha', 'Beta', 'Seasonal department']);
+    assert.deepEqual(
+        rows().map(({ input: { checked, disabled } }) => [checked, disabled]),
+        [
+            [true, false],
+            [false, true],
+            [true, false],
+        ]
+    );
+    await click(1);
+    assert.deepEqual(proposals, []);
+
+    const rowIds = new Map(rows().map(({ label, input }) => [label, input.id]));
+    const reversed = Object.freeze([beta, alpha]);
+    await render(saved, reversed);
+    assert.deepEqual(labels(), ['Beta', 'Alpha', 'Seasonal department']);
+    for (const { label, input } of rows())
+        assert.equal(input.id, rowIds.get(label));
+    await render(Object.freeze(['Seasonal', 'Alpha', 'Retired', 'Seasonal']));
+    assert.deepEqual(labels(), [
+        'Alpha',
+        'Beta',
+        'Seasonal department',
+        'Retired',
+    ]);
+    assert.equal(rows()[2]!.input.id, rowIds.get('Seasonal department'));
+    assert.deepEqual(proposals, []);
+
+    await render();
+    const seasonalInput = rows()[2]!.input;
+    await click(2);
+    assert.deepEqual(proposals, [['Alpha']]);
+    assert.equal(rows()[2]!.input, seasonalInput);
+    assert.equal(seasonalInput.checked, true);
+    assert.equal(rows()[1]!.input.disabled, true);
+
+    await render(proposals[0]!);
+    assert.deepEqual(labels(), ['Alpha', 'Beta']);
+    assert.equal(rows()[1]!.input.disabled, false);
+    await click(1);
+    assert.deepEqual(proposals, [['Alpha'], ['Alpha', 'Beta']]);
+    await render(proposals[1]!);
+    assert.deepEqual(labels(), ['Alpha', 'Beta']);
+    assert.ok(rows().every(({ input }) => input.checked));
+    assert.deepEqual(
+        schema.map(({ name }) => name),
+        ['Alpha', 'Beta', 'Seasonal', 'Secret']
+    );
+    assert.deepEqual(
+        offered.map(({ name }) => name),
+        ['Alpha', 'Beta']
+    );
+    assert.deepEqual(saved, ['Alpha', 'Seasonal']);
     assert.equal(submits, 0);
 });
 

@@ -12,6 +12,7 @@ import type {
     ReadonlyPrintField,
     ReadonlyPrintFacet,
 } from '../src/ui/readonlyPrintDocument.js';
+import { preparePrintableDOM } from '../src/ui/printableDOM.js';
 
 const field = (
     key: string,
@@ -82,6 +83,291 @@ async function mount(t: TestContext, node: ReactNode) {
         act(async () => root.render(h(StrictMode, null, value)));
     await render(node);
     return { window, container, render };
+}
+
+type ImageReadiness = 'pending' | 'broken' | 'ready';
+const personAvatarUrl = 'data:image/png;base64,AAAA';
+const contentImageUrl = 'data:image/png;base64,BBBB';
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+async function mountPeoplePrint(
+    t: TestContext,
+    label: string,
+    neighbor = false
+) {
+    const document = doc(
+        field('Owner', {
+            kind: 'people',
+            items: [
+                { label, avatarUrl: personAvatarUrl },
+                ...(neighbor ? [{ label: 'Neighbor' }] : []),
+            ],
+            emptyLabel: 'No people',
+        }),
+        field('Project', text('Review day'))
+    );
+    const f = await mount(t, h(ReadonlyPrintDocumentView, { document }));
+    // The browser engine intentionally hides the staging source.
+    f.container.dataset.mxSdkPrintSource = '';
+    f.container.setAttribute('aria-hidden', 'true');
+    f.container.setAttribute('inert', '');
+    f.container.style.cssText = 'position:fixed;left:-100000px;opacity:0;';
+    const badge = f.container.querySelector('li.mx-sdk-print-person')!;
+    const avatar = badge.querySelector('img')!;
+    const name = badge.querySelector('span')!;
+    assert.equal(name.textContent, label);
+    assert.equal(avatar.alt, '');
+
+    const readiness: { source: ImageReadiness; frame: ImageReadiness } = {
+        source: 'ready',
+        frame: 'ready',
+    };
+    const state = (image: typeof avatar) =>
+        image.getAttribute('src') === contentImageUrl
+            ? 'broken'
+            : readiness[
+                  image.ownerDocument === f.window.document ? 'source' : 'frame'
+              ];
+    const images = f.window.HTMLImageElement.prototype;
+    t.mock.getter(images, 'complete', function (this: typeof avatar) {
+        return state(this) !== 'pending';
+    });
+    t.mock.getter(images, 'naturalWidth', function (this: typeof avatar) {
+        return state(this) === 'ready' ? 32 : 0;
+    });
+    t.mock.method(images, 'decode', async function (this: typeof avatar) {
+        assert.equal(state(this), 'ready');
+    });
+    const print = t.mock.fn(function (this: Window) {
+        return this.document.body.textContent;
+    });
+    const frames = new Set<unknown>();
+    const iframe = f.window.HTMLIFrameElement.prototype;
+    const getWindow = Object.getOwnPropertyDescriptor(
+        iframe,
+        'contentWindow'
+    )!.get!;
+    t.mock.getter(iframe, 'contentWindow', function (this: unknown) {
+        const view = getWindow.call(this);
+        if (view) {
+            frames.add(this);
+            Object.defineProperty(view, 'print', {
+                configurable: true,
+                value: print,
+            });
+        }
+        return view;
+    });
+    const frame = () => {
+        const owned = f.container.ownerDocument.querySelector(
+            'iframe[data-mx-sdk-print-frame]'
+        );
+        return owned instanceof f.window.HTMLIFrameElement ? owned : null;
+    };
+    const prepare = (
+        preparationTimeoutMs: number,
+        capture: unknown = f.container
+    ) =>
+        preparePrintableDOM(capture as HTMLElement, {
+            isCurrent: () => true,
+            afterPrint() {},
+            preparationTimeoutMs,
+        });
+    return {
+        ...f,
+        badge,
+        avatar,
+        name,
+        readiness,
+        prepare,
+        frame,
+        frames,
+        print,
+    };
+}
+
+for (const [scenario, sourceState, frameState, label, keepPhoto] of [
+    ['source failure', 'broken', 'ready', 'Rae', false],
+    ['frame failure', 'ready', 'broken', 'Rae', false],
+    ['visible email', 'ready', 'broken', 'rae@example.test', false],
+    ['healthy avatar', 'ready', 'ready', 'Rae', true],
+    ['pending source', 'pending', 'ready', 'Rae', true],
+    ['pending frame', 'ready', 'pending', 'Rae', true],
+] as const) {
+    test(`prints mounted SDK People with ${scenario}`, async (t) => {
+        const f = await mountPeoplePrint(t, label);
+        f.readiness.source = sourceState;
+        f.readiness.frame = frameState;
+        const original = f.container.outerHTML;
+        const preparing = f.prepare(600);
+        let settled = false;
+        const markSettled = () => {
+            settled = true;
+        };
+        void preparing.then(markSettled, markSettled);
+        if (sourceState === 'pending' || frameState === 'pending') {
+            await nextTurn();
+            assert.equal(settled, false);
+            assert.equal(f.print.mock.callCount(), 0);
+            if (sourceState === 'pending') {
+                assert.equal(f.frame(), null);
+                f.readiness.source = 'ready';
+                f.avatar.dispatchEvent(new f.window.Event('load'));
+            } else {
+                const pendingImage = f
+                    .frame()
+                    ?.contentDocument?.querySelector('img');
+                assert.ok(pendingImage);
+                assert.equal(pendingImage.complete, false);
+                f.readiness.frame = 'ready';
+                pendingImage.dispatchEvent(new f.window.Event('load'));
+            }
+        }
+        const prepared = await preparing.catch((error) => {
+            assert.equal(f.print.mock.callCount(), 0);
+            assert.equal(f.frames.size, sourceState === 'broken' ? 0 : 1);
+            assert.equal(f.frame(), null);
+            assert.equal(f.container.outerHTML, original);
+            throw error;
+        });
+        try {
+            const frame = f.frame();
+            assert.ok(frame?.contentDocument);
+            assert.deepEqual(
+                [
+                    ...frame.contentDocument.querySelectorAll(
+                        '.mx-sdk-print-field'
+                    ),
+                ].map((field) => field.textContent),
+                ['Owner' + label, 'ProjectReview day']
+            );
+            assert.deepEqual(
+                [...frame.contentDocument.querySelectorAll('img')].map(
+                    (image) => image.getAttribute('src')
+                ),
+                keepPhoto ? [personAvatarUrl] : []
+            );
+            assert.equal(f.frames.size, 1);
+            prepared.invoke((invoke) => {
+                invoke();
+                return { status: 'invoked' };
+            });
+            assert.equal(f.print.mock.callCount(), 1);
+            assert.equal(
+                f.print.mock.calls[0]?.result,
+                'Owner' + label + 'ProjectReview day'
+            );
+        } finally {
+            await prepared.dispose();
+        }
+        assert.equal(f.frame(), null);
+        assert.equal(f.container.outerHTML, original);
+        assert.equal(f.badge.querySelector('img'), f.avatar);
+        assert.equal(f.avatar.isConnected, true);
+    });
+}
+
+type PeoplePrintFixture = Awaited<ReturnType<typeof mountPeoplePrint>>;
+function appendContentImage(f: PeoplePrintFixture, parent: typeof f.badge) {
+    const image = f.window.document.createElement('img');
+    image.src = contentImageUrl;
+    image.loading = 'eager';
+    parent.append(image);
+    return image;
+}
+
+const peoplePrintGuards: ReadonlyArray<{
+    name: string;
+    configure?(f: PeoplePrintFixture): void;
+    neighbor?: boolean;
+    avatarOnly?: boolean;
+}> = [
+    { name: 'a missing label', configure: (f) => f.name.remove() },
+    {
+        name: 'a blank label',
+        configure: (f) => {
+            f.name.textContent = ' ';
+        },
+    },
+    {
+        name: 'a hidden label',
+        configure: (f) => {
+            f.name.hidden = true;
+        },
+    },
+    {
+        name: 'a CSS-hidden label',
+        configure: (f) => {
+            const body = f.name.parentElement;
+            assert.ok(body instanceof f.window.HTMLElement);
+            body.style.display = 'none';
+        },
+    },
+    {
+        name: 'an invisible label',
+        configure: (f) => {
+            f.name.style.visibility = 'hidden';
+        },
+    },
+    {
+        name: 'a transparent label',
+        configure: (f) => {
+            f.name.style.opacity = '0';
+        },
+    },
+    {
+        name: 'a label only in a neighbor badge',
+        neighbor: true,
+        configure: (f) => f.name.remove(),
+    },
+    { name: 'a label outside the capture root', avatarOnly: true },
+    {
+        name: 'an explicit image role',
+        configure: (f) => f.avatar.setAttribute('role', 'img'),
+    },
+    {
+        name: 'an accessible image label',
+        configure: (f) => f.avatar.setAttribute('aria-label', 'Photo'),
+    },
+    {
+        name: 'a content-bearing image',
+        configure(f) {
+            f.readiness.source = 'ready';
+            appendContentImage(
+                f,
+                f.container.querySelectorAll('.mx-sdk-print-field')[1]!
+            ).alt = 'Project diagram';
+        },
+    },
+    {
+        name: 'an unrelated image with a generic badge class',
+        configure(f) {
+            f.readiness.source = 'ready';
+            const image = appendContentImage(f, f.badge);
+            image.alt = '';
+            image.setAttribute('role', 'presentation');
+        },
+    },
+];
+for (const { name, configure, neighbor, avatarOnly } of peoplePrintGuards) {
+    test(`rejects mounted SDK People print with ${name}`, async (t) => {
+        const f = await mountPeoplePrint(t, 'Rae', neighbor);
+        f.readiness.source = 'broken';
+        configure?.(f);
+        const original = f.container.outerHTML;
+        await assert.rejects(async () => {
+            const unexpected = await f.prepare(
+                75,
+                avatarOnly ? f.avatar.parentElement : f.container
+            );
+            await unexpected.dispose();
+        }, /Print preparation failed/);
+        assert.equal(f.print.mock.callCount(), 0);
+        assert.equal(f.frames.size, 0);
+        assert.equal(f.frame(), null);
+        assert.equal(f.container.outerHTML, original);
+        assert.equal(f.avatar.isConnected, true);
+    });
 }
 
 test('renders complete flat readonly fields, exact masks/custom labels and visible rating print meaning', async (t) => {

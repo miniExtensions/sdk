@@ -238,10 +238,14 @@ function Facet({
                               key: index,
                               label: item.label,
                               className: 'mx-sdk-print-person',
+                              bodyClassName: 'mx-sdk-print-person-body',
+                              labelClassName: 'mx-sdk-print-person-label',
                               avatar: item.avatarUrl
                                   ? h('img', {
                                         src: item.avatarUrl,
                                         alt: '',
+                                        role: 'presentation',
+                                        'data-mx-sdk-print-person-avatar': '',
                                         width: 32,
                                         height: 32,
                                         loading: 'eager',

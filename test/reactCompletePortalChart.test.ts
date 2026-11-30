@@ -28,6 +28,10 @@ const render = (rows: readonly PortalChartRow[]) =>
 
 it('server-imports the complete component without a DOM or canvas initialization', () => {
     const html = render([]);
+    assert.match(
+        html,
+        /role="group" aria-label="Linked requests, Name, Amount"/
+    );
     assert.match(html, /<canvas[^>]*aria-hidden="true"/);
     assert.match(html, /<dl class="mx-sdk-portal-chart__data"><\/dl>/);
     assert.ok(

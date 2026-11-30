@@ -7,11 +7,13 @@ import {
     getReadableStringFromAirtableValue,
     type GetReadableStringSource,
 } from '../formulas/valueConversion.js';
+import { removePortalCSVRichTextMarkdown } from '../formulas/removeMarkdown.js';
 import {
     AirtableFieldType,
     type AirtableField,
     type AirtableValue,
 } from '../formulas/types.js';
+import { isFieldReadValue } from '../ui/rendererRegistry.js';
 import { serializeCSVExportDocument } from './csvSerialization.js';
 
 export type CSVExportColumn = Readonly<{
@@ -186,6 +188,7 @@ export function projectCSVExport(input: CSVExportInput): CSVExportProjection {
             unavailableLinkedRecordPlaceholder:
                 input.unavailableLinkedRecordPlaceholder ?? '',
         };
+        const percentFormatters = new Map<number, Intl.NumberFormat>();
         const format =
             input.formatField ??
             ((descriptor: CSVExportFieldValue) => {
@@ -196,6 +199,42 @@ export function projectCSVExport(input: CSVExportInput): CSVExportProjection {
                 if (collaboratorLabel !== undefined) return collaboratorLabel;
                 const { field, value } = descriptor;
                 const { config } = field;
+                if (
+                    input.admission.cohort === 'portal-grid' &&
+                    config.type === AirtableFieldType.RICH_TEXT &&
+                    typeof value === 'string'
+                )
+                    return removePortalCSVRichTextMarkdown(value);
+                if (
+                    input.admission.cohort === 'portal-grid' &&
+                    config.type === AirtableFieldType.BARCODE &&
+                    value !== null &&
+                    typeof value === 'object' &&
+                    !('text' in value) &&
+                    isFieldReadValue('barcode', value)
+                )
+                    return '';
+                // The legacy formatter uses scientific notation at 1e21 after scaling.
+                if (
+                    input.admission.cohort === 'portal-grid' &&
+                    config.type === AirtableFieldType.PERCENT &&
+                    typeof value === 'number' &&
+                    Math.abs(value) < 1e19
+                ) {
+                    // Round the canonical fraction, as the Grid display does.
+                    const { precision } = config.options;
+                    let formatter = percentFormatters.get(precision);
+                    if (!formatter) {
+                        formatter = new Intl.NumberFormat('en-US', {
+                            style: 'percent',
+                            minimumFractionDigits: precision,
+                            maximumFractionDigits: precision,
+                            useGrouping: false,
+                        });
+                        percentFormatters.set(precision, formatter);
+                    }
+                    return formatter.format(value === 0 ? 0 : value);
+                }
                 let fieldConfig = config;
                 let fieldValue = value;
                 if (
@@ -204,9 +243,14 @@ export function projectCSVExport(input: CSVExportInput): CSVExportProjection {
                     config.options.isValid &&
                     (config.options.result.type ===
                         AirtableFieldType.MULTIPLE_SELECTS ||
-                        (input.admission.cohort === 'portal-grid' &&
-                            config.options.result.type ===
-                                AirtableFieldType.MULTIPLE_RECORD_LINKS))
+                        (config.options.result.type ===
+                            AirtableFieldType.MULTIPLE_RECORD_LINKS &&
+                            (input.admission.cohort === 'portal-grid' ||
+                                value.every(
+                                    (entry) =>
+                                        entry == null ||
+                                        typeof entry === 'string'
+                                ))))
                 ) {
                     // Choice and linked-record formatting need the complete array.
                     fieldConfig = config.options.result;

@@ -1,10 +1,16 @@
 import { compileSelectConditions } from '../forms/selectConditions.js';
-import FormulaRunner from '../formulas/runner.js';
+import FormulaRunner, { parseFormula } from '../formulas/runner.js';
 import { extractIdentifiersFromExpr } from '../formulas/helpers/extractIdentifiersFromExpr.js';
-import type {
-    FormulaInterpreterOptions,
-    InterpreterContext,
+import Interpreter, {
+    type FormulaInterpreterOptions,
+    type InterpreterContext,
 } from '../formulas/interpreter/interpreter.js';
+import {
+    FunctionCall,
+    Grouping,
+    Literal,
+    type Expr,
+} from '../formulas/parser/ast.js';
 import type { SelectChoiceEvaluation } from './selectChoiceProjection.js';
 
 /** Explicit owner-matched context. No global store, lookup or remote loading. */
@@ -17,6 +23,23 @@ export type SelectFormulaEvaluationInput<T> = {
     /** Existing conversion/date adapters can be supplied without replacing execution. */
     interpreterOptions?: FormulaInterpreterOptions;
 };
+
+function withSelectFalseFallback(expression: Expr): Expr {
+    let root = expression;
+    while (root instanceof Grouping) root = root.expr;
+    if (
+        root instanceof FunctionCall &&
+        root.callee === 'IF' &&
+        root.arguments.length === 2
+    ) {
+        // Keep the cached parse and nested legacy formula results intact.
+        return new FunctionCall(root.callee, [
+            ...root.arguments,
+            new Literal(''),
+        ]);
+    }
+    return expression;
+}
 
 /**
  * Portable Select formula execution. Choice projection owns error fallback;
@@ -33,14 +56,7 @@ export function createSelectFormulaEvaluation<T>(
     return {
         type: 'evaluate',
         matches(choice) {
-            const runner = new FormulaRunner(
-                input.formulaForChoice(choice),
-                false,
-                {
-                    ...input.interpreterOptions,
-                    legacyRuntime: true,
-                }
-            );
+            const expression = parseFormula(input.formulaForChoice(choice));
             const byId = new Map(
                 context.airtableFields.map((field) => [field.id, field])
             );
@@ -49,7 +65,7 @@ export function createSelectFormulaEvaluation<T>(
             );
             let needsLinkedState = false;
             for (const identifier of new Set(
-                extractIdentifiersFromExpr(runner.expr)
+                extractIdentifiersFromExpr(expression)
             )) {
                 const field = byId.get(identifier) ?? byName.get(identifier);
                 if (field == null)
@@ -67,8 +83,13 @@ export function createSelectFormulaEvaluation<T>(
                 linkedStates.every((state) => state.type === 'loading')
             )
                 return false;
-            runner.context = context;
-            return !FormulaRunner.isFalsyValue(runner.run());
+            const interpreter = new Interpreter(
+                withSelectFalseFallback(expression),
+                false,
+                { ...input.interpreterOptions, legacyRuntime: true }
+            );
+            interpreter.context = context;
+            return !FormulaRunner.isFalsyValue(interpreter.execute());
         },
     };
 }

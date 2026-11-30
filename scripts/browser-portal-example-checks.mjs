@@ -1,6 +1,7 @@
 import { checkPortalFilterCases } from './browser-portal-filter-checks.mjs';
 import { checkPortalAttachmentCases } from './browser-portal-attachment-checks.mjs';
 import { checkPortalSortCases } from './browser-portal-sort-checks.mjs';
+import { observePortalCollaboratorSummaries } from './browser-portal-collaborator-checks.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -20,6 +21,15 @@ const button = (root, title) => {
     assert(found, `Missing actual example button: ${title}`);
     return found;
 };
+const outerFormClose = (root) =>
+    root.querySelector(
+        '[data-outer-form-panel] > button[data-outer-form-panel-close]'
+    );
+const closeOuterForm = (root) => {
+    const close = outerFormClose(root);
+    assert(close, 'Missing the outer Form panel Close button.');
+    close.click();
+};
 const rowIds = (root) =>
     [...root.querySelectorAll('tbody tr')].map((row) => row.dataset.recordId);
 const change = (window, node, type = 'change') =>
@@ -34,6 +44,14 @@ const waitFor = async (predicate) => {
         await new Promise((resolve) => setImmediate(resolve));
     }
     assert.fail('Actual packed example did not reach the expected state.');
+};
+const confirmEditClose = async (root) => {
+    closeOuterForm(root);
+    await waitFor(() => root.querySelector('dialog[open]') != null);
+    const dialog = root.querySelector('dialog[open]');
+    assert.match(dialog.textContent, /Close Edit form\?/);
+    button(dialog, 'Confirm close').click();
+    await waitFor(() => outerFormClose(root) == null);
 };
 const editablePortal = () => {
     const portal = makePortal();
@@ -119,6 +137,239 @@ const linkedCellFixture = () => {
     loaded.tableIdsToLinkedTableStates.tbl_children.recordIdsToAirtableRecords.rec_one.fields.fld_links =
         [];
     return { portal, loaded };
+};
+
+const checkSingleSelectSummaries = async (mount) => {
+    const cases = [
+        { name: 'captions on', captions: true },
+        { name: 'captions off', captions: false },
+        { name: 'masked', captions: true, masked: true },
+        { name: 'retired owner', captions: true, retired: true },
+    ];
+    const observations = [];
+    for (const { name, captions, masked, retired } of cases) {
+        const portal = makePortal();
+        const fieldConfig =
+            portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig;
+        Object.assign(fieldConfig, {
+            allowEditingRecords: false,
+            allowCreatingRecords: false,
+            allowUsersToUnlinkRecords: false,
+        });
+        const [title, detail] =
+            portal.payload.linkedRecordFieldIdToDetailFields.fld_children;
+        const rows = [
+            ['rec_status_open', 'Adjacent open', 'airtable-open'],
+            ['rec_status_done', 'Adjacent done', 'airtable-done'],
+            ['rec_status_retired', 'Adjacent retired', 'retired-choice'],
+            ['rec_status_null', 'Adjacent blank', null],
+        ];
+        if (masked || retired) rows.splice(1);
+        const loaded = page(
+            rows.map(([id, title, status]) => ({
+                ...record(id, title),
+                fields: { fld_title: title, fld_status: status },
+            })),
+            null,
+            {
+                customViewDetailFields: {
+                    fld_children: [
+                        title,
+                        {
+                            ...detail,
+                            fieldId: 'fld_status',
+                            fieldName: 'Status',
+                            titleOverride: null,
+                            miniExtConfig: {
+                                obscurePassword: masked === true,
+                                enableConditionalOptions: captions,
+                                conditionsForOptions: [
+                                    ['sel_open', 'Open for review'],
+                                    ['sel_done', 'Work completed'],
+                                ].map(([id, label]) => ({
+                                    id: `rule_${id}`,
+                                    config: {
+                                        optionForConditions: id,
+                                        name: label,
+                                        conditionsForOption: {
+                                            logicalOperator: 'and',
+                                            conditions: [],
+                                        },
+                                    },
+                                })),
+                            },
+                        },
+                    ],
+                },
+            }
+        );
+        loaded.tableIdsToLinkedTableStates.tbl_children.airtableFields[1] = {
+            id: 'fld_status',
+            name: 'Status',
+            isComputed: false,
+            config: {
+                type: 'singleSelect',
+                options: {
+                    choices: [
+                        {
+                            id: 'sel_open',
+                            name: 'airtable-open',
+                        },
+                        {
+                            id: 'sel_done',
+                            name: 'airtable-done',
+                        },
+                    ],
+                },
+            },
+        };
+        const original = structuredClone({ portal, loaded });
+        const h = await mount({
+            portal,
+            handlers: { list: () => loaded },
+        });
+        const document = h.window.document;
+        const clone = globalThis.structuredClone;
+        const createElement = document.createElement;
+        const cells = [];
+        let acceptedRecords;
+        let statusReads = 0;
+        let submits = 0;
+        const restoreValues = [];
+        h.view.node.addEventListener('submit', (event) => {
+            submits++;
+            event.preventDefault();
+        });
+        // Observe the accepted clone at the DOM boundary. The
+        // stubbed transport and production collection still clone
+        // ordinary native payloads before the formatter can read.
+        globalThis.structuredClone = (value, options) => {
+            const copy = clone(value, options);
+            if (
+                value?.detailFields?.some(
+                    ({ fieldId }) => fieldId === 'fld_status'
+                )
+            )
+                acceptedRecords =
+                    copy.tableIdsToLinkedTableStates.tbl_children
+                        .recordIdsToAirtableRecords;
+            return copy;
+        };
+        document.createElement = function (tag, ...args) {
+            const node = createElement.call(this, tag, ...args);
+            if (tag === 'tbody') {
+                assert(
+                    acceptedRecords,
+                    'The starter accepted the list response.'
+                );
+                for (const [id] of rows) {
+                    const fields = acceptedRecords[id].fields;
+                    const original = Object.getOwnPropertyDescriptor(
+                        fields,
+                        'fld_status'
+                    );
+                    restoreValues.push(() =>
+                        Object.defineProperty(fields, 'fld_status', original)
+                    );
+                    Object.defineProperty(fields, 'fld_status', {
+                        get() {
+                            statusReads++;
+                            return original.value;
+                        },
+                    });
+                }
+            } else if (tag === 'td') {
+                // The adjacent title has already been formatted.
+                if (retired && cells.length === 0) h.switchOwner('visitor_B');
+                cells.push(node);
+                // Later criteria setup also copies the accepted
+                // snapshot. Count only reads during row rendering.
+                if (cells.length === rows.length * 3)
+                    while (restoreValues.length) restoreValues.pop()();
+            }
+            return node;
+        };
+        try {
+            assert.equal(h.calls.length, 0);
+            await h.click('Load records');
+            assert.deepEqual(
+                h.calls.map(({ operation, input }) => [
+                    operation,
+                    input.portalFieldId,
+                ]),
+                [['list', 'fld_children']],
+                name
+            );
+            assert.deepEqual(h.failures, [], name);
+            assert.deepEqual(h.networkAttempts, [], name);
+            assert.deepEqual(h.handoffs, [], name);
+            assert.equal(submits, 0, name);
+            assert.equal(buttons(h.view.node, 'Edit cell').length, 0, name);
+            assert.equal(buttons(h.view.node, 'Open Form').length, 0, name);
+            assert.equal(h.view.node.querySelector('form'), null, name);
+            assert.deepEqual({ portal, loaded }, original, name);
+            const table = h.view.node.querySelector('table');
+            if (retired) {
+                assert.equal(table, null, name);
+                assert.equal(cells[0].textContent, rows[0][1]);
+                assert.equal(cells[1].title, '');
+                assert.equal(cells[1].isConnected, false);
+                observations.push([name, [cells[1].textContent], statusReads]);
+            } else {
+                assert(table, name);
+                assert.deepEqual(
+                    [...table.querySelectorAll('th')].map(
+                        (cell) => cell.textContent
+                    ),
+                    ['Title', 'Status', 'Actions']
+                );
+                assert.deepEqual(
+                    rowIds(table),
+                    rows.map(([id]) => id)
+                );
+                const titles = [
+                    ...table.querySelectorAll('tbody td:first-child'),
+                ];
+                assert.deepEqual(
+                    titles.map((cell) => cell.textContent),
+                    rows.map(([, title]) => title)
+                );
+                const statuses = [
+                    ...table.querySelectorAll('tbody td:nth-child(2)'),
+                ];
+                assert(statuses.every((cell) => cell.title === ''));
+                if (masked)
+                    assert.doesNotMatch(
+                        table.outerHTML,
+                        /airtable-open|Open for review/
+                    );
+                observations.push([
+                    name,
+                    statuses.map((cell) => cell.textContent),
+                    statusReads,
+                ]);
+            }
+        } finally {
+            globalThis.structuredClone = clone;
+            delete document.createElement;
+            while (restoreValues.length) restoreValues.pop()();
+            await h.dispose();
+        }
+    }
+    assert.deepEqual(observations, [
+        [
+            'captions on',
+            ['Open for review', 'Work completed', 'retired-choice', ''],
+            4,
+        ],
+        [
+            'captions off',
+            ['airtable-open', 'airtable-done', 'retired-choice', ''],
+            4,
+        ],
+        ['masked', ['••••••••'], 0],
+        ['retired owner', ['Value unavailable'], 0],
+    ]);
 };
 
 /** Run the copied browser sources with only the installed archive as their SDK. */
@@ -212,7 +463,12 @@ export async function checkBrowserPortalExample({
         initialCriteria,
         confirm = async () => true,
     } = {}) => {
-        const { window, close } = await environment();
+        const networkAttempts = [];
+        const rejectNetwork = async (input) => {
+            networkAttempts.push(input);
+            throw new Error('Unexpected packed fixture network.');
+        };
+        const { window, close } = await environment(rejectNetwork);
         const { createPortalView } = await loadExample('portal');
         const calls = [];
         const handoffs = [];
@@ -224,9 +480,7 @@ export async function checkBrowserPortalExample({
         let controller;
         const client = createMiniExtensionsClient({
             apiOrigin: 'https://sdk.example.test',
-            fetch: async () => {
-                throw new Error('Unexpected packed fixture network.');
-            },
+            fetch: rejectNetwork,
         });
         const invoke = async (operation, input, options, fallback) => {
             const call = { operation, input: structuredClone(input), options };
@@ -293,6 +547,7 @@ export async function checkBrowserPortalExample({
             handoffs,
             failures,
             statuses,
+            networkAttempts,
             settle,
             click,
             dispose,
@@ -453,9 +708,7 @@ export async function checkBrowserPortalExample({
         };
         const unknownCreate = async () => {
             button(document, 'Create record').click();
-            await waitFor(
-                () => buttons(document, 'Back to Portal').length === 1
-            );
+            await waitFor(() => outerFormClose(document) != null);
             const title = document.querySelector(
                 'input[data-field-id="fld_title"]'
             );
@@ -754,7 +1007,168 @@ export async function checkBrowserPortalExample({
     });
     try {
         await check(
-            'formats physical Duration and Percent columns in the installed starter',
+            'formats physical DateTime columns across daylight saving in the installed starter',
+            async () => {
+                const portal = editablePortal();
+                portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig.disableInlineEdit = true;
+                const beforeJump = '2026-03-08T09:59:00Z';
+                const afterJump = '2026-03-08T10:00:00Z';
+                const records = [
+                    record('rec_one', 'Before jump'),
+                    record('rec_after', 'After jump'),
+                    record('rec_null', 'Null'),
+                    record('rec_omitted', 'Omitted'),
+                ];
+                [
+                    [beforeJump, 'Keep before'],
+                    [afterJump, 'Keep after'],
+                    [null, 'Keep null'],
+                    [undefined, 'Keep omitted'],
+                ].forEach(([value, neighbor], index) => {
+                    const fields = records[index].fields;
+                    if (value !== undefined) {
+                        fields.fld_fixed = value;
+                        fields.fld_client = value;
+                    }
+                    fields.fld_neighbor = neighbor;
+                    if (index === 0) fields.fld_masked = beforeJump;
+                });
+                const loaded = page(records);
+                const table = loaded.tableIdsToLinkedTableStates.tbl_children;
+                const dateTime = (timeZone) => ({
+                    type: 'dateTime',
+                    options: {
+                        dateFormat: { name: 'iso', format: 'YYYY-MM-DD' },
+                        timeFormat: { name: '24hour', format: 'HH:mm' },
+                        timeZone,
+                    },
+                });
+                const fields = [
+                    [
+                        'fld_fixed',
+                        'Los Angeles appointment',
+                        dateTime('America/Los_Angeles'),
+                    ],
+                    ['fld_client', 'Client appointment', dateTime('client')],
+                    [
+                        'fld_neighbor',
+                        'Neighbor',
+                        { type: 'singleLineText', options: null },
+                    ],
+                    [
+                        'fld_masked',
+                        'Masked appointment',
+                        dateTime('America/Los_Angeles'),
+                    ],
+                ];
+                for (const [id, name, config] of fields) {
+                    table.airtableFields.push({
+                        id,
+                        name,
+                        isComputed: false,
+                        config,
+                    });
+                    portal.payload.linkedRecordFieldIdToDetailFields.fld_children.push(
+                        {
+                            fieldId: id,
+                            fieldName: name,
+                            isHidden: false,
+                            miniExtConfig:
+                                id === 'fld_masked'
+                                    ? { obscurePassword: true }
+                                    : {},
+                            childFormField: null,
+                            fieldIsInEditingChildForm: false,
+                        }
+                    );
+                }
+                const source = structuredClone(loaded);
+                const h = await mount({
+                    portal,
+                    handlers: { list: () => loaded },
+                });
+                let submits = 0;
+                h.view.node.addEventListener('submit', () => submits++, true);
+                try {
+                    assert.deepEqual(h.calls, []);
+                    await h.click('Load records');
+                    assert.deepEqual(h.failures, []);
+                    assert.deepEqual(
+                        h.calls.map((call) => call.operation),
+                        ['list']
+                    );
+                    assert.deepEqual(h.handoffs, []);
+                    assert.deepEqual(loaded, source);
+                    assert.deepEqual(
+                        rowIds(h.view.node),
+                        records.map(({ id }) => id)
+                    );
+                    const headings = [
+                        ...h.view.node.querySelectorAll('thead th'),
+                    ].map((node) => node.textContent.trim());
+                    const columns = fields.map(([, name]) => {
+                        const column = headings.indexOf(name);
+                        assert.ok(
+                            column >= 0,
+                            'Missing installed DateTime fixture column ' + name
+                        );
+                        return column;
+                    });
+                    const cells = [
+                        ...h.view.node.querySelectorAll('tbody tr'),
+                    ].map((row) => {
+                        const children = [...row.querySelectorAll('td')];
+                        return columns.map((column) => {
+                            const cell = children[column];
+                            assert.equal(
+                                cell.querySelectorAll(
+                                    'input, textarea, select, button, [contenteditable]'
+                                ).length,
+                                0
+                            );
+                            return cell.textContent.trim();
+                        });
+                    });
+                    assert.equal(submits, 0);
+                    // UTC has its own fixed oracle. In other environments,
+                    // follow the installed native display-zone policy.
+                    const formatClientTime = (value) => {
+                        const { formatDateInputValue } = consumerRequire(
+                            '@miniextensions/sdk/ui'
+                        );
+                        return formatDateInputValue({
+                            airtableValue: value,
+                            airtableFieldConfig: dateTime('client'),
+                        });
+                    };
+                    const clientTimes =
+                        Intl.DateTimeFormat().resolvedOptions().timeZone ===
+                        'UTC'
+                            ? ['2026-03-08 09:59', '2026-03-08 10:00']
+                            : [beforeJump, afterJump].map(formatClientTime);
+                    assert.deepEqual(cells, [
+                        [
+                            '2026-03-08 01:59',
+                            clientTimes[0],
+                            'Keep before',
+                            '••••••••',
+                        ],
+                        [
+                            '2026-03-08 03:00',
+                            clientTimes[1],
+                            'Keep after',
+                            '••••••••',
+                        ],
+                        ['', '', 'Keep null', '••••••••'],
+                        ['', '', 'Keep omitted', '••••••••'],
+                    ]);
+                } finally {
+                    await h.dispose();
+                }
+            }
+        );
+        await check(
+            'formats physical Duration, Percent and Currency columns in the installed starter',
             async () => {
                 const portal = editablePortal();
                 const values = record('rec_one', 'Timed record', 3661);
@@ -765,11 +1179,15 @@ export async function checkBrowserPortalExample({
                 values.fields.fld_fraction = 0.126;
                 values.fields.fld_percent_zero = 0;
                 values.fields.fld_percent_masked = 0.875;
+                values.fields.fld_currency_chf = -1234.5678;
+                values.fields.fld_currency_eur = values.fields.fld_currency_chf;
+                values.fields.fld_currency_number =
+                    values.fields.fld_currency_chf;
+                values.fields.fld_currency_zero = 0;
+                values.fields.fld_currency_blank = null;
+                values.fields.fld_currency_masked = 1234.5678;
                 const loaded = page([values]);
                 const table = loaded.tableIdsToLinkedTableStates.tbl_children;
-                const source = structuredClone(
-                    table.recordIdsToAirtableRecords.rec_one.fields
-                );
                 const durations = [
                     ['fld_elapsed', 'Elapsed', 'h:mm:ss'],
                     ['fld_minutes', 'Minutes', 'h:mm'],
@@ -782,6 +1200,13 @@ export async function checkBrowserPortalExample({
                     ['fld_percent_blank', 'Blank percent', 1],
                     ['fld_percent_masked', 'Masked percent', 1],
                 ];
+                const currencies = [
+                    ['fld_currency_chf', 'CHF amount', 'CHF ', 2],
+                    ['fld_currency_eur', 'EUR amount', '€', 3],
+                    ['fld_currency_zero', 'Zero currency', 'CHF ', 2],
+                    ['fld_currency_blank', 'Blank currency', '€', 3],
+                    ['fld_currency_masked', 'Masked currency', '€', 3],
+                ];
                 const numericColumns = [
                     ...durations.map(([id, name, durationFormat]) => [
                         id,
@@ -793,10 +1218,20 @@ export async function checkBrowserPortalExample({
                         name,
                         { type: 'percent', options: { precision } },
                     ]),
+                    ...currencies.map(([id, name, symbol, precision]) => [
+                        id,
+                        name,
+                        { type: 'currency', options: { symbol, precision } },
+                    ]),
                     [
                         'fld_fraction',
                         'Fraction',
                         { type: 'number', options: { precision: 0 } },
+                    ],
+                    [
+                        'fld_currency_number',
+                        'Same amount as Number',
+                        { type: 'number', options: { precision: 2 } },
                     ],
                 ];
                 for (const [id, name, config] of numericColumns) {
@@ -813,12 +1248,14 @@ export async function checkBrowserPortalExample({
                             isHidden: false,
                             childFormField: null,
                             fieldIsInEditingChildForm: false,
-                            ...(id === 'fld_percent_masked'
+                            ...(id === 'fld_percent_masked' ||
+                            id === 'fld_currency_masked'
                                 ? { miniExtConfig: { obscurePassword: true } }
                                 : {}),
                         }
                     );
                 }
+                const source = structuredClone(loaded);
                 const h = await mount({
                     portal,
                     handlers: { list: () => loaded },
@@ -830,10 +1267,8 @@ export async function checkBrowserPortalExample({
                         h.calls.map((call) => call.operation),
                         ['list']
                     );
-                    assert.deepEqual(
-                        table.recordIdsToAirtableRecords.rec_one.fields,
-                        source
-                    );
+                    assert.deepEqual(h.failures, []);
+                    assert.deepEqual(loaded, source);
                     assert.deepEqual(rowIds(h.view.node), ['rec_one']);
                     const tableNode = h.view.node.querySelector('table');
                     const headings = [
@@ -855,6 +1290,12 @@ export async function checkBrowserPortalExample({
                         'Zero percent',
                         'Blank percent',
                         'Masked percent',
+                        'CHF amount',
+                        'EUR amount',
+                        'Same amount as Number',
+                        'Zero currency',
+                        'Blank currency',
+                        'Masked currency',
                     ].map((name) => {
                         const index = headings.indexOf(name);
                         assert.ok(
@@ -876,6 +1317,12 @@ export async function checkBrowserPortalExample({
                         '13%',
                         '0.126',
                         '0%',
+                        '',
+                        '••••••••',
+                        '-CHF 1,234.57',
+                        '-€1,234.568',
+                        '-1234.5678',
+                        'CHF 0.00',
                         '',
                         '••••••••',
                     ]);
@@ -1424,6 +1871,34 @@ export async function checkBrowserPortalExample({
                     assert.deepEqual(h.failures, []);
                     await h.dispose();
                 }
+            }
+        );
+
+        await check(
+            'physical read-only Single Select rows use returned captions without reading masked or retired Status values',
+            () => checkSingleSelectSummaries(mount)
+        );
+
+        await check(
+            'physical read-only Multiple collaborators match the Grid labels and blank cells',
+            async () => {
+                const [plain] = await observePortalCollaboratorSummaries(
+                    mount,
+                    portalRecipeFixtures
+                );
+                assert.deepEqual(
+                    plain.rows.map((row) => row[2]),
+                    [
+                        'Zeta Person, fallback@example.invalid, Alpha Person, Zeta Person',
+                        '',
+                        '',
+                        '',
+                        '',
+                        '',
+                        'Zeta Person, Alpha Person',
+                        'Alpha Person, fallback@example.invalid, Zeta Person, Zeta Person',
+                    ]
+                );
             }
         );
 
@@ -2352,9 +2827,7 @@ export async function checkBrowserPortalExample({
                         'Reload reads; it never replays the Grid write.'
                     );
                     button(document, 'Create record').click();
-                    await waitFor(
-                        () => buttons(document, 'Back to Portal').length === 1
-                    );
+                    await waitFor(() => outerFormClose(document) != null);
                     const child = calls.findLast(
                         (call) =>
                             call.route === 'fetchExtensionForEndUser' &&
@@ -2560,9 +3033,7 @@ export async function checkBrowserPortalExample({
                         'Reload never replays a category move.'
                     );
                     button(document, 'Create record').click();
-                    await waitFor(
-                        () => buttons(document, 'Back to Portal').length === 1
-                    );
+                    await waitFor(() => outerFormClose(document) != null);
                     const child = calls.findLast(
                         (call) =>
                             call.route === 'fetchExtensionForEndUser' &&
@@ -2698,9 +3169,12 @@ export async function checkBrowserPortalExample({
                 );
                 assert.equal(button(document, 'Next page').disabled, true);
                 assert.equal(button(document, 'Create record').disabled, false);
-                button(document, 'Create record').click();
+                const opener = button(document, 'Create record');
+                opener.click();
                 await waitFor(
-                    () => buttons(document, 'Back to Portal').length === 1
+                    () =>
+                        outerFormClose(document) != null &&
+                        document.getElementById('screen').inert === false
                 );
                 const child = calls.findLast(
                     (call) =>
@@ -2720,7 +3194,11 @@ export async function checkBrowserPortalExample({
                     ).length,
                     1
                 );
-                button(document, 'Back to Portal').click();
+                const beforeClose = calls.length;
+                closeOuterForm(document);
+                assert.equal(document.querySelector('dialog[open]'), null);
+                assert.equal(document.activeElement, opener);
+                assert.equal(calls.length, beforeClose);
                 button(document, 'Load records').click();
                 await waitFor(
                     () => buttons(document, 'Move category').length === 1
@@ -2822,6 +3300,10 @@ export async function checkBrowserPortalExample({
                 aba();
                 lateChild.resolve(makeForm(children[0]));
                 await new Promise((resolve) => setImmediate(resolve));
+                assert(
+                    outerFormClose(document) == null,
+                    'No outer Form panel should be mounted.'
+                );
                 assert.equal(buttons(document, 'Back to Portal').length, 0);
                 assert.equal(button(document, 'Create record').disabled, true);
                 button(document, 'Load records').click();
@@ -2829,9 +3311,7 @@ export async function checkBrowserPortalExample({
                     () => button(document, 'Create record').disabled === false
                 );
                 button(document, 'Open Form').click();
-                await waitFor(
-                    () => buttons(document, 'Back to Portal').length === 1
-                );
+                await waitFor(() => outerFormClose(document) != null);
                 const title = document.querySelector(
                     'input[data-field-id="fld_title"]'
                 );
@@ -2855,12 +3335,209 @@ export async function checkBrowserPortalExample({
             }
         );
         await check(
+            'actual main ordinary row Edit keeps its exact opener and draft through Close',
+            async () => {
+                const h = await recoveryMain();
+                const { document, window } = h;
+                h.latest(
+                    page([
+                        record('rec_sibling', 'Sibling row'),
+                        record('rec_selected', 'Selected row'),
+                    ])
+                );
+                button(document, 'Load records').click();
+                const screen = document.getElementById('screen');
+                let submits = 0;
+                screen.addEventListener('submit', () => submits++);
+                const idle = () => !screen.inert;
+                await waitFor(
+                    () => rowIds(document).includes('rec_selected') && idle()
+                );
+                const opener = button(
+                    document.querySelector('[data-record-id="rec_selected"]'),
+                    'Open Form'
+                );
+                const open = async () => {
+                    opener.click();
+                    await waitFor(
+                        () => outerFormClose(document) != null && idle()
+                    );
+                };
+                const titleInput = () =>
+                    document.querySelector('input[data-field-id="fld_title"]');
+                const childLoads = () =>
+                    h.calls.flatMap(({ route, body }) =>
+                        route === 'fetchExtensionForEndUser' &&
+                        body.childExtensionInfo
+                            ? [body.childExtensionInfo.accessType]
+                            : []
+                    );
+                await open();
+                assert.equal(childLoads().length, 1);
+                closeOuterForm(document);
+                assert(document.querySelector('dialog[open]') == null);
+                assert(
+                    document.activeElement === opener,
+                    'Clean Close must restore exact row focus.'
+                );
+                assert.equal(childLoads().length, 1);
+
+                await open();
+                const input = titleInput();
+                const form = input.closest('form');
+                const close = outerFormClose(document);
+                const panel = close.closest('[data-outer-form-panel]');
+                const draft = 'Private synthetic row draft';
+                input.value = draft;
+                change(window, input, 'input');
+                closeOuterForm(document);
+                await waitFor(
+                    () => document.querySelector('dialog[open]') != null
+                );
+                const prompt = document.querySelector('dialog[open]');
+                assert.match(prompt.textContent, /Close Edit form\?/);
+                button(prompt, 'Keep editing').click();
+                await new Promise((resolve) => setImmediate(resolve));
+                assert(
+                    panel.isConnected &&
+                        panel.contains(form) &&
+                        outerFormClose(document) === close &&
+                        titleInput() === input &&
+                        input.closest('form') === form,
+                    'Cancel must retain the exact panel, Form, and Title.'
+                );
+                assert.equal(input.value, draft);
+                assert(
+                    document.activeElement === close,
+                    'Cancel must focus the existing Close.'
+                );
+                assert.equal(childLoads().length, 2);
+                await confirmEditClose(document);
+                assert(
+                    document.activeElement === opener,
+                    'Confirmed Close must restore exact row focus.'
+                );
+                assert.equal(childLoads().length, 2);
+                assert.deepEqual(rowIds(document), [
+                    'rec_sibling',
+                    'rec_selected',
+                ]);
+
+                await open();
+                assert.equal(titleInput().value, draft);
+                assert.deepEqual(
+                    childLoads(),
+                    Array(3).fill({
+                        type: 'edit',
+                        childExtensionRecordId: 'rec_selected',
+                        childExtensionFieldId: null,
+                    })
+                );
+                assert.deepEqual(
+                    h.calls.map(({ route }) => route),
+                    [
+                        'fetchExtensionForEndUser',
+                        'fetchRecordsForLinkedTableOnPortal',
+                        ...Array(3).fill('fetchExtensionForEndUser'),
+                    ]
+                );
+                assert.equal(submits, 0);
+                await h.close();
+            }
+        );
+        for (const lateInput of [false, true]) {
+            await check(
+                lateInput
+                    ? 'actual main outer Create rejects confirmation after a late invalid Quantity'
+                    : 'actual main outer Create retains an invalid raw Quantity on Close',
+                async () => {
+                    const h = await recoveryMain();
+                    const { document, window } = h;
+                    const dialog = () => document.querySelector('dialog[open]');
+                    const quantityInput = () =>
+                        document.querySelector(
+                            'input[data-field-id="fld_quantity"]'
+                        );
+                    const openCreate = async () => {
+                        button(document, 'Create record').click();
+                        await waitFor(
+                            () =>
+                                outerFormClose(document) != null &&
+                                document.getElementById('screen').inert ===
+                                    false
+                        );
+                    };
+                    const childReads = () =>
+                        h.calls.filter(
+                            ({ route, body }) =>
+                                route === 'fetchExtensionForEndUser' &&
+                                body.childExtensionInfo
+                        ).length;
+                    await openCreate();
+                    const quantity = quantityInput();
+                    assert.equal(quantity.value, '2');
+                    const card = quantity.closest('form');
+                    let formSubmits = 0;
+                    card.addEventListener('submit', () => formSubmits++);
+                    if (lateInput) {
+                        const title = card.querySelector(
+                            'input[data-field-id="fld_title"]'
+                        );
+                        title.value = 'Locally edited title';
+                        change(window, title, 'input');
+                        closeOuterForm(document);
+                        await waitFor(() => dialog() != null);
+                    }
+                    quantity.value = '2x';
+                    change(window, quantity, 'input');
+                    assert.equal(quantity.getAttribute('aria-invalid'), 'true');
+                    if (lateInput) button(dialog(), 'Confirm close').click();
+                    else closeOuterForm(document);
+                    await new Promise((resolve) => setImmediate(resolve));
+                    assert.equal(dialog(), null);
+                    assert(
+                        quantityInput() === quantity &&
+                            quantity.closest('form') === card,
+                        'Invalid input must keep its exact field and Form mounted.'
+                    );
+                    assert.equal(quantity.value, '2x');
+                    assert(
+                        document.activeElement === quantity,
+                        'Refused Close must focus the exact invalid field.'
+                    );
+                    assert.equal(
+                        document.getElementById('status').textContent,
+                        'Correct the highlighted value before closing the Create form.'
+                    );
+                    assert.equal(childReads(), 1);
+                    quantity.value = '3';
+                    change(window, quantity, 'input');
+                    closeOuterForm(document);
+                    await waitFor(() => dialog() != null);
+                    button(dialog(), 'Confirm close').click();
+                    await waitFor(
+                        () => buttons(document, 'Create record').length === 1
+                    );
+                    assert.equal(childReads(), 1);
+                    await openCreate();
+                    assert.equal(quantityInput().value, '3');
+                    assert.equal(childReads(), 2);
+                    assert.equal(formSubmits, 0);
+                    assert.deepEqual(
+                        h.calls.map(({ route }) => route),
+                        Array(3).fill('fetchExtensionForEndUser')
+                    );
+                    await h.close();
+                }
+            );
+        }
+        await check(
             'actual main unknown create survives criteria, owner changes, logout, Reload and new clients without candidate inference',
             async () => {
                 const h = await recoveryMain();
                 const { document, window } = h;
                 await h.unknownCreate();
-                button(document, 'Back to Portal').click();
+                closeOuterForm(document);
                 const unknown = () =>
                     assert.match(
                         document.getElementById('screen').textContent,
@@ -2959,7 +3636,7 @@ export async function checkBrowserPortalExample({
                 const save = h.calls.find((call) => call.route === 'saveForm');
                 assert.match(JSON.stringify(save.body), /Same title/);
                 assert.match(JSON.stringify(save.body), /old-upload/);
-                button(document, 'Back to Portal').click();
+                closeOuterForm(document);
                 const childrenBefore = h.calls.filter(
                     (call) =>
                         call.route === 'fetchExtensionForEndUser' &&
@@ -3069,7 +3746,7 @@ export async function checkBrowserPortalExample({
                 const h = await recoveryMain({ delayedEdit, deletable: true });
                 const { document, window } = h;
                 await h.unknownCreate();
-                button(document, 'Back to Portal').click();
+                closeOuterForm(document);
                 button(document, 'Check latest requests').click();
                 await waitFor(
                     () =>
@@ -3166,9 +3843,7 @@ export async function checkBrowserPortalExample({
                     rowIds(document).includes('rec_same_title')
                 );
                 button(document, 'Open Form').click();
-                await waitFor(
-                    () => buttons(document, 'Back to Portal').length === 1
-                );
+                await waitFor(() => outerFormClose(document) != null);
                 const oldTitle = document.querySelector(
                     'input[data-field-id="fld_title"]'
                 );
@@ -3197,7 +3872,7 @@ export async function checkBrowserPortalExample({
                         ),
                     ])
                 );
-                button(document, 'Back to Portal').click();
+                closeOuterForm(document);
                 button(document, 'Load records').click();
                 await waitFor(
                     () =>
@@ -3209,6 +3884,11 @@ export async function checkBrowserPortalExample({
                 await waitFor(
                     () => buttons(document, 'Use this request').length === 1
                 );
+                assert(
+                    outerFormClose(document) == null,
+                    'No outer Form panel should be mounted.'
+                );
+                assert.equal(buttons(document, 'Back to Portal').length, 1);
                 assert.equal(button(document, 'Save').disabled, true);
                 assert.equal(
                     h.count('saveForm'),
@@ -3329,7 +4009,7 @@ export async function checkBrowserPortalExample({
                         ),
                     ])
                 );
-                button(document, 'Back to Portal').click();
+                closeOuterForm(document);
                 button(document, 'Load records').click();
                 await waitFor(
                     () =>
@@ -3340,6 +4020,11 @@ export async function checkBrowserPortalExample({
                 await waitFor(
                     () => buttons(document, 'Use this request').length === 1
                 );
+                assert(
+                    outerFormClose(document) == null,
+                    'No outer Form panel should be mounted.'
+                );
+                assert.equal(buttons(document, 'Back to Portal').length, 1);
                 assert.equal(
                     document.querySelector('input[data-field-id="fld_title"]')
                         .value,
@@ -3471,7 +4156,7 @@ export async function checkBrowserPortalExample({
                         ),
                     ])
                 );
-                button(document, 'Back to Portal').click();
+                closeOuterForm(document);
                 button(document, 'Load records').click();
                 await waitFor(
                     () =>
@@ -3482,6 +4167,11 @@ export async function checkBrowserPortalExample({
                 await waitFor(
                     () => buttons(document, 'Use this request').length === 1
                 );
+                assert(
+                    outerFormClose(document) == null,
+                    'No outer Form panel should be mounted.'
+                );
+                assert.equal(buttons(document, 'Back to Portal').length, 1);
                 assert.equal(
                     document.querySelector(
                         'input[data-field-id="fld_password"]'
@@ -3580,7 +4270,7 @@ export async function checkBrowserPortalExample({
                         ),
                     ])
                 );
-                button(document, 'Back to Portal').click();
+                closeOuterForm(document);
                 button(document, 'Load records').click();
                 await waitFor(
                     () =>
@@ -3591,6 +4281,11 @@ export async function checkBrowserPortalExample({
                 await waitFor(
                     () => buttons(document, 'Use this request').length === 1
                 );
+                assert(
+                    outerFormClose(document) == null,
+                    'No outer Form panel should be mounted.'
+                );
+                assert.equal(buttons(document, 'Back to Portal').length, 1);
                 assert.equal(
                     document.querySelector('input[data-field-id="fld_title"]')
                         .value,
@@ -3691,7 +4386,7 @@ export async function checkBrowserPortalExample({
                         buttons(document, 'Delete this record').length === 1 &&
                         document.getElementById('screen').inert === false
                 );
-                const back = button(document, 'Back to Portal');
+                const close = outerFormClose(document);
                 const oldDelete = button(document, 'Delete this record');
                 oldDelete.click();
                 await waitFor(() => document.querySelector('dialog') != null);
@@ -3711,7 +4406,7 @@ export async function checkBrowserPortalExample({
                 assert.equal(oldPortal.isConnected, false);
                 assert.deepEqual(rowIds(document), []);
                 const callsAfterDelete = h.calls.length;
-                for (const action of [...retained, back, oldDelete])
+                for (const action of [...retained, close, oldDelete])
                     action.dispatchEvent(new window.Event('click'));
                 await new Promise((resolve) => setImmediate(resolve));
                 assert.equal(
@@ -3749,7 +4444,7 @@ export async function checkBrowserPortalExample({
                 button(document, 'Open Form').click();
                 await waitFor(
                     () =>
-                        buttons(document, 'Back to Portal').length === 1 &&
+                        outerFormClose(document) != null &&
                         document.getElementById('screen').inert === false
                 );
                 assert.equal(
@@ -3762,18 +4457,18 @@ export async function checkBrowserPortalExample({
                     'input[data-field-id="fld_title"]'
                 );
                 const replacementForm = replacementField.closest('form');
-                const replacementBack = button(document, 'Back to Portal');
+                const replacementClose = outerFormClose(document);
                 replacementField.value = 'Unsaved replacement child answer';
                 change(window, replacementField, 'input');
-                const callsBeforeOldBack = h.calls.length;
-                assert.equal(back.isConnected, false);
-                assert.notEqual(replacementBack, back);
-                back.dispatchEvent(new window.Event('click'));
+                const callsBeforeOldClose = h.calls.length;
+                assert.equal(close.isConnected, false);
+                assert.notEqual(replacementClose, close);
+                close.dispatchEvent(new window.Event('click'));
                 await new Promise((resolve) => setImmediate(resolve));
                 assert.equal(
                     replacementForm.isConnected,
                     true,
-                    'A detached Back callback must not navigate away from the replacement child.'
+                    'A detached Close callback must not navigate away from the replacement child.'
                 );
                 assert.equal(
                     document.querySelector('input[data-field-id="fld_title"]'),
@@ -3783,18 +4478,15 @@ export async function checkBrowserPortalExample({
                     replacementField.value,
                     'Unsaved replacement child answer'
                 );
-                assert.equal(
-                    button(document, 'Back to Portal'),
-                    replacementBack
-                );
-                assert.equal(replacementBack.isConnected, true);
-                assert.equal(h.calls.length, callsBeforeOldBack);
+                assert.equal(outerFormClose(document), replacementClose);
+                assert.equal(replacementClose.isConnected, true);
+                assert.equal(h.calls.length, callsBeforeOldClose);
                 assert.equal(h.count('/api/trpc/airtable.deleteRecord'), 1);
                 assert.equal(h.count('saveForm'), 0);
-                replacementBack.click();
+                await confirmEditClose(document);
                 assert.equal(replacementForm.isConnected, false);
                 assert.deepEqual(rowIds(document), ['rec_two']);
-                assert.equal(h.calls.length, callsBeforeOldBack);
+                assert.equal(h.calls.length, callsBeforeOldClose);
                 button(document, 'Disconnect').click();
                 await h.close();
             }
@@ -3831,7 +4523,7 @@ export async function checkBrowserPortalExample({
                 await new Promise((resolve) => setImmediate(resolve));
                 assert.equal(title.value, 'Keep this unsaved answer');
                 assert.equal(h.calls.length, before);
-                button(document, 'Back to Portal').click();
+                await confirmEditClose(document);
                 assert.equal(oldPortal.isConnected, true);
                 assert.deepEqual(rowIds(document), ['rec_same_title']);
                 assert.equal(h.count('/api/trpc/airtable.deleteRecord'), 0);
@@ -3867,7 +4559,7 @@ export async function checkBrowserPortalExample({
                         buttons(document, 'Delete this record').length === 1 &&
                         document.getElementById('screen').inert === false
                 );
-                const retainedBack = button(document, 'Back to Portal');
+                const retainedClose = outerFormClose(document);
                 const retainedDelete = button(document, 'Delete this record');
                 retainedDelete.click();
                 await waitFor(() => document.querySelector('dialog') != null);
@@ -3892,15 +4584,15 @@ export async function checkBrowserPortalExample({
                             'Choose Reload when ready'
                         ),
                         delete: buttons(document, 'Delete this record').length,
-                        back: buttons(document, 'Back to Portal').length,
+                        close: outerFormClose(document) != null,
                         rows: rowIds(document),
                     },
-                    { reloadHint: true, delete: 0, back: 0, rows: [] }
+                    { reloadHint: true, delete: 0, close: false, rows: [] }
                 );
                 const callsAfterCancel = h.calls.length;
                 for (const action of [
                     retainedDelete,
-                    retainedBack,
+                    retainedClose,
                     ...retainedPortal,
                 ])
                     action.dispatchEvent(new window.Event('click'));
@@ -4051,6 +4743,7 @@ export async function checkBrowserPortalExample({
                 );
                 const expiredForm = expiredDelete.closest('form');
                 const callsBeforeBack = h.calls.length;
+                assert(outerFormClose(document) == null);
                 button(document, 'Back to Portal').click();
                 assert.equal(
                     expiredForm.isConnected,

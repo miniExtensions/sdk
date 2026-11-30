@@ -286,11 +286,14 @@ export default class Interpreter implements Visitor<AirtablePrimitive> {
     visitFunctionCallExpr(node: FunctionCall): string | number {
         const name = node.callee as FormulaFunctionType;
         try {
-            const compareInstants =
-                !this.options.legacyRuntime &&
-                (name === 'IS_BEFORE' || name === 'IS_AFTER');
+            let dateOperandCount = 0;
+            if (!this.options.legacyRuntime) {
+                if (name === 'IS_BEFORE' || name === 'IS_AFTER')
+                    dateOperandCount = 2;
+                else if (name === 'DATETIME_FORMAT') dateOperandCount = 1;
+            }
             const functionArguments = node.arguments.map((argument, index) =>
-                compareInstants && index < 2
+                index < dateOperandCount
                     ? this.evaluateDateOperand(argument)
                     : argument.accept(this)
             );
@@ -528,7 +531,13 @@ export default class Interpreter implements Visitor<AirtablePrimitive> {
                         typeof value !== 'string'
                     )
                         throw new FormulaRuntimeError();
-                    const regex = new RegExp(regexString);
+                    const inlineFlag = '(?i)';
+                    const ignoreCase =
+                        !this.options.legacyRuntime &&
+                        regexString.startsWith(inlineFlag);
+                    const regex = ignoreCase
+                        ? new RegExp(regexString.slice(inlineFlag.length), 'i')
+                        : new RegExp(regexString);
                     return Number(regex.test(value));
                 } catch (e) {
                     if (this.options.legacyRuntime)
@@ -604,7 +613,7 @@ export default class Interpreter implements Visitor<AirtablePrimitive> {
 
                 const result = moment.utc(date).add(howMuchToAdd, unit);
 
-                // Date comparisons can consume the instant before formatting.
+                // Strict date operands can consume the instant before display formatting.
                 if (keepDateAddInstant && result.isValid()) {
                     const exactDate = new Date(result.valueOf());
                     if (Number.isFinite(exactDate.getTime())) return exactDate;
@@ -621,6 +630,12 @@ export default class Interpreter implements Visitor<AirtablePrimitive> {
             case 'VALUE': {
                 const value = convertedArgs[0];
                 if (typeof value !== 'string') throw new FormulaRuntimeError();
+                if (
+                    !this.options.legacyRuntime &&
+                    /^\$\d+(?:\.\d+)?$/.test(value)
+                ) {
+                    return Number(value.slice(1));
+                }
                 return Number(value);
             }
             case 'DATETIME_FORMAT': {
@@ -632,7 +647,11 @@ export default class Interpreter implements Visitor<AirtablePrimitive> {
             case 'WEEKDAY': {
                 const date = unconvertedArgs[0];
                 if (!this.isDateOrString(date)) throw new FormulaRuntimeError();
-                return moment.utc(date).isoWeekday() % 7;
+                const isoDay = moment.utc(date).isoWeekday();
+                const startsOnMonday =
+                    !this.options.legacyRuntime &&
+                    unconvertedArgs[1] === 'Monday';
+                return startsOnMonday ? isoDay - 1 : isoDay % 7;
             }
             case 'TODAY': {
                 return moment().format('YYYY-MM-DD');

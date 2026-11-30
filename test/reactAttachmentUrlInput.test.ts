@@ -75,16 +75,18 @@ async function formFixture(t: TestContext) {
         assert.ok(control, 'the Add control has its supplied localized name');
         return control;
     };
-    const enter = async (repeat = false, isComposing = false) => {
+    const enter = async (repeat = false, isComposing = false, keyCode = 13) => {
         const event = new window.KeyboardEvent('keydown', {
             key: 'Enter',
             bubbles: true,
             cancelable: true,
             repeat,
             isComposing,
+            keyCode,
         });
+        assert.equal(event.keyCode, keyCode);
         await act(async () => input().dispatchEvent(event));
-        assert.equal(event.defaultPrevented, !isComposing);
+        assert.equal(event.defaultPrevented, !isComposing && keyCode !== 229);
     };
     const edit = async (value: string) => {
         await act(async () => {
@@ -153,6 +155,36 @@ it('stages visitor URLs through click and Enter in the public SDK without submit
         { id: null, url: keyboardUrl, filename: 'files.example.test' },
     ]);
     assert.equal(f.input().value, '');
+    f.assertNoEffects();
+});
+
+it('preserves the Form attachment URL when Enter confirms IME input with key code 229', async (t) => {
+    const f = await formFixture(t);
+    const staged: AttachmentUrlDraft[] = [];
+    await f.render(
+        h(AttachmentUrlInput, {
+            layout: 'native-form',
+            labels,
+            owner: { token: {}, isCurrent: () => true },
+            appendCurrent(draft) {
+                staged.push(draft);
+                return true;
+            },
+        })
+    );
+    const url = 'https://files.example.test/Quarter%201.pdf?rev=2#page=3';
+    await f.edit(url);
+    const input = f.input();
+    await f.enter(false, false, 229);
+    assert.equal(input.ownerDocument.activeElement, input);
+    assert.equal(input.value, url);
+    assert.deepEqual(staged, []);
+    assert.equal(f.form.querySelector('[role="alert"]'), null);
+    f.assertNoEffects();
+
+    await f.enter();
+    assert.equal(input.value, '');
+    assert.deepEqual(staged, [{ id: null, url, filename: 'Quarter 1.pdf' }]);
     f.assertNoEffects();
 });
 

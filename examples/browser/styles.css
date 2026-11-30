@@ -109,6 +109,14 @@ button:disabled {
     opacity: 0.5;
     cursor: default;
 }
+.mx-sdk-outer-form-panel {
+    width: min(100%, 720px);
+    margin-inline-start: auto;
+}
+.mx-sdk-outer-form-panel > button {
+    display: block;
+    margin: 0 0 12px auto;
+}
 .confirmation {
     width: min(480px, calc(100vw - 32px));
     border: 1px solid #dce3ee;

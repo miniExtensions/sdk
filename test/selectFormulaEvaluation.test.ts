@@ -5,6 +5,7 @@ import {
     createSelectConditionEvaluation,
 } from '../src/ui/selectFormulaEvaluation.js';
 import { projectSelectChoices } from '../src/ui/selectChoiceProjection.js';
+import FormulaRunner from '../src/formulas/runner.js';
 import type { InterpreterContext } from '../src/formulas/interpreter/interpreter.js';
 
 const context: InterpreterContext = {
@@ -87,6 +88,69 @@ describe('portable Select formula evaluation', () => {
             status: 'retained-selected',
             reason: 'evaluation-error',
             choices: [],
+        });
+    });
+    it('treats only a Select rule’s omitted false branch like an empty fallback', () => {
+        const alpha = { id: 'alpha', name: 'Alpha' };
+        const beta = { id: 'beta', name: 'Beta' };
+        const omittedFalse = 'IF(RECORD_ID()="rec_other","offer")';
+        const legacyRunner = new FormulaRunner(omittedFalse, false, {
+            legacyRuntime: true,
+        });
+        legacyRunner.context = context;
+        const project = (
+            formula: string,
+            selectedValues: readonly string[] = []
+        ) =>
+            projectSelectChoices({
+                choices: [alpha, beta],
+                selectedValues,
+                getValue: (choice) => choice.name,
+                allowedOptionIds: null,
+                retainSelected: true,
+                evaluation: createSelectFormulaEvaluation({
+                    enabled: true,
+                    context,
+                    formulaForChoice: (choice: typeof alpha) =>
+                        choice === alpha ? formula : 'TRUE()',
+                }),
+            });
+        for (const formula of [
+            omittedFalse,
+            `((${omittedFalse}))`,
+            'IF(RECORD_ID()="rec_other","offer","")',
+            'FALSE()',
+            `${omittedFalse}=""`,
+        ]) {
+            assert.deepEqual(
+                project(formula),
+                { status: 'ready', choices: [beta] },
+                formula
+            );
+        }
+        for (const formula of [
+            'IF(RECORD_ID()="rec_original","offer")',
+            'IF(TRUE())',
+            'IF(TRUE(), IF(TRUE()))',
+            'IF(FALSE(), "offer", IF(TRUE()))',
+        ]) {
+            assert.deepEqual(
+                project(formula),
+                { status: 'ready', choices: [alpha, beta] },
+                formula
+            );
+        }
+        const selected = Object.freeze(['Alpha']);
+        assert.deepEqual(project(omittedFalse, selected), {
+            status: 'ready',
+            choices: [alpha, beta],
+        });
+        assert.deepEqual(selected, ['Alpha']);
+        assert.equal(legacyRunner.run(), undefined);
+        assert.deepEqual(project('IF(FALSE(),)', ['Beta']), {
+            status: 'retained-selected',
+            reason: 'evaluation-error',
+            choices: [beta],
         });
     });
     it('distinguishes empty linked state from all-loading without eager conversion', () => {

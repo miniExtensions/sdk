@@ -12,6 +12,10 @@ import {
 } from '../src/portals/csvExport.js';
 import { serializeCSVExportDocument } from '../src/portals/csvSerialization.js';
 import {
+    removeMarkdown,
+    removePortalCSVRichTextMarkdown,
+} from '../src/formulas/removeMarkdown.js';
+import {
     AirtableFieldType,
     type AirtableValue,
 } from '../src/formulas/types.js';
@@ -396,6 +400,333 @@ it('uses raw numeric classification and the exact accepted header/cell neutraliz
             }),
             `Text\n${expected}\n`
         );
+    }
+});
+
+it('keeps literal comparisons in default physical Portal Grid Rich Text CSV cells', async () => {
+    const notes = {
+        id: 'fldNotes',
+        name: 'Notes',
+        config: { type: AirtableFieldType.RICH_TEXT as const },
+    };
+    const comparison = 'Alert if stock < 10 or orders > 20';
+    const compact = 'qty<limit && orders>target';
+    const compactOr = 'qty<limit or orders>target';
+    const elapsed = 'elapsed<time or errors>limit';
+    const markup = '<strong>Restock</strong> **today**';
+    const malformed = 'Keep <limit=10> and <strong title="unfinished>';
+    const cases = [
+        [comparison, comparison],
+        [markup, 'Restock today'],
+        [
+            'Stock < 10 <strong title="5 > 3">Restock</strong> **today**',
+            'Stock < 10 Restock today',
+        ],
+        [compact, compact],
+        [compactOr, compactOr],
+        [elapsed, elapsed],
+        ['`' + elapsed + '`', elapsed],
+        [
+            '<span title="`">Open</span> and <span title="`">Close</span>',
+            'Open and Close',
+        ],
+        ["<time datetime='2026-11-30'>" + elapsed + '</time>', elapsed],
+        ["<time datetime='2026-11-30'>Release</time>", 'Release'],
+        ['<ul><li>One<li hidden>Two</li></ul>', 'OneTwo'],
+        ['<p>First<p hidden>Second</p>', 'FirstSecond'],
+        ['A<input disabled>B', 'AB'],
+        ['Alpha <https://example.com/path>Beta', 'Alpha Beta'],
+        ['Mail <alerts@example.com>.', 'Mail .'],
+        ['Mail <mailto:alerts+ops@example.com>.', 'Mail .'],
+        ["<SPAN data-id=stock hidden title='5 > 3'>Restock</SPAN>", 'Restock'],
+        ['<x-note data-id="stock">Restock</x-note>', 'Restock'],
+        ['<svg><title>Stock</title></svg>', 'Stock'],
+        ['<svg><title>Stock</title><path d="M0 0L1 1"/></svg>', 'Stock'],
+        ['Memo <x-note> pending', 'Memo <x-note> pending'],
+        ['North<br>South', 'NorthSouth'],
+        [malformed, malformed],
+        ['Stock < 10', 'Stock < 10'],
+        ['Orders > 20', 'Orders > 20'],
+        [null, ''],
+        ['Say "restock", please', 'Say "restock", please'],
+    ] as const;
+    const request: CSVExportInput = {
+        ...input(),
+        columns: [{ key: 'Notes', title: 'Notes' }],
+        rows: cases.map(([value]) => row([{ field: notes, value }])),
+    };
+    const legacy = 'Alert if stock  20';
+    assert.equal(removeMarkdown(comparison), legacy);
+    const document = ready(request);
+    assert.deepEqual(
+        document.rows.map(([cell]) => cell.readableValue),
+        cases.map(([, expected]) => expected)
+    );
+    assert.equal(
+        await serializeCSVExportDocument(document),
+        [
+            'Notes',
+            comparison,
+            'Restock today',
+            'Stock < 10 Restock today',
+            compact,
+            compactOr,
+            elapsed,
+            elapsed,
+            'Open and Close',
+            elapsed,
+            'Release',
+            'OneTwo',
+            'FirstSecond',
+            'AB',
+            'Alpha Beta',
+            'Mail .',
+            'Mail .',
+            'Restock',
+            'Restock',
+            'Stock',
+            'Stock',
+            'Memo <x-note> pending',
+            'NorthSouth',
+            '"' + malformed.replaceAll('"', '""') + '"',
+            'Stock < 10',
+            'Orders > 20',
+            '',
+            '"Say ""restock"", please"',
+            '',
+        ].join('\n')
+    );
+    assert.equal(removeMarkdown(comparison), legacy);
+    assert.equal(removeMarkdown(compact), 'qtytarget');
+    assert.equal(removeMarkdown(compactOr), 'qtytarget');
+    assert.equal(removeMarkdown(elapsed), 'elapsedlimit');
+    assert.equal(removeMarkdown('`' + elapsed + '`'), 'elapsedlimit');
+
+    const firstRow = {
+        ...request,
+        rows: [row([{ field: notes, value: comparison }])],
+    };
+    const formLinked = ready({
+        ...firstRow,
+        admission: { ...request.admission, cohort: 'form-linked-grid' },
+    });
+    assert.equal(formLinked.rows[0][0].readableValue, legacy);
+    const formula = {
+        ...notes,
+        config: {
+            type: AirtableFieldType.FORMULA as const,
+            options: { isValid: true as const, result: notes.config },
+        },
+    };
+    const computed = ready({
+        ...request,
+        rows: [row([{ field: formula, value: comparison }])],
+    });
+    assert.equal(computed.rows[0][0].readableValue, legacy);
+
+    const custom = ready({
+        ...firstRow,
+        formatField: ({ field, value }) => {
+            assert.equal(field, notes);
+            assert.equal(value, comparison);
+            return 'Custom: ' + value;
+        },
+    });
+    assert.equal(custom.rows[0][0].readableValue, 'Custom: ' + comparison);
+    const denied = projectCSVExport({
+        ...firstRow,
+        admission: { ...request.admission, borrowedRecords: true },
+        formatField: () => assert.fail('Borrowed CSV must not format cells'),
+    });
+    assert.equal(
+        denied.status === 'blocked' && denied.failure.reason,
+        'denied'
+    );
+    assert.deepEqual(
+        request.rows.map(
+            (record) => record.status === 'loaded' && record.fields[0].value
+        ),
+        cases.map(([value]) => value)
+    );
+});
+
+it('strips matched Portal CSV markup across prose without consuming literal unknown tags', () => {
+    for (const [stored, expected] of [
+        [
+            '<x-note>qty<limit or orders>target</x-note>',
+            'qty<limit or orders>target',
+        ],
+        ['<x-note>\n**Restock**\n</x-note>', 'Restock'],
+        ['<x-note data-id="stock"/>Restock', 'Restock'],
+        ['qty<limit && orders/>target', 'qty<limit && orders/>target'],
+        ['<x-note data-id="unfinished/>', '<x-note data-id="unfinished/>'],
+        ['<x-one>Text</x-two>', '<x-one>Text</x-two>'],
+        [
+            '<x-one><x-two>Text</x-one></x-two>',
+            '<x-one><x-two>Text</x-one></x-two>',
+        ],
+        ['Memo <x-note>\n~~~\n</x-note>\n~~~', 'Memo <x-note>\n\n</x-note>'],
+        ['<x-note><span title="</x-note>">Text</span>', '<x-note>Text'],
+    ]) {
+        assert.equal(removePortalCSVRichTextMarkdown(stored), expected);
+    }
+});
+
+it('keeps only tight unpaired bare-attribute non-void openers as literal comparison text', () => {
+    for (const [stored, expected] of [
+        ['elapsed<time or errors>limit', 'elapsed<time or errors>limit'],
+        ['π<time or errors>界', 'π<time or errors>界'],
+        ['A<time>B', 'AB'],
+        ['A <time or errors>B', 'A B'],
+        ['A<time or errors> B', 'A B'],
+        ["A<time datetime='2026-11-30'>B", 'AB'],
+        ['A<time disabled />B', 'AB'],
+        ['A<input disabled>B', 'AB'],
+        ['elapsed<p or errors>limit', 'elapsedlimit'],
+        ['A<time or errors>B</time>', 'AB'],
+        [
+            "<time datetime='2026-11-30'>elapsed<time or errors>limit</time>",
+            'elapsed<time or errors>limit',
+        ],
+        ['<time>Start<time hidden>Middle</time>End</time>', 'StartMiddleEnd'],
+        ['A<time>beforeB<time hidden>C</time>D</time>', 'AbeforeBCD'],
+        [
+            "elapsed<time or errors>limit then <time datetime='2026-11-30'>Release</time>",
+            'elapsed<time or errors>limit then Release',
+        ],
+    ]) {
+        assert.equal(removePortalCSVRichTextMarkdown(stored), expected);
+    }
+});
+
+it('keeps inline code angles literal while preserving CSV Markdown handling around them', () => {
+    for (const [stored, expected] of [
+        ['Use `<strong>Keep</strong>` now', 'Use <strong>Keep</strong> now'],
+        ['`elapsed<p or errors>limit`', 'elapsed<p or errors>limit'],
+        [
+            '<span title="`">Open</span> and <span title="`">Close</span>',
+            'Open and Close',
+        ],
+        [
+            'Use ``<span title="`">Keep</span>`` now',
+            'Use <span title="`">Keep</span> now',
+        ],
+        [
+            '[Use `<strong>`](https://example.com/a(b(c)) "`") and `<em>`',
+            '[Use <strong>](https://example.com/a(b(c)) "`") and <em>',
+        ],
+        [
+            '[Open](https://example.com "`") and `<strong>`',
+            '[Open](https://example.com "`") and <strong>',
+        ],
+        [
+            'Use ``<strong>a`b</strong>`` and **ready**',
+            'Use <strong>a`b</strong> and ready',
+        ],
+        ['Use `**<strong>**` now', 'Use <strong> now'],
+        ['Use `unfinished <strong>Ready</strong>', 'Use `unfinished Ready'],
+        ['Keep \\`<strong>Hi</strong>`', 'Keep \\`Hi`'],
+        ['Use \\``<br>` here', 'Use \\`<br> here'],
+        ['Use `<br>\\` here', 'Use <br>\\ here'],
+        ['Use \\\\`<br>` here', 'Use \\\\<br> here'],
+        [
+            '\uE000\uE001 Use `<br>` \uE000\uE002',
+            '\uE000\uE001 Use <br> \uE000\uE002',
+        ],
+    ]) {
+        assert.equal(removePortalCSVRichTextMarkdown(stored), expected);
+    }
+});
+
+it('rounds physical Portal Grid percentages from the original fraction', async () => {
+    const rate = {
+        id: 'rate',
+        name: 'Rate',
+        config: {
+            type: AirtableFieldType.PERCENT as const,
+            options: { precision: 2 },
+        },
+    };
+    const request = {
+        ...input(),
+        columns: [{ key: 'Rate', title: 'Rate' }],
+        rows: [
+            0.080049,
+            0.08005,
+            0.080051,
+            -0.08005,
+            0,
+            12.34565,
+            1e19,
+            null,
+        ].map((value) => row([{ field: rate, value }])),
+    };
+    const document = ready(request);
+    assert.deepEqual(
+        document.rows.map(([cell]) => cell.rawWasNumber),
+        [true, true, true, true, true, true, true, false]
+    );
+    assert.equal(
+        await serializeCSVExportDocument(document),
+        'Rate\n8.00%\n8.01%\n8.01%\n-8.01%\n0.00%\n1234.57%\n1e+21%\n\n'
+    );
+
+    const custom = ready({
+        ...request,
+        formatField: ({ value }) => (value === null ? '' : String(value)),
+    });
+    assert.equal(
+        await serializeCSVExportDocument(custom),
+        'Rate\n0.080049\n0.08005\n0.080051\n-0.08005\n0\n12.34565\n10000000000000000000\n\n'
+    );
+});
+
+it('exports blank Barcode objects without dropping Portal Grid rows or changing legacy formatting', async () => {
+    const barcode = (value: unknown): CSVExportFieldValue => ({
+        field: {
+            id: 'fldBarcode',
+            name: 'Barcode',
+            config: { type: AirtableFieldType.BARCODE, options: null },
+        },
+        value: value as AirtableValue,
+    });
+    const withBarcode = (value: unknown): CSVExportInput => ({
+        ...input(),
+        columns: [
+            { key: 'Name', title: 'Name' },
+            { key: 'Barcode', title: 'Barcode' },
+        ],
+        rows: [
+            row([field('Name', 'First project'), barcode(value)]),
+            row([
+                field('Name', 'Second project'),
+                barcode({ text: '00001234', type: 'ean13' }),
+            ]),
+        ],
+    });
+    for (const value of [{}, { type: 'pdf417' }, null, { text: '' }]) {
+        assert.equal(
+            await serializeCSVExportDocument(ready(withBarcode(value))),
+            'Name,Barcode\nFirst project,\nSecond project,00001234\n'
+        );
+    }
+    assert.equal(
+        await serializeCSVExportDocument(
+            ready(withBarcode({ text: 'Legacy', type: 7, extra: true }))
+        ),
+        'Name,Barcode\nFirst project,Legacy\nSecond project,00001234\n'
+    );
+    for (const value of [
+        1234,
+        [{ text: 'other' }],
+        { type: 7 },
+        { text: 1234 },
+        { extra: true },
+        { type: 'pdf417', extra: true },
+    ]) {
+        const result = projectCSVExport(withBarcode(value));
+        assert.equal(result.status, 'blocked');
+        assert.equal(result.failure.reason, 'unexpected');
     }
 });
 

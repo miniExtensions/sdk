@@ -249,6 +249,49 @@ try {
  assert.deepEqual(postSaveIntents, []);
  assert.deepEqual({ submits, writes }, { submits: 0, writes: 0 });
 
+ const tagsConfiguration = {
+     ...collaboratorConfiguration,
+     successMessageField: 'fld_tags',
+ };
+ const tagFields = {
+     fld_tags: { airtableField: {
+         id: 'fld_tags', name: 'Tags',
+         config: { type: 'rollup', options: {
+             isValid: true,
+             result: { type: 'multipleSelects', options: { choices: [
+                 { id: 'blue', name: 'Blue' },
+                 { id: 'red', name: 'Red' },
+             ] } },
+         } },
+     } },
+ };
+ const multipleSelectRollupMessages = [];
+ for (const [name, visible, expected] of [
+     ['ordered', ['Blue', 'Red', 'Blue'], 'Blue, Red, Blue'],
+     ['singleton', ['Blue'], 'Blue'],
+     ['empty', [], defaultMessage],
+     ['filtered', undefined, defaultMessage],
+ ]) {
+     const projection = forms.projectFormCompletion({
+         configuration: tagsConfiguration, language: 'en',
+         fields: tagFields, linkedTableStates: {},
+         filteredValues: visible === undefined ? {} : { fld_tags: visible },
+         unfilteredValues: { fld_tags: ['Unfiltered-only label'] },
+     });
+     assert.deepEqual(projection.message, { text: expected, format: 'text' });
+     await React.act(async () => root.render(h(ui.CompleteFormCompletion, {
+         key: 'tags-' + name, configuration: tagsConfiguration,
+         projection, canSubmit: true, onCommand: command => postSaveIntents.push(command),
+     })));
+     const alerts = container.querySelectorAll('[role="alert"]');
+     assert.equal(alerts.length, 1);
+     const text = alerts[0].querySelector('.mx-sdk-form-completion-text')?.textContent;
+     assert.equal(text, expected);
+     multipleSelectRollupMessages.push({ name, text });
+ }
+ assert.deepEqual(postSaveIntents, []);
+ assert.deepEqual({ submits, writes, networks }, { submits: 0, writes: 0, networks: 0 });
+
  const delayedConfirmations = [];
  const immediateRedirect = {};
  const delayedConfiguration = {afterFormSubmission:'stay',successAction:true,successMessageDelay:5};
@@ -325,7 +368,7 @@ try {
  assert.deepEqual({ submits, writes }, { submits: 0, writes: 0 });
  await React.act(async()=>root.unmount());root=undefined;
  assert.equal(domWindow.location.href,'https://consumer.invalid/form/rec123');assert.equal(networks,0);assert.equal(domWindow.localStorage.length,0);assert.equal(domWindow.sessionStorage.length,0);
- console.log(JSON.stringify({format,react:React.version,hydrationErrors:errors.length,effects:calls,networkRequests:networks,footerCases,successCases,collaboratorRollupMessages,delayedConfirmations,immediateRedirect}));
+ console.log(JSON.stringify({format,react:React.version,hydrationErrors:errors.length,effects:calls,networkRequests:networks,footerCases,successCases,collaboratorRollupMessages,multipleSelectRollupMessages,delayedConfirmations,immediateRedirect}));
 } finally {
  if(root)await React.act(async()=>root.unmount());
  keys.forEach((key,index)=>{if(originals[index])Object.defineProperty(globalThis,key,originals[index]);else Reflect.deleteProperty(globalThis,key);});

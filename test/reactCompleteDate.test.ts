@@ -338,6 +338,7 @@ for (const row of [
         },
         value: '2024-07-01T14:30:00.000Z',
         display: '2024-07-01 10:30',
+        writesOnBlur: [],
     },
     {
         original: datetime,
@@ -347,6 +348,7 @@ for (const row of [
         },
         value: '2024-07-01T14:30:00.000Z',
         display: '2024-07-01 2:30pm',
+        writesOnBlur: [],
     },
     {
         original: {
@@ -359,12 +361,14 @@ for (const row of [
         },
         value: '2024-07-01',
         display: '1/7/2024',
+        writesOnBlur: ['2024-07-01'],
     },
 ] satisfies {
     original: CompleteDateFieldProps['airtableDateConfig'];
     replacement: CompleteDateFieldProps['airtableDateConfig'];
     value: string;
     display: string;
+    writesOnBlur: string[];
 }[])
     it(`resets drafts on semantic metadata replacement to ${row.display} without writing`, async (t) => {
         const f = await fixture(t, {
@@ -378,7 +382,7 @@ for (const row of [
         assert.equal(input.value, row.display);
         assert.deepEqual(f.writes, []);
         await f.blur();
-        assert.deepEqual(f.writes, [row.value]);
+        assert.deepEqual(f.writes, row.writesOnBlur);
     });
 
 it('preserves readonly existing out-of-range bytes and refuses commits after host retirement', async (t) => {
@@ -545,6 +549,49 @@ it('commits a blank DateTime day at midnight, edits real time counters and clear
     await f.edit('');
     await f.blur();
     assert.equal(f.writes.at(-1), null);
+});
+
+it('suppresses key repeat on a mounted DateTime counter and writes once for a fresh press', async (t) => {
+    const f = await fixture(t, {
+        value: '2024-07-02T14:30:00.000Z',
+        airtableDateConfig: {
+            ...datetime,
+            options: { ...datetime.options, timeZone: 'America/New_York' },
+        },
+    });
+    await f.open();
+    const tab = await f.key('Tab');
+    assert.equal(tab.defaultPrevented, true);
+    const opener = f.window.document.activeElement;
+    assert.equal(opener?.getAttribute('aria-label'), 'Adjust time');
+    assert.ok(opener);
+    await act(async () => {
+        opener.dispatchEvent(
+            new f.window.KeyboardEvent('keydown', {
+                key: 'Enter',
+                bubbles: true,
+                cancelable: true,
+            })
+        );
+    });
+    const increase = f.window.document.activeElement;
+    assert.equal(increase?.getAttribute('aria-label'), 'Increase hour');
+    assert.ok(increase);
+    const pressSpace = async (repeat: boolean) => {
+        const event = new f.window.KeyboardEvent('keydown', {
+            key: ' ',
+            repeat,
+            bubbles: true,
+            cancelable: true,
+        });
+        await act(async () => increase.dispatchEvent(event));
+        assert.equal(event.defaultPrevented, true);
+    };
+    await pressSpace(true);
+    assert.deepEqual(f.writes, []);
+    await pressSpace(false);
+    assert.deepEqual(f.writes, ['2024-07-02T15:30:00.000Z']);
+    assert.equal(f.input().value, '2024-07-02 11:30');
 });
 
 it('navigates actual year/month controls without an early commit and can interrupt and reopen in days', async (t) => {

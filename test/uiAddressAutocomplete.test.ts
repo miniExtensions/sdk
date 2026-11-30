@@ -102,6 +102,21 @@ const fixture = (
     };
 };
 
+const assertAddressClosed = ({ control }: ReturnType<typeof fixture>) => {
+    const popup = control.element.querySelector<HTMLElement>(
+        '[data-address-suggestions]'
+    );
+    const list = popup?.querySelector<HTMLElement>('[role="listbox"]');
+    const attribution = popup?.querySelector('[data-address-attribution]');
+    assert.ok(popup && list && attribution);
+    assert.equal(popup.hidden, true);
+    assert.equal(list.hidden, true);
+    assert.equal(attribution.closest('[hidden]'), popup);
+    assert.equal(list.children.length, 0);
+    assert.equal(control.input.getAttribute('aria-expanded'), 'false');
+    assert.equal(control.input.hasAttribute('aria-activedescendant'), false);
+};
+
 describe('address autocomplete native control', { concurrency: false }, () => {
     it('ignores captured old option and Retry clicks while composition owns the input', async (test) => {
         const queries: string[] = [];
@@ -625,6 +640,271 @@ describe('address autocomplete native control', { concurrency: false }, () => {
         assert.equal(h.control.getValue(), 'Failure');
     });
 
+    it('dismisses visible suggestions on an outside click and preserves option selection', async (test) => {
+        const queries: string[] = [];
+        const places: string[] = [];
+        const h = fixture(test, {
+            listPredictions: async (request) => {
+                queries.push(request.addressFieldValue);
+                return [
+                    { description: 'Selected address', placeId: 'one' },
+                    { description: 'Second address', placeId: 'two' },
+                ];
+            },
+            getFormattedAddress: async (request) => {
+                places.push(request.placeId);
+                return 'Formatted address';
+            },
+        });
+        const next = h.document.createElement('input');
+        h.document.body.append(next);
+        const popup = h.control.element.querySelector<HTMLElement>(
+            '[data-address-suggestions]'
+        );
+        const list = popup?.querySelector<HTMLElement>('[role="listbox"]');
+        assert.ok(popup && list);
+
+        h.control.input.focus();
+        h.type('Typed address');
+        test.mock.timers.tick(800);
+        await settle();
+        assert.equal(list.children.length, 2);
+        h.key('ArrowDown');
+        assert.ok(h.control.input.hasAttribute('aria-activedescendant'));
+
+        next.focus();
+        next.click();
+        assert.equal(h.document.activeElement, next);
+        assert.equal(h.control.input.getAttribute('aria-expanded'), 'false');
+        assert.equal(
+            h.control.input.hasAttribute('aria-activedescendant'),
+            false
+        );
+        assert.equal(popup.hidden, true);
+        assert.equal(list.hidden, true);
+        assert.equal(h.control.input.value, 'Typed address');
+        assert.equal(h.control.getValue(), 'Typed address');
+        assert.deepEqual(h.changes, ['Typed address']);
+        assert.deepEqual(queries, ['Typed address']);
+        assert.deepEqual(places, []);
+
+        h.control.input.focus();
+        h.type('Another address');
+        test.mock.timers.tick(800);
+        await settle();
+        const option = Array.from(
+            list.querySelectorAll<HTMLButtonElement>('[role="option"]')
+        ).find((node) => node.textContent === 'Second address');
+        assert.ok(option);
+        option.focus();
+        option.click();
+        await settle();
+        assert.deepEqual(queries, ['Typed address', 'Another address']);
+        assert.deepEqual(places, ['two']);
+        assert.deepEqual(h.changes, [
+            'Typed address',
+            'Another address',
+            'Second address',
+            'Formatted address',
+        ]);
+        assert.equal(h.control.getValue(), 'Formatted address');
+        assert.equal(h.document.activeElement, h.control.input);
+        assert.equal(list.hidden, true);
+    });
+
+    for (const outcome of ['resolve', 'reject'] as const) {
+        it(`ignores a late prediction ${outcome} after clicking outside Address`, async (test) => {
+            const late = deferred<AddressPrediction[]>();
+            const predictions = [
+                { description: 'Selected address', placeId: 'one' },
+                { description: 'Second address', placeId: 'two' },
+            ];
+            const queries: string[] = [];
+            const places: string[] = [];
+            const signals: AbortSignal[] = [];
+            const h = fixture(test, {
+                listPredictions: async (request, options) => {
+                    assert.ok(options?.signal);
+                    signals.push(options.signal);
+                    queries.push(request.addressFieldValue);
+                    return queries.length === 1 ? late.promise : predictions;
+                },
+                getFormattedAddress: async (request) => {
+                    places.push(request.placeId);
+                    return 'Formatted address';
+                },
+            });
+            const form = h.document.createElement('form');
+            const next = h.document.createElement('input');
+            h.document.body.append(form);
+            form.append(h.control.element, next);
+            let submits = 0;
+            form.addEventListener('submit', (event) => {
+                event.preventDefault();
+                submits++;
+            });
+
+            h.control.input.focus();
+            h.type('Typed address');
+            test.mock.timers.tick(800);
+            assert.deepEqual(queries, ['Typed address']);
+            assertAddressClosed(h);
+            h.control.input.click();
+            assert.equal(signals[0]?.aborted, false);
+            next.focus();
+            next.click();
+            assert.equal(signals[0]?.aborted, true);
+            if (outcome === 'resolve') late.resolve(predictions);
+            else late.reject(new Error('Synthetic prediction failure'));
+            await settle();
+            test.mock.timers.tick(1600);
+            await settle();
+            assertAddressClosed(h);
+            assert.equal(h.document.activeElement, next);
+            assert.equal(h.control.input.value, 'Typed address');
+            assert.equal(h.control.getValue(), 'Typed address');
+            assert.deepEqual(h.changes, ['Typed address']);
+            assert.deepEqual(queries, ['Typed address']);
+            assert.deepEqual(places, []);
+            assert.equal(submits, 0);
+            assert.equal(
+                h.control.element.querySelector('[role="alert"]'),
+                null
+            );
+            assert.equal(
+                h.control.element.querySelector('[role="status"]')?.textContent,
+                ''
+            );
+            const retry = Array.from(
+                h.control.element.querySelectorAll('button')
+            ).find((button) => button.textContent === 'Try again');
+            assert.equal(retry?.hidden, true);
+
+            h.control.input.focus();
+            h.type('Another address');
+            test.mock.timers.tick(800);
+            await settle();
+            const options = Array.from(
+                h.control.element.querySelectorAll<HTMLButtonElement>(
+                    '[role="option"]'
+                )
+            );
+            assert.deepEqual(
+                options.map((option) => option.textContent),
+                ['Selected address', 'Second address']
+            );
+            const second = options[1];
+            assert.ok(second);
+            second.focus();
+            second.click();
+            await settle();
+            assertAddressClosed(h);
+            assert.equal(h.document.activeElement, h.control.input);
+            assert.equal(h.control.getValue(), 'Formatted address');
+            assert.deepEqual(queries, ['Typed address', 'Another address']);
+            assert.deepEqual(places, ['two']);
+            assert.deepEqual(h.changes, [
+                'Typed address',
+                'Another address',
+                'Second address',
+                'Formatted address',
+            ]);
+            assert.equal(submits, 0);
+        });
+    }
+
+    it('cancels the Address debounce on an outside click without predicting on refocus alone', async (test) => {
+        const queries: string[] = [];
+        const h = fixture(test, {
+            listPredictions: async (request) => {
+                queries.push(request.addressFieldValue);
+                return [];
+            },
+            getFormattedAddress: async () =>
+                assert.fail('Unexpected detail read'),
+        });
+        const next = h.document.createElement('input');
+        h.document.body.append(next);
+        h.control.input.focus();
+        h.type('Typed address');
+        test.mock.timers.tick(799);
+        next.focus();
+        next.click();
+        test.mock.timers.tick(800);
+        await settle();
+        assertAddressClosed(h);
+        assert.equal(h.document.activeElement, next);
+        assert.equal(h.control.getValue(), 'Typed address');
+        assert.deepEqual(queries, []);
+        h.control.input.focus();
+        test.mock.timers.tick(800);
+        await settle();
+        assert.deepEqual(queries, []);
+        assert.deepEqual(h.changes, ['Typed address']);
+        h.type('Another address');
+        test.mock.timers.tick(800);
+        await settle();
+        assert.deepEqual(queries, ['Another address']);
+    });
+
+    it('preserves the selected place through a reentrant click and pending details after an outside click', async (test) => {
+        const detail = deferred<string>();
+        const places: { id: string; signal: AbortSignal }[] = [];
+        const h = fixture(test, {
+            listPredictions: async () => [
+                { description: 'Second address', placeId: 'two' },
+            ],
+            getFormattedAddress: async (request, options) => {
+                assert.ok(options?.signal);
+                places.push({ id: request.placeId, signal: options.signal });
+                return detail.promise;
+            },
+        });
+        const next = h.document.createElement('input');
+        h.document.body.append(next);
+        h.type('Another address');
+        test.mock.timers.tick(800);
+        await settle();
+        const option =
+            h.control.element.querySelector<HTMLButtonElement>(
+                '[role="option"]'
+            );
+        assert.ok(option);
+        option.focus();
+        let selectionClicks = 0;
+        // Address is focused before select() starts details, while the selected place is idle.
+        h.control.input.addEventListener(
+            'focus',
+            () => {
+                selectionClicks++;
+                next.click();
+            },
+            { once: true }
+        );
+        option.click();
+        assert.equal(selectionClicks, 1);
+        assert.deepEqual(
+            places.map(({ id }) => id),
+            ['two']
+        );
+        assert.equal(h.control.getValue(), 'Second address');
+
+        next.focus();
+        next.click();
+        assert.equal(places[0]?.signal.aborted, false);
+        detail.resolve('Formatted address');
+        await settle();
+        assertAddressClosed(h);
+        assert.equal(h.document.activeElement, next);
+        assert.equal(h.control.getValue(), 'Formatted address');
+        assert.deepEqual(h.changes, [
+            'Another address',
+            'Second address',
+            'Formatted address',
+        ]);
+        assert.equal(places.length, 1);
+    });
+
     it('ignores stale prediction success and failure when adapters ignore abort', async (test) => {
         const old = deferred<AddressPrediction[]>();
         const fresh = deferred<AddressPrediction[]>();
@@ -681,10 +961,16 @@ describe('address autocomplete native control', { concurrency: false }, () => {
         await settle();
         assert.equal(h.control.getValue(), 'Selected address');
         assert.ok(h.control.element.querySelector('[role="alert"]'));
+        const next = h.document.createElement('input');
+        h.document.body.append(next);
+        next.focus();
+        next.click();
+        assert.ok(h.control.element.querySelector('[role="alert"]'));
         h.button('Try again');
         await settle();
         assert.deepEqual(calls, ['selected', 'selected']);
         assert.equal(h.control.getValue(), 'Formatted after retry');
+        assert.equal(h.document.activeElement, next);
         h.type('Manual');
         h.key('Escape');
         assert.equal(h.control.getValue(), 'Manual');

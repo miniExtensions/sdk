@@ -27,12 +27,37 @@ export const getFormattedDuration = (
         !isSeconds && durationFormat === 'h:mm' ? 'minutes' : 'seconds'
     );
     const milliseconds = duration.asMilliseconds();
-    const isNegative = milliseconds < 0;
+    const sign = milliseconds < 0 ? '-' : '';
+    if (durationFormat === 'h:mm:ss.S') {
+        const seconds = Math.abs(Number(unformattedString));
+        if (
+            seconds > Number.MAX_SAFE_INTEGER / 1000 &&
+            seconds <= Number.MAX_SAFE_INTEGER
+        ) {
+            // Split the native seconds before milliseconds lose precision.
+            const wholeSeconds = Math.floor(seconds);
+            const tenths = Math.round((seconds - wholeSeconds) * 10);
+            const roundedSeconds = wholeSeconds + Math.floor(tenths / 10);
+            const hours = Math.floor(roundedSeconds / 3600);
+            const minutes = Math.floor((roundedSeconds % 3600) / 60);
+            const clockMinutes = String(minutes).padStart(2, '0');
+            const clockSeconds = String(roundedSeconds % 60).padStart(2, '0');
+            return `${sign}${hours}:${clockMinutes}:${clockSeconds}.${tenths % 10}`;
+        }
+        const tenths = Math.round(Math.abs(milliseconds) / 100);
+        const wholeSeconds = Math.floor(tenths / 10);
+        const clock = moment
+            .duration(wholeSeconds, 'seconds')
+            .format('h:mm:ss', {
+                useGrouping: false,
+                stopTrim: 'm',
+            });
+        return `${sign}${clock}.${tenths % 10}`;
+    }
     let roundingPrecision: number;
     switch (durationFormat) {
         case 'h:mm':
         case 'h:mm:ss':
-        case 'h:mm:ss.S':
         case 'h:mm:ss.SS':
             roundingPrecision = 0;
             break;
@@ -50,21 +75,5 @@ export const getFormattedDuration = (
             useGrouping: false,
             stopTrim: durationFormat === 'h:mm' ? 'h' : 'm',
         });
-    const finalDurationWithSign = `${isNegative ? '-' : ''}${formattedDuration}`;
-    if (durationFormat === 'h:mm:ss.S') {
-        return (
-            finalDurationWithSign.substring(
-                0,
-                finalDurationWithSign.indexOf('.') + 1
-            ) +
-            Math.round(
-                Number(
-                    finalDurationWithSign.substring(
-                        finalDurationWithSign.indexOf('.') + 1
-                    )
-                ) / 100
-            )
-        );
-    }
-    return finalDurationWithSign;
+    return `${sign}${formattedDuration}`;
 };

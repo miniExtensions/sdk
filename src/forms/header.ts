@@ -28,11 +28,12 @@ export type FormPresentationIdentity = {
 };
 
 function readable(
-    field: Extract<FormDisplayField, { status: 'resolved' }>
+    field: Extract<FormDisplayField, { status: 'resolved' }>,
+    config = field.field.config
 ): string {
     return getReadableStringFromAirtableValue({
         value: field.value ?? null,
-        airtableFieldConfig: field.field.config,
+        airtableFieldConfig: config,
         fieldName: field.field.name,
         source: {
             type: 'airtableMock',
@@ -59,20 +60,46 @@ export function resolveFormHeaderTitle(
     source: FormDisplaySource,
     extensionName: string | null
 ): string | null {
+    return resolveTitle(source, extensionName, true);
+}
+
+function resolveTitle(
+    source: FormDisplaySource,
+    extensionName: string | null,
+    allowCollaboratorEmailFallback: boolean
+): string | null {
     if (source.type === 'none') return null;
     if (source.type === 'static')
         return source.value?.trim() ? source.value : extensionName;
-    if (source.field.status === 'missing') return extensionName;
-    if (source.field.value == null) return '';
+    const field = source.field;
+    if (field.status === 'missing') return extensionName;
+    const { value } = field;
+    if (value == null) return '';
+    const { config } = field.field;
+    if (config.type === 'richText' && typeof value === 'string')
+        return removeRichTextTitleMarkdown(value);
     if (
-        source.field.field.config.type === 'richText' &&
-        typeof source.field.value === 'string'
+        Array.isArray(value) &&
+        config.type === 'rollup' &&
+        config.options.isValid &&
+        config.options.result.type === 'multipleRecordLinks'
+    ) {
+        // Linked Rollup labels need the original collection and its label map.
+        return readable(field, config.options.result);
+    }
+    const title = readable(field);
+    if (
+        title === '' &&
+        allowCollaboratorEmailFallback &&
+        config.type === 'singleCollaborator' &&
+        field.field.isComputed !== true &&
+        typeof value === 'object' &&
+        'name' in value &&
+        value.name === '' &&
+        typeof value.email === 'string'
     )
-        return removeRichTextTitleMarkdown(source.field.value);
-    const title = readable(source.field);
-    return source.field.field.config.type === 'formula'
-        ? removeFormTitleMarkdown(title)
-        : title;
+        return value.email;
+    return config.type === 'formula' ? removeFormTitleMarkdown(title) : title;
 }
 
 /** Logos require actual attachment values, not readable labels or thumbnails. */
@@ -116,6 +143,9 @@ export type FormHeaderDisplayInput = {
     };
     logo?: FormDisplaySource;
     isChildForm?: boolean;
+    /** The host is rendering a direct public root Form. */
+    isRootPublicForm?: boolean;
+    preview?: { showPlaceholders: boolean; showFieldSources: boolean };
 };
 export function resolveFormFooterDescription(input: {
     enabled: boolean;
@@ -130,7 +160,14 @@ export function projectFormHeader(input: FormHeaderDisplayInput): {
     description: string | null;
 } {
     return {
-        title: resolveFormHeaderTitle(input.title, input.extensionName),
+        title: resolveTitle(
+            input.title,
+            input.extensionName,
+            input.isRootPublicForm === true &&
+                !input.isChildForm &&
+                !input.preview?.showPlaceholders &&
+                !input.preview?.showFieldSources
+        ),
         logo: resolveFormLogo(
             input.logo ?? { type: 'none' },
             input.isChildForm

@@ -8,6 +8,7 @@ import { createOwnedCompiler } from './ownedCompiler.js';
 import { Window } from 'happy-dom';
 import {
     AirtableFieldType,
+    type AirtableValue,
     type FormLoadedResult,
     type LoadExtensionInput,
     type PortalLoadedResult,
@@ -367,6 +368,18 @@ const mount = async (
     };
 };
 
+const confirmEditClose = async (
+    fixture: Awaited<ReturnType<typeof mount>>,
+    close = fixture.button('Close')
+): Promise<void> => {
+    close.click();
+    const dialog = fixture.window.document.querySelector('dialog[open]');
+    assert.ok(dialog);
+    assert.match(dialog.textContent, /Close Edit form\?/);
+    fixture.button('Confirm close', dialog).click();
+    await settled();
+};
+
 const failConfirmationPresentation = (
     window: Window,
     failure: 'show-modal' | 'initial-focus'
@@ -540,6 +553,76 @@ describe('actual starter manual multipage navigation', () => {
             'Accepted first answer'
         );
         assert.equal(fixture.loads(), 1);
+    });
+
+    it('names the visible question when a required answer blocks Next', async (test) => {
+        const form = navigationForm();
+        const billing = form.payload.fieldIdsToSchemas.fld_title;
+        const details = form.payload.fieldIdsToSchemas.fld_details;
+        assert.ok(billing?.fieldType === 'singleLineText');
+        assert.ok(details?.fieldType === 'singleLineText');
+        const shipping = structuredClone(billing);
+        billing.airtableField.name = 'Shipping contact';
+        billing.miniExtConfig = {
+            ...billing.miniExtConfig,
+            title: 'Billing contact',
+        };
+        shipping.airtableField.id = 'fld_shipping';
+        shipping.airtableField.name = 'Billing contact';
+        shipping.miniExtConfig = {
+            ...shipping.miniExtConfig,
+            title: 'Shipping contact',
+        };
+        details.airtableField.name = 'Delivery details';
+        details.miniExtConfig = { ...details.miniExtConfig, title: '   ' };
+        form.payload.fieldIdsToSchemas.fld_shipping = shipping;
+        form.payload.fieldIdsInForm.splice(1, 0, 'fld_shipping');
+        form.payload.formRecord.data.fld_title = null;
+        form.payload.formRecord.data.fld_shipping = null;
+        form.payload.formRecord.data.fld_details = null;
+
+        const fixture = await mount(test, form);
+        const document = fixture.window.document;
+        const pageTitle = () =>
+            document.querySelector('[aria-label="Form pages"] h3')?.textContent;
+        const problems = () =>
+            Array.from(
+                document.querySelectorAll(
+                    '[aria-label="Form pages"] [role="status"] li'
+                ),
+                (node) => node.textContent
+            );
+        assert.equal(
+            fixture.field('fld_title').closest('label')?.textContent,
+            'Billing contact'
+        );
+        assert.equal(
+            fixture.field('fld_shipping').closest('label')?.textContent,
+            'Shipping contact'
+        );
+        const firstPage = pageTitle();
+        fixture.edit('fld_title', 'Billing draft');
+        fixture.button('Next').click();
+        await settled();
+        assert.deepEqual(problems(), ['Shipping contact: required.']);
+        assert.equal(pageTitle(), firstPage);
+        assert.equal(fixture.saves.length, 0);
+
+        fixture.edit('fld_shipping', 'Shipping draft');
+        await settled();
+        assert.deepEqual(problems(), []);
+        fixture.button('Next').click();
+        await settled();
+        assert.equal(pageTitle(), 'Details');
+        assert.equal(fixture.field('fld_title').value, 'Billing draft');
+        assert.equal(fixture.field('fld_shipping').value, 'Shipping draft');
+
+        fixture.button('Next').click();
+        await settled();
+        assert.deepEqual(problems(), ['Delivery details: required.']);
+        assert.equal(pageTitle(), 'Details');
+        assert.equal(fixture.loads(), 1);
+        assert.equal(fixture.saves.length, 0);
     });
 
     it('skips a conditionally hidden page while preserving its native answer in final Save', async (test) => {
@@ -953,7 +1036,7 @@ describe('actual browser starter prepared review', () => {
         const oldPortal = retained[0]!.closest('section');
         fixture.button('Open Form').click();
         await waitFor(() => childLoads.length === 1 && idle());
-        const oldBack = fixture.button('Back to Portal');
+        const oldClose = fixture.button('Close');
         fixture.button('Delete this record').click();
         await waitFor(() => document.querySelector('dialog[open]') !== null);
         fixture
@@ -976,14 +1059,14 @@ describe('actual browser starter prepared review', () => {
             2,
             'Acknowledgment must not start a hidden root or child load.'
         );
-        for (const action of [...retained, oldBack])
+        for (const action of [...retained, oldClose])
             action.dispatchEvent(new fixture.window.Event('click'));
         await settled();
         assert.equal(reads, 1);
         assert.equal(
             fixture.loads(),
             2,
-            'Retained Portal and Back actions must not revive the deleted context.'
+            'Retained Portal and Close actions must not revive the deleted context.'
         );
         assert.match(
             document.getElementById('screen')!.textContent!,
@@ -1011,23 +1094,23 @@ describe('actual browser starter prepared review', () => {
             childExtensionFieldId: null,
         });
         assert.equal(fixture.field('fld_title').isConnected, true);
-        const replacementBack = fixture.button('Back to Portal');
+        const replacementClose = fixture.button('Close');
         const replacementField = fixture.field('fld_title');
         const replacementForm = replacementField.closest('form');
         assert.ok(replacementForm);
         fixture.edit('fld_title', 'Unsaved replacement child answer');
-        assert.equal(oldBack.isConnected, false);
-        assert.notEqual(replacementBack, oldBack);
-        oldBack.dispatchEvent(new fixture.window.Event('click'));
+        assert.equal(oldClose.isConnected, false);
+        assert.notEqual(replacementClose, oldClose);
+        oldClose.dispatchEvent(new fixture.window.Event('click'));
         await settled();
         assert.equal(
             replacementForm.isConnected,
             true,
-            'A detached Back callback must not navigate away from the replacement child.'
+            'A detached Close callback must not navigate away from the replacement child.'
         );
         assert.equal(fixture.field('fld_title'), replacementField);
-        assert.equal(fixture.button('Back to Portal'), replacementBack);
-        assert.equal(replacementBack.isConnected, true);
+        assert.equal(fixture.button('Close'), replacementClose);
+        assert.equal(replacementClose.isConnected, true);
         assert.equal(
             replacementField.value,
             'Unsaved replacement child answer'
@@ -1037,14 +1120,14 @@ describe('actual browser starter prepared review', () => {
         assert.equal(childLoads.length, 2);
         assert.equal(deletes, 1);
         assert.equal(fixture.saves.length, 0);
-        replacementBack.click();
+        await confirmEditClose(fixture, replacementClose);
         assert.equal(replacementForm.isConnected, false);
         assert.deepEqual(
             Array.from(document.querySelectorAll('tbody tr'), (row) =>
                 row.getAttribute('data-record-id')
             ),
             ['record_remaining'],
-            'The current Back control must still return to the refreshed Portal.'
+            'The current Close control must still return to the refreshed Portal.'
         );
     });
 
@@ -1126,7 +1209,7 @@ describe('actual browser starter prepared review', () => {
                 fixture.field('fld_title').value,
                 'Unsaved child answer'
             );
-            fixture.button('Back to Portal').click();
+            await confirmEditClose(fixture);
             assert.equal(portal?.isConnected, true);
             assert.deepEqual(
                 Array.from(document.querySelectorAll('tbody tr'), (row) =>
@@ -1595,6 +1678,176 @@ describe('actual browser starter prepared review', () => {
             form.payload.formRecord.data
         );
     });
+
+    const reviewBarcodeCases: {
+        label: string;
+        barcode: unknown;
+        outcome: 'omit' | 'show' | 'reject';
+    }[] = [
+        { label: 'empty object', barcode: {}, outcome: 'omit' },
+        { label: 'type only', barcode: { type: 'pdf417' }, outcome: 'omit' },
+        {
+            label: 'populated leading zeroes',
+            barcode: { text: '00001234', type: 'code128' },
+            outcome: 'show',
+        },
+        { label: 'null', barcode: null, outcome: 'omit' },
+        { label: 'empty string', barcode: '', outcome: 'omit' },
+        {
+            label: 'whitespace text',
+            barcode: { text: ' \t\n ', type: 'code128' },
+            outcome: 'omit',
+        },
+        {
+            label: 'numeric text',
+            barcode: { text: 1234, type: 'code128' },
+            outcome: 'reject',
+        },
+        {
+            label: 'numeric type with text',
+            barcode: { text: '00001234', type: 1234 },
+            outcome: 'reject',
+        },
+        {
+            label: 'numeric type only',
+            barcode: { type: 1234 },
+            outcome: 'reject',
+        },
+        { label: 'null type only', barcode: { type: null }, outcome: 'reject' },
+        {
+            label: 'unrelated key',
+            barcode: { type: 'pdf417', unexpected: '' },
+            outcome: 'reject',
+        },
+        { label: 'array', barcode: [], outcome: 'reject' },
+    ];
+    for (const { label, barcode, outcome } of reviewBarcodeCases) {
+        it(`reviews optional Barcode in a root Edit Form: ${label}`, async (test) => {
+            const form = reviewForm();
+            const urlId = 'fld_review_url';
+            const barcodeId = 'fld_review_barcode';
+            const editedUrl = 'https://visitor.example/order';
+            const url = scalarReviewSchema(urlId, 'URL', {
+                type: AirtableFieldType.URL,
+                options: null,
+            });
+            url.miniExtConfig = { readOnly: false };
+            form.payload.fieldIdsToSchemas[urlId] = url;
+            const barcodeSchema = scalarReviewSchema(barcodeId, 'Barcode', {
+                type: AirtableFieldType.BARCODE,
+                options: null,
+            });
+            barcodeSchema.miniExtConfig = {
+                readOnly: true,
+                hideFieldIfEmpty: false,
+            };
+            form.payload.fieldIdsToSchemas[barcodeId] = barcodeSchema;
+            form.payload.fieldIdsInForm = ['fld_title', urlId, barcodeId];
+            form.payload.formRecord = {
+                type: 'edit',
+                recordId: 'record_review_barcode',
+                tableId: 'table_review_barcode',
+                data: {
+                    fld_title: null,
+                    [urlId]: 'https://original.example/order',
+                    // The synthetic transport also exercises malformed native data.
+                    [barcodeId]: barcode as AirtableValue,
+                    fld_hidden_native: ['record_retained'],
+                },
+            };
+            const fixture = await mount(test, form);
+            const document = fixture.window.document;
+            const barcodeControl = document.querySelector(
+                `[data-field-id="${barcodeId}"]`
+            );
+            assert.ok(
+                barcodeControl instanceof fixture.window.HTMLTextAreaElement
+            );
+            assert.equal(barcodeControl.readOnly, true);
+            const originalBarcodeDisplay = barcodeControl.value;
+            fixture.edit(urlId, editedUrl);
+            const status = document.getElementById('status');
+            assert.ok(status);
+            const submit = async () => {
+                fixture.submit();
+                await waitFor(
+                    () =>
+                        document.querySelector('dialog[open]') !== null ||
+                        status.classList.contains('error')
+                );
+                return document.querySelector('dialog[open]');
+            };
+
+            if (outcome === 'reject') {
+                assert.equal(await submit(), null);
+                assert.match(
+                    status.textContent ?? '',
+                    /^Review is unavailable/
+                );
+                assert.equal(fixture.field(urlId).value, editedUrl);
+                assert.equal(fixture.saves.length, 0);
+                assert.equal(fixture.loads(), 1);
+                return;
+            }
+
+            const openReview = async () => {
+                const dialog = await submit();
+                assert.ok(
+                    dialog instanceof fixture.window.HTMLDialogElement,
+                    status.textContent ?? undefined
+                );
+                return dialog;
+            };
+            const assertRows = (
+                dialog: Awaited<ReturnType<typeof openReview>>
+            ) => {
+                assert.deepEqual(
+                    Array.from(
+                        dialog.querySelectorAll('[data-review-field-id]'),
+                        (row) => [
+                            row.getAttribute('data-review-field-id'),
+                            row.nextElementSibling?.textContent,
+                        ]
+                    ),
+                    outcome === 'show'
+                        ? [
+                              [urlId, editedUrl],
+                              [barcodeId, '00001234'],
+                          ]
+                        : [[urlId, editedUrl]]
+                );
+                assert.equal(fixture.saves.length, 0);
+            };
+            const firstReview = await openReview();
+            assertRows(firstReview);
+            fixture.button('Edit', firstReview).click();
+            await waitFor(() => document.querySelector('dialog[open]') == null);
+            assert.equal(fixture.saves.length, 0);
+            assert.equal(fixture.field(urlId).value, editedUrl);
+            assert.equal(barcodeControl.value, originalBarcodeDisplay);
+
+            const secondReview = await openReview();
+            assertRows(secondReview);
+            fixture.button('Confirm', secondReview).click();
+            await waitFor(
+                () =>
+                    fixture.saves.length === 1 &&
+                    document
+                        .getElementById('screen')
+                        ?.getAttribute('aria-busy') === 'false'
+            );
+            assert.deepEqual(fixture.saves[0]?.formRecord, {
+                ...form.payload.formRecord,
+                data: { ...form.payload.formRecord.data, [urlId]: editedUrl },
+            });
+            assert.deepEqual(fixture.saves[0]?.formFieldIdsWithUnsavedChanges, [
+                urlId,
+            ]);
+            assert.equal(fixture.saves[0]?.context.type, 'direct-url');
+            assert.equal(fixture.saves.length, 1);
+            assert.equal(fixture.loads(), 1);
+        });
+    }
 
     it('reviews canonical whitespace across every bounded scalar family without changing native edit Save data', async (test) => {
         const form = reviewForm();
@@ -3328,10 +3581,19 @@ describe('actual browser starter prepared review', () => {
         assert.equal(linked.value, JSON.stringify(['record_linked'], null, 2));
     });
 
-    it('retires child review on Back to Portal and confirms a fresh child review with the exact parent context', async (test) => {
+    it('keeps Close guarded during Create review and confirms a fresh review with the exact parent context', async (test) => {
         const child = reviewForm();
         child.extensionId = 'extension_child';
         child.payload.hasParentExtension = true;
+        const percentId = 'fld_child_percent';
+        const percent = scalarReviewSchema(percentId, 'Child percent', {
+            type: AirtableFieldType.PERCENT,
+            options: { precision: 1 },
+        });
+        percent.miniExtConfig = { readOnly: false };
+        child.payload.fieldIdsToSchemas[percentId] = percent;
+        child.payload.fieldIdsInForm.push(percentId);
+        child.payload.formRecord.data[percentId] = 0.375;
         child.payload.formRecord.data.fld_parent = ['record_parent'];
         child.payload.formFieldIdsWithUnsavedChanges = ['fld_parent'];
         child.payload.urlPrefilledFieldIds = ['fld_parent'];
@@ -3362,12 +3624,21 @@ describe('actual browser starter prepared review', () => {
         const first = await fixture.openReview();
         const stale = fixture.button('Confirm', first);
         assert.equal(fixture.saves.length, 0);
-        fixture.button('Back to Portal').click();
-        assert.equal(
-            first.isConnected,
-            false,
-            'Returning to the parent retires the child dialog before any stale action.'
-        );
+        const close = fixture.button('Close');
+        close.click();
+        assert.equal(first.isConnected, true);
+        assert.equal(close.isConnected, true);
+        fixture.button('Edit', first).click();
+        await settled();
+        close.click();
+        const closePrompt =
+            fixture.window.document.querySelector('dialog[open]');
+        assert.ok(closePrompt);
+        assert.match(closePrompt.textContent, /Close Create form/);
+        fixture.button('Confirm close', closePrompt).click();
+        await settled();
+        assert.equal(first.isConnected, false);
+        assert.equal(close.isConnected, false);
         stale.click();
         await settled();
         assert.equal(first.isConnected, false);
@@ -3384,7 +3655,7 @@ describe('actual browser starter prepared review', () => {
         const fresh = await fixture.openReview();
         assert.deepEqual(
             Array.from(fresh.querySelectorAll('dd'), (row) => row.textContent),
-            ['Retained child draft', 'Locked value']
+            ['Retained child draft', 'Locked value', '0.375']
         );
         const parentPrefill = {
             toLinkToParent: {
@@ -3418,6 +3689,7 @@ describe('actual browser starter prepared review', () => {
                 fld_readonly: 'Locked value',
                 fld_hidden_native: ['record_retained'],
                 fld_parent: ['record_parent'],
+                [percentId]: 0.375,
             },
         });
         assert.deepEqual(fixture.saves[0]?.formFieldIdsWithUnsavedChanges, [
@@ -4403,7 +4675,7 @@ describe('actual browser starter child parent refresh identity', () => {
         assert.ok(oldPortal);
         fixture.button('Open Form').click();
         await waitFor(() => childLoads.length === 1 && idle());
-        const oldBack = fixture.button('Back to Portal');
+        const oldClose = fixture.button('Close');
         const oldForm = fixture.field('fld_title').closest('form');
         assert.ok(oldForm);
         fixture.edit('fld_title', 'Saved child answer');
@@ -4449,7 +4721,7 @@ describe('actual browser starter child parent refresh identity', () => {
             initialViewOffered,
             retained,
             oldPortal,
-            oldBack,
+            oldClose,
             oldForm,
             childLoads,
             reads: () => reads,
@@ -4487,7 +4759,7 @@ describe('actual browser starter child parent refresh identity', () => {
                     'A mismatched parent refresh must not revive the cached Portal.'
                 );
                 assert.equal(h.oldForm.isConnected, false);
-                assert.equal(h.oldBack.isConnected, false);
+                assert.equal(h.oldClose.isConnected, false);
                 assert.match(
                     h.document.getElementById('screen')?.textContent ?? '',
                     /parent Portal refresh did not match/
@@ -4496,7 +4768,7 @@ describe('actual browser starter child parent refresh identity', () => {
                     h.document.getElementById('screen')?.textContent ?? '',
                     /Choose Reload when ready/
                 );
-                for (const action of [...h.retained, h.oldBack])
+                for (const action of [...h.retained, h.oldClose])
                     action.dispatchEvent(new h.fixture.window.Event('click'));
                 h.oldForm.dispatchEvent(
                     new h.fixture.window.Event('submit', {
@@ -4524,7 +4796,7 @@ describe('actual browser starter child parent refresh identity', () => {
                 );
                 h.fixture.edit('fld_title', 'Fresh unsaved child answer');
                 const freshForm = h.fixture.field('fld_title').closest('form');
-                for (const action of [...h.retained, h.oldBack])
+                for (const action of [...h.retained, h.oldClose])
                     action.dispatchEvent(new h.fixture.window.Event('click'));
                 h.oldForm.dispatchEvent(
                     new h.fixture.window.Event('submit', {
@@ -4603,7 +4875,7 @@ describe('actual browser starter child parent refresh identity', () => {
     });
 });
 
-describe('actual starter pending-file Portal Back', () => {
+describe('actual starter pending-file Portal Edit Close', () => {
     const open = async (test: TestContext, hidden = false, review = false) => {
         const child = deletableChild();
         child.payload.publicFields.state.allowDeletingRecords = false;
@@ -4700,13 +4972,13 @@ describe('actual starter pending-file Portal Back', () => {
     };
 
     for (const review of [false, true])
-        it(`retains the current selected File until explicit clear before Portal Back, review=${review}`, async (test) => {
+        it(`retains the current selected File until explicit clear before Portal Edit Close, review=${review}`, async (test) => {
             const h = await open(test, false, review);
-            const back = h.button('Back to Portal');
-            const card = back.closest('form');
+            const close = h.button('Close');
+            const card = h.fileInput().closest('form');
             assert.ok(card);
             const { input, file } = h.select('pending.txt');
-            back.click();
+            close.click();
             await settled();
             assert.equal(card.isConnected, true);
             assert.equal(h.fileInput(), input);
@@ -4721,7 +4993,7 @@ describe('actual starter pending-file Portal Back', () => {
             assert.equal(h.saves.length, 0);
             h.button('Clear pending files').click();
             assert.equal(input.files?.length, 0);
-            back.click();
+            close.click();
             assert.equal(card.isConnected, false);
             assert.equal(h.portal?.isConnected, true);
             h.button('Open Form').click();
@@ -4730,7 +5002,7 @@ describe('actual starter pending-file Portal Back', () => {
             assert.ok(successor);
             const replacement = h.select('successor.txt');
             const status = h.document.getElementById('status')!.textContent;
-            back.dispatchEvent(new h.window.Event('click'));
+            close.dispatchEvent(new h.window.Event('click'));
             await settled();
             assert.equal(successor.isConnected, true);
             assert.equal(h.fileInput(), replacement.input);
@@ -4752,28 +5024,28 @@ describe('actual starter pending-file Portal Back', () => {
         const wrapper = input.parentElement;
         assert.ok(wrapper instanceof h.window.HTMLElement);
         assert.equal(wrapper.hidden, true);
-        const back = h.button('Back to Portal');
-        const card = back.closest('form');
+        const close = h.button('Close');
+        const card = h.fileInput().closest('form');
         assert.ok(card);
-        back.click();
+        close.click();
         await settled();
         assert.equal(card.isConnected, true);
         assert.equal(input.files?.[0], file);
         const clear = h.button('Clear pending files');
         assert.equal(clear.closest('[hidden]'), null);
         clear.click();
-        back.click();
+        await confirmEditClose(h, close);
         assert.equal(card.isConnected, false);
         assert.equal(h.portal?.isConnected, true);
         assert.equal(h.saves.length, 0);
         assert.equal(h.uploadRequests(), 0);
     });
 
-    it('retains the ordinary no-selection Portal Back path', async (test) => {
+    it('closes the ordinary Portal Edit without a selected file', async (test) => {
         const h = await open(test);
-        const card = h.button('Back to Portal').closest('form');
+        const card = h.fileInput().closest('form');
         assert.ok(card);
-        h.button('Back to Portal').click();
+        h.button('Close').click();
         assert.equal(card.isConnected, false);
         assert.equal(h.portal?.isConnected, true);
         assert.equal(h.reads(), 1);
@@ -4791,10 +5063,14 @@ describe('actual starter pending-file Portal Back', () => {
             visitor.value = id;
             visitor.dispatchEvent(new h.window.Event('change'));
         }
-        const card = h.button('Back to Portal').closest('form');
+        const card = h.fileInput().closest('form');
         assert.ok(card);
         assert.notEqual(h.fileInput(), old.input);
         assert.equal(h.fileInput().files?.length, 0);
+        assert(
+            h.document.querySelector('[data-outer-form-panel]') == null,
+            'An expired Edit must not restore the retired Close lease.'
+        );
         h.button('Back to Portal').click();
         assert.equal(card.isConnected, false);
         assert.equal(h.portal?.isConnected, true);
@@ -4802,7 +5078,7 @@ describe('actual starter pending-file Portal Back', () => {
         assert.equal(h.uploadRequests(), 0);
     });
 
-    it('permits Back from an uncertain upload without replaying it', async (test) => {
+    it('permits Close from an uncertain upload without replaying it', async (test) => {
         const h = await open(test);
         h.select('uncertain.txt');
         const upload = h.button('Upload selected file');
@@ -4812,9 +5088,9 @@ describe('actual starter pending-file Portal Back', () => {
             h.document.getElementById('status')!.textContent!,
             /inspection/i
         );
-        const card = h.button('Back to Portal').closest('form');
+        const card = h.fileInput().closest('form');
         assert.ok(card);
-        h.button('Back to Portal').click();
+        h.button('Close').click();
         assert.equal(card.isConnected, false);
         assert.equal(h.portal?.isConnected, true);
         upload.dispatchEvent(new h.window.Event('click'));

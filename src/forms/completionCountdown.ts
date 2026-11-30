@@ -22,9 +22,10 @@ export function createFormCompletionCountdown(
     options: FormCompletionCountdownOptions
 ) {
     const clock: FormCompletionClock = options.clock ?? {
-        now: () => Date.now(),
+        now: () => performance.now(),
+        // Round up so platform timer truncation cannot fire early.
         setTimeout: (callback, milliseconds) =>
-            setTimeout(callback, milliseconds),
+            setTimeout(callback, Math.ceil(milliseconds)),
         clearTimeout: (handle) =>
             clearTimeout(handle as ReturnType<typeof setTimeout>),
     };

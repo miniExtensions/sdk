@@ -12,13 +12,25 @@ export type ParsedRichTextCheckbox = {
 
 /** Preserve stored bytes except the existing editor sentinel, hard-break and checkbox artifacts. */
 export function convertEditorValueToStoredRichText(value: string): string {
+    return serializeEditorRichText(value);
+}
+
+export function serializeEditorRichText(
+    value: string,
+    preserveLiteralAt?: (offset: number) => boolean
+): string {
     if (value === '\\\n') return '';
-    return value
-        .replace(/\n\\\n/g, '\n\n')
-        .replace(
-            /^- \[(\s|x)\]/gm,
-            (_, content: string) => `[${content === 'x' ? 'x' : ' '}]`
-        );
+    // Both replacements use offsets in the original text.
+    return value.replace(
+        /\n\\\n|^- \[(\s|x)\]/gm,
+        (match: string, content: string | undefined, offset: number) => {
+            if (content === undefined)
+                return preserveLiteralAt?.(offset + 1) ? match : '\n\n';
+            return preserveLiteralAt?.(offset)
+                ? match
+                : `[${content === 'x' ? 'x' : ' '}]`;
+        }
+    );
 }
 
 /** Equality only. Never use this comparison key as the persisted value. */
@@ -35,10 +47,20 @@ export function normalizeRichTextForComparison(
 export function convertStoredRichTextToEditorMarkdown(
     value: string | null | undefined
 ): string {
+    return loadEditorRichText(value);
+}
+
+export function loadEditorRichText(
+    value: string | null | undefined,
+    preserveLiteralAt?: (offset: number) => boolean
+): string {
     return (
         value?.replace(
             /^\[(\s|x)\]/gm,
-            (_, content: string) => `- [${content === 'x' ? 'x' : ' '}]`
+            (match: string, content: string, offset: number) =>
+                preserveLiteralAt?.(offset)
+                    ? match
+                    : `- [${content === 'x' ? 'x' : ' '}]`
         ) ?? ''
     );
 }

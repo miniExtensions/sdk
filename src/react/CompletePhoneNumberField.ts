@@ -271,11 +271,16 @@ const PhoneTextInput = forwardRef<HTMLInputElement, PhoneTextProps>(
                         // non-IME Enter blurs; never invoke vendor key surgery.
                         if (event.key === 'Enter') {
                             event.preventDefault();
-                            if (!event.nativeEvent.isComposing) {
-                                enter.current = true;
-                                event.currentTarget.blur();
-                                enter.current = false;
-                            }
+                            const { isComposing, keyCode } = event.nativeEvent;
+                            // Plain input may report 229 after isComposing clears.
+                            if (
+                                isComposing ||
+                                (!bridge.country && keyCode === 229)
+                            )
+                                return;
+                            enter.current = true;
+                            event.currentTarget.blur();
+                            enter.current = false;
                         }
                     } else {
                         bridge.withAction('input', () => onKeyDown?.(event));

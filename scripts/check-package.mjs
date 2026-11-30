@@ -506,6 +506,7 @@ import { checkBrowserCombinedEmptyReviewExample } from './browser-review-example
 import { checkBrowserLinkedFilterExample } from './browser-linked-filter-example-checks.mjs';
 import { createHash } from 'node:crypto';
 import { buildPrivacyBrowserProof } from './build-privacy-browser-proof.mjs';
+import { assertGeneratedPortalPrivacyFixture } from './privacy-portal-fixture-checks.mjs';
 import { retainCheckedPackage } from './retain-checked-package.mjs';
 import { assertPublicDistribution } from './distribution-checks.mjs';
 import { assertModuleFormatReceipt } from './module-format-checks.mjs';
@@ -562,6 +563,7 @@ const browserStarterFiles = [
     'src/fields.ts',
     'src/customFieldRenderer.ts',
     'src/portal.ts',
+    'src/portalDuplicate.ts',
     'src/confirmation.ts',
     'src/review.ts',
     'src/linkedReview.ts',
@@ -1492,6 +1494,32 @@ for (const [format, expected] of [
 if (getFormattedDuration('', 'h:mm') !== '') throw new Error('Empty duration formatting failed');
 if (getFormattedDuration('60', 'h:mm') !== '1:00') throw new Error('Default duration minutes failed');
 if (getFormattedDuration('60', 'h:mm', true) !== '0:01') throw new Error('Explicit duration seconds failed');
+// Native seconds must stay exact even when scaled milliseconds lose precision.
+for (const [seconds, expected] of [
+    ['1750556789899184', '486265774971:59:44.0'],
+    ['1750556789900099', '486265774972:14:59.0'],
+    ['-1750556789899184', '-486265774971:59:44.0'],
+    ['-1750556789900099', '-486265774972:14:59.0'],
+    ['9007199254740871', '2501999792983:34:31.0'],
+    [String(1750556789900094.25), '486265774972:14:54.3'],
+    ['1750556789900094.5', '486265774972:14:54.5'],
+    ['-1750556789900094.5', '-486265774972:14:54.5'],
+    [String(1750556789900094.75), '486265774972:14:54.8'],
+    [String(2 ** 33 * 3600 + 59.9375), '8589934592:00:59.9'],
+    [String(2 ** 33 * 3600 + 59.96875), '8589934592:01:00.0'],
+    [String(2 ** 33 * 3600 + 3599.96875), '8589934593:00:00.0'],
+    [String(-(2 ** 33 * 3600 + 3599.96875)), '-8589934593:00:00.0'],
+    ['4.05', '0:04.1'],
+    ['59.94', '0:59.9'],
+    ['59.95', '1:00.0'],
+    ['-59.95', '-1:00.0'],
+    ['3599.95', '1:00:00.0'],
+    ['-0.04', '-0:00.0'],
+    ['-0', '0:00.0'],
+]) {
+    const display = getFormattedDuration(seconds, 'h:mm:ss.S', true);
+    if (display !== expected) throw new Error('Native duration tenths for ' + seconds + ': expected ' + expected + ', received ' + display);
+}
 `;
     const originTransportChecks = `
 const originCheckTimer = setTimeout(() => {console.error('Installed origin checks did not complete');process.exitCode=1;},10000);
@@ -4670,7 +4698,7 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
             const formSaveIdentityProof = await checkFormSaveIdentityConsumer({
                 consumerDirectory: temporaryDirectory,
             });
-            assert.equal(formSaveIdentityProof, 34);
+            assert.equal(formSaveIdentityProof, 36);
             console.log(
                 `Installed Form Save response identity: ${formSaveIdentityProof} ESM/CJS checkpoints passed; synthetic transport only.`
             );
@@ -5034,8 +5062,9 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
                     )
                     .digest('hex'),
             });
+            await assertGeneratedPortalPrivacyFixture(result.outputDirectory);
             console.log(
-                `Synthetic manual browser fixture generated (${result.manifestSha256}); browser execution pending`
+                `Synthetic manual browser fixture generated (${result.manifestSha256}); Portal fixture checks passed; browser execution pending`
             );
         }
     }
@@ -5059,8 +5088,8 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
     await stop();
     assert.equal(gridProof.profiles.length, 4);
     assert.equal(gridProof.dateTimeCases, 8);
-    assert.equal(gridProof.tests, 92);
-    assert.equal(gridProof.textCellTests, 24);
+    assert.equal(gridProof.tests, 96);
+    assert.equal(gridProof.textCellTests, 32);
     assert.equal(gridProof.multilineCellTests, 20);
     assert.equal(gridProof.ratingCellTests, 32);
     assert.equal(gridProof.checkboxCellTests, 64);
@@ -5122,7 +5151,7 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
         typescriptBin: require.resolve('typescript/bin/tsc'),
     });
     await stop();
-    assert.equal(visitorQueryProof.tests, 376);
+    assert.equal(visitorQueryProof.tests, 400);
     console.log(
         'Installed Portal visitor Sort, Search, view buttons and quick/advanced Filter qualification passed.',
         visitorQueryProof

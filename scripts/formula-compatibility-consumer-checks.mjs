@@ -57,6 +57,33 @@ export function checkFormulaDatePrecision({ FormulaRunner }, receipt = {}) {
         legacy: 0,
         strictOutcome: { type: 'value', value: 1 },
     });
+
+    const formatDate = (operand) =>
+        `DATETIME_FORMAT(${operand}, "YYYY-MM-DD HH:mm:ss")`;
+    for (const seconds of [1, 2]) {
+        const dateAdd = `DATEADD("2026-05-04T12:00:00Z", ${seconds}, "second")`;
+        const expected = `2026-05-04 12:00:0${seconds}`;
+        const expectedOutcome = { type: 'value', value: expected };
+        for (const operand of [dateAdd, `"2026-05-04T12:00:0${seconds}Z"`]) {
+            const runner = new FormulaRunner(formatDate(operand));
+            assert.equal(runner.run(), expected);
+            assert.deepEqual(runner.runWithOutcome(), expectedOutcome);
+        }
+
+        const legacyOptions = { legacyRuntime: true };
+        const legacyFormatter = new FormulaRunner(
+            formatDate(dateAdd),
+            false,
+            legacyOptions
+        );
+        const legacyDisplay = new FormulaRunner(
+            formatDate('"2026-05-04 12:00pm"'),
+            false,
+            legacyOptions
+        );
+        assert.equal(legacyFormatter.run(), legacyDisplay.run());
+        assert.deepEqual(legacyFormatter.runWithOutcome(), expectedOutcome);
+    }
 }
 
 /** Public installed exports; separate Moment versions model a real host. */

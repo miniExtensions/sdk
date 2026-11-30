@@ -214,6 +214,72 @@ it('retires focused guidance when the selected cell identity changes', async (t)
     fixture.unchangedEffects();
 });
 
+for (const scope of ['document', 'open shadow root'] as const) {
+    it(`copies the current focused read-only text cell in the ${scope}`, async (t) => {
+        const fixture = await htmlPresentationFixture(t);
+        const { window, container } = fixture;
+        const host =
+            scope === 'open shadow root'
+                ? window.document.createElement('div')
+                : null;
+        const root = host?.attachShadow({ mode: 'open' }) ?? window.document;
+        if (host) {
+            window.document.body.append(host);
+            root.appendChild(container);
+        }
+        let selections = 0;
+        await fixture.render(
+            table({
+                value: 'Previous A',
+                displayText: 'Previous A',
+                onSelect: () => {
+                    selections++;
+                },
+            })
+        );
+        const cell = container.querySelector('td');
+        assert.ok(cell);
+        const literal = cell.querySelector('.read-only-text');
+        assert.ok(literal instanceof window.HTMLElement);
+        await fixture.click(literal);
+        await fixture.render(
+            table({
+                value: 'Previous A',
+                displayText: 'Current B',
+                selected: true,
+            })
+        );
+        assert.equal(container.querySelector('td'), cell);
+        assert.equal(root.activeElement, cell);
+        assert.equal(window.document.activeElement, host ?? cell);
+        assert.equal(window.document.getSelection()?.toString(), '');
+        assert.equal(
+            cell.querySelector('.read-only-text')?.textContent,
+            'Current B'
+        );
+
+        const writes: Array<[string, string]> = [];
+        const event = new window.Event('copy', {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+        });
+        Object.defineProperty(event, 'clipboardData', {
+            value: {
+                setData: (type: string, value: string) =>
+                    writes.push([type, value]),
+            },
+        });
+        await act(async () => {
+            cell.dispatchEvent(event);
+        });
+        assert.equal(event.defaultPrevented, true);
+        assert.deepEqual(writes, [['text/plain', 'Current B']]);
+        assert.equal(selections, 1);
+        fixture.unchangedEffects();
+    });
+}
+
 it('selects without admission, retains IME confirmation and commits once with ordinary Enter', async (t) => {
     const fixture = await htmlPresentationFixture(t);
     const writes: string[] = [];

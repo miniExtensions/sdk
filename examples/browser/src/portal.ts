@@ -4,6 +4,11 @@ import {
 } from './portalFilter.js';
 import { mountPortalSortEditor, type PortalSortEditor } from './portalSort.js';
 import {
+    portalDuplicateOpeningFields,
+    portalDuplicatePrefill,
+    type PortalDuplicatePrefill,
+} from './portalDuplicate.js';
+import {
     childQuerySnapshots,
     type ChildQuerySnapshots,
 } from './childQueries.js';
@@ -26,6 +31,7 @@ import {
     getPortalLinkedRecordFieldConfig,
     loadPortalChildForm,
     evaluatePortalViewAvailability,
+    formatPortalCSVExportCollaborator,
     type PortalCollection,
     type PortalCollectionSnapshot,
     type PortalCollectionCriteria,
@@ -34,7 +40,15 @@ import {
 import {
     formatAirtablePrimitive,
     getFormattedDuration,
+    getReadableStringFromAirtableValue,
 } from '@miniextensions/sdk/formulas';
+import {
+    formatDateInputValue,
+    getSelectFieldPolicy,
+    isDateFieldNativeValue,
+    type PortalSidePanelNavigationFrame,
+    type PortalSidePanelNavigationRequest,
+} from '@miniextensions/sdk/ui';
 import { button, element, labeled } from './dom.js';
 import { createLinkedPickerPresentation } from './linkedPickerPresentation.js';
 import {
@@ -97,6 +111,24 @@ type DetailField = {
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value != null && !Array.isArray(value);
+
+const portalCollaboratorDisplayValue = (
+    value: AirtableValue
+): AirtableValue => {
+    if (!Array.isArray(value)) return value;
+    return value.map((person) => {
+        if (
+            isObject(person) &&
+            typeof person.id === 'string' &&
+            person.id !== '' &&
+            typeof person.name === 'string' &&
+            person.name !== '' &&
+            !('email' in person)
+        )
+            return { id: person.id, name: person.name, email: '' };
+        return person;
+    });
+};
 
 // Row display uses returned Detail policy; child settings only govern editing.
 // Keep native value access lazy so a concealed value is never formatted first.
@@ -340,6 +372,44 @@ const detailFields = (
     });
 };
 
+type AdjacentLoad = {
+    owner: PortalCollection;
+    signal: AbortSignal;
+    isCurrent(): boolean;
+    cancel(): void;
+};
+
+type DuplicateLoad = {
+    owner: PortalCollection;
+    sourceRecordId: string;
+    prefill: PortalDuplicatePrefill;
+    isCurrent(): boolean;
+};
+
+export type PortalEditNavigation = {
+    frame(
+        sourceExtensionSessionId: string
+    ): PortalSidePanelNavigationFrame | null;
+    isCurrent(request: PortalSidePanelNavigationRequest): boolean;
+    open(
+        request: PortalSidePanelNavigationRequest,
+        sourceCurrent: () => boolean,
+        cancel: () => void
+    ): Promise<void>;
+};
+
+export type PortalFormOpener = {
+    button: HTMLButtonElement;
+    canRestoreFocus?(): boolean;
+    navigation?: PortalEditNavigation;
+    arrivedFromAdjacent?: boolean;
+    duplicate?: {
+        sourceRecordId: string;
+        copiedFieldIds: readonly string[];
+        retainedFieldIds: readonly string[];
+    };
+};
+
 export const createPortalView = (options: {
     page: PortalLoadedResult;
     client: MiniExtensionsClient;
@@ -349,6 +419,7 @@ export const createPortalView = (options: {
     confirm(options: ConfirmationOptions): Promise<boolean>;
     /** Optional complete owned criteria; no implicit persistence or filter editor. */
     initialCriteria?: PortalCollectionCriteria;
+    onEditFrameChange?(): void;
     recovery?: { journal: RecoveryJournal; owner: string };
     openChild(
         page: FormLoadedResult,
@@ -359,7 +430,8 @@ export const createPortalView = (options: {
             newAttempt?: RecoveryAttempt;
             isCurrent(): boolean;
         },
-        queries?: ChildQuerySnapshots
+        queries?: ChildQuerySnapshots,
+        opener?: PortalFormOpener
     ): void;
 }): PortalView => {
     const { run, status } = options;
@@ -503,6 +575,7 @@ export const createPortalView = (options: {
         cleanupRequired = false;
         cleanupPanel.replaceChildren();
     };
+    let rowOpeners = new Map<string, PortalFormOpener>();
     const retireCollection = (): void => {
         // Retire eligibility before abort callbacks can reenter.
         const previous = collection;
@@ -513,6 +586,7 @@ export const createPortalView = (options: {
         retireCriteriaEditors();
         clearCleanup();
         previous?.destroy();
+        options.onEditFrameChange?.();
     };
     const getCollection = (): PortalCollection => {
         if (destroyed) throw new Error('This Portal view has been replaced.');
@@ -563,6 +637,18 @@ export const createPortalView = (options: {
                           sameRecoveryRelationship(attempt.scope, scope) &&
                           attempt.acknowledgment === 'none'
                   );
+    };
+    const canDuplicate = (): boolean => {
+        const settings = config();
+        return (
+            (layoutSetting('layout') ?? 'grid') === 'grid' &&
+            selectedView()?.config?.disableEditingForCustomView !== true &&
+            settings?.hideViewButton !== true &&
+            settings?.allowDuplicatingRecords === true &&
+            configuredChildId(settings, false) != null &&
+            creatingChildId() != null &&
+            !pendingForField().some((attempt) => attempt.recordId == null)
+        );
     };
     const renderRecovery = (): void => {
         recoveryPanel.replaceChildren();
@@ -851,9 +937,93 @@ export const createPortalView = (options: {
         );
     };
 
+    const editNavigation = (
+        recordId: string,
+        childId: string
+    ): PortalEditNavigation => {
+        const fieldId = fieldSelect.value;
+        const viewId = viewSelect.value;
+        const source = options.getScope();
+        const blocked = (id: string) => {
+            const scope = recoveryScope(childId);
+            return (
+                scope != null &&
+                options.recovery?.journal.blocking(scope, id) != null
+            );
+        };
+        const frame = (
+            sourceExtensionSessionId: string
+        ): PortalSidePanelNavigationFrame | null => {
+            const owner = options.getScope();
+            if (
+                destroyed ||
+                readRequired ||
+                needsRefresh ||
+                data == null ||
+                collection == null ||
+                !collection.isCurrent() ||
+                owner.ownerId !== source.ownerId ||
+                owner.revision !== source.revision ||
+                fieldSelect.value !== fieldId ||
+                viewSelect.value !== viewId ||
+                !selectionAvailable() ||
+                selectedView()?.config?.disableEditingForCustomView === true ||
+                configuredChildId(config(), false) !== childId ||
+                blocked(recordId)
+            )
+                return null;
+            const index = data.recordIds.indexOf(recordId);
+            if (index < 0 || !rowOpeners.has(recordId)) return null;
+            const available = (id: string | undefined) =>
+                id != null && rowOpeners.has(id) && !blocked(id) ? id : null;
+            return {
+                ownerToken: data,
+                sourceExtensionSessionId,
+                sourceRecordId: recordId,
+                previousRecordId: available(data.recordIds[index - 1]),
+                nextRecordId: available(data.recordIds[index + 1]),
+            };
+        };
+        const isCurrent = (request: PortalSidePanelNavigationRequest) => {
+            const current = frame(request.sourceExtensionSessionId);
+            return (
+                !request.signal.aborted &&
+                current != null &&
+                request.ownerToken === current.ownerToken &&
+                request.sourceRecordId === current.sourceRecordId &&
+                request.recordId ===
+                    (request.type === 'next'
+                        ? current.nextRecordId
+                        : current.previousRecordId)
+            );
+        };
+        return {
+            frame,
+            isCurrent,
+            async open(request, sourceCurrent, cancel) {
+                const owner = collection;
+                const opener = rowOpeners.get(request.recordId);
+                const accepted = () =>
+                    sourceCurrent() &&
+                    collection === owner &&
+                    isCurrent(request);
+                if (owner == null || opener == null || !accepted()) return;
+                await openChild(request.recordId, undefined, opener, {
+                    owner,
+                    signal: request.signal,
+                    isCurrent: accepted,
+                    cancel,
+                });
+            },
+        };
+    };
+
     const openChild = async (
         recordId: string | null,
-        candidate?: RecoveryAttempt
+        candidate?: RecoveryAttempt,
+        opener?: PortalFormOpener,
+        adjacent?: AdjacentLoad,
+        duplicate?: DuplicateLoad
     ): Promise<void> => {
         if (!selectionAvailable()) {
             status(
@@ -879,11 +1049,17 @@ export const createPortalView = (options: {
             status('No child Form is configured for this action.', true);
             return;
         }
-        if (destroyed || !card.isConnected) return;
-        const before = getCollection();
-        const prior = creating
-            ? pendingForField().find((attempt) => attempt.recordId == null)
-            : candidate;
+        if (
+            destroyed ||
+            (adjacent == null ? !card.isConnected : !adjacent.isCurrent())
+        )
+            return;
+        if (duplicate && (!creating || !duplicate.isCurrent())) return;
+        const before = adjacent?.owner ?? duplicate?.owner ?? getCollection();
+        const prior =
+            creating && duplicate == null
+                ? pendingForField().find((attempt) => attempt.recordId == null)
+                : candidate;
         if (
             candidate != null &&
             (!data?.recordIds.includes(recordId!) ||
@@ -918,12 +1094,19 @@ export const createPortalView = (options: {
             )
                 return;
         }
-        void run(
+        let opened = false;
+        await run(
             creating
                 ? 'Loading the create Form…'
                 : 'Loading the authorized record Form…',
             async ({ client, signal, current }) => {
-                const owner = getCollection();
+                const owner =
+                    adjacent?.owner ?? duplicate?.owner ?? getCollection();
+                if (
+                    (adjacent && !adjacent.isCurrent()) ||
+                    (duplicate && !duplicate.isCurrent())
+                )
+                    return;
                 retireCriteriaEditors();
                 clearCleanup();
                 const plan = owner.childFormRequest({
@@ -936,18 +1119,67 @@ export const createPortalView = (options: {
                     clientTimeZone:
                         Intl.DateTimeFormat().resolvedOptions().timeZone,
                 });
+                const originalPrefill =
+                    plan.input.context.prefillDataForLinkedRecordsForm;
+                if (
+                    duplicate &&
+                    (!originalPrefill ||
+                        (originalPrefill.toLinkToParent
+                            ?.reversedFieldIdToPrefill ?? null) !==
+                            duplicate.prefill.reverseFieldId)
+                )
+                    return;
+                const prefill =
+                    duplicate && originalPrefill
+                        ? {
+                              ...originalPrefill,
+                              prefillQueryForChildExtension:
+                                  duplicate.prefill.query,
+                          }
+                        : originalPrefill;
+                const input = duplicate
+                    ? {
+                          ...plan.input,
+                          context: {
+                              ...plan.input.context,
+                              prefillDataForLinkedRecordsForm: prefill,
+                          },
+                      }
+                    : plan.input;
                 const dispatchedDynamic =
-                    plan.input.context.prefillDataForLinkedRecordsForm
-                        ?.prefillQueryForChildExtension;
+                    prefill?.prefillQueryForChildExtension;
                 const accepted = () =>
                     current() &&
                     selectionAvailable() &&
                     collection === owner &&
-                    plan.isCurrent();
+                    plan.isCurrent() &&
+                    (adjacent?.isCurrent() ?? true) &&
+                    (duplicate?.isCurrent() ?? true);
                 if (!accepted() || client !== options.client) return;
+                const fromOpening =
+                    adjacent == null
+                        ? signal
+                        : AbortSignal.any([signal, adjacent.signal]);
+                // The shell can release its request before the transport settles.
+                // Retire only this navigation so the same panel can move again.
+                const cancelAdjacent = adjacent?.cancel;
+                if (cancelAdjacent)
+                    signal.addEventListener('abort', cancelAdjacent, {
+                        once: true,
+                    });
                 const loaded = creating
-                    ? await client.loadExtension(plan.input, { signal })
-                    : await loadPortalChildForm(plan, { signal });
+                    ? await client.loadExtension(input, {
+                          signal: fromOpening,
+                      })
+                    : await loadPortalChildForm(plan, {
+                          signal: fromOpening,
+                      }).finally(() => {
+                          if (cancelAdjacent)
+                              signal.removeEventListener(
+                                  'abort',
+                                  cancelAdjacent
+                              );
+                      });
                 if (!accepted()) return;
                 if (loaded.extensionScreen !== 'form_loaded')
                     throw new Error(
@@ -962,7 +1194,14 @@ export const createPortalView = (options: {
                           record.recordId !== recordId ||
                           record.tableId !==
                               plan.input.context
-                                  .linkedTableIdOfLinkedRecordField)
+                                  .linkedTableIdOfLinkedRecordField) ||
+                    (duplicate != null &&
+                        (loaded.workspaceId !== page.workspaceId ||
+                            loaded.payload.baseId !== page.payload.baseId ||
+                            loaded.payload.hasParentExtension !== true ||
+                            loaded.payload.publicFields.state.tableId !==
+                                plan.input.context
+                                    .linkedTableIdOfLinkedRecordField))
                 )
                     throw new Error(
                         'The child Form does not match this request.'
@@ -995,9 +1234,14 @@ export const createPortalView = (options: {
                             0
                         );
                 }
+                opened = true;
                 options.openChild(
                     loaded,
-                    structuredClone(plan.saveContext),
+                    structuredClone(
+                        duplicate
+                            ? { ...plan.saveContext, prefillData: prefill }
+                            : plan.saveContext
+                    ),
                     structuredClone(plan.parent),
                     {
                         candidate,
@@ -1005,7 +1249,27 @@ export const createPortalView = (options: {
                         isCurrent: () =>
                             selectionAvailable() && plan.isCurrent(),
                     },
-                    childQuerySnapshots(dispatchedDynamic, loaded)
+                    childQuerySnapshots(dispatchedDynamic, loaded),
+                    prior == null && opener != null
+                        ? {
+                              button: opener.button,
+                              navigation:
+                                  recordId == null
+                                      ? undefined
+                                      : editNavigation(recordId, childId),
+                              arrivedFromAdjacent: adjacent != null,
+                              duplicate: duplicate && {
+                                  sourceRecordId: duplicate.sourceRecordId,
+                                  ...portalDuplicateOpeningFields(
+                                      duplicate.prefill,
+                                      loaded
+                                  ),
+                              },
+                              canRestoreFocus: () =>
+                                  plan.isCurrent() &&
+                                  (opener.canRestoreFocus?.() ?? true),
+                          }
+                        : undefined
                 );
                 status(
                     creating
@@ -1014,6 +1278,8 @@ export const createPortalView = (options: {
                 );
             }
         );
+        if (adjacent != null && !opened)
+            throw new Error('The adjacent Form was not accepted.');
     };
 
     const editCell = (
@@ -1413,6 +1679,8 @@ export const createPortalView = (options: {
     };
 
     const renderRecords = (): void => {
+        rowOpeners = new Map();
+        const openers = new Map<string, PortalFormOpener>();
         results.replaceChildren();
         if (!selectionAvailable()) return;
         const linkedTableId = tableId();
@@ -1463,7 +1731,9 @@ export const createPortalView = (options: {
         const renderedSession = JSON.stringify(options.client.getSession());
         // Initial rows are detached while formatting, so their display lease
         // checks the accepted owner rather than row.isConnected.
-        const summaryIsCurrent = (): boolean => {
+        const summaryIsCurrent = (
+            includeCriteriaEditorEpoch = true
+        ): boolean => {
             const owner = options.getScope();
             return (
                 !destroyed &&
@@ -1476,7 +1746,8 @@ export const createPortalView = (options: {
                 (renderedCollection === null ||
                     renderedCollection.isCurrent()) &&
                 criteriaEpoch === renderedCriteriaEpoch &&
-                mountEpoch === renderedMountEpoch &&
+                (!includeCriteriaEditorEpoch ||
+                    mountEpoch === renderedMountEpoch) &&
                 JSON.stringify(options.client.getSession()) ===
                     renderedSession &&
                 fieldSelect.value === renderedFieldId &&
@@ -1511,6 +1782,12 @@ export const createPortalView = (options: {
             };
             for (const column of columns) {
                 const recordField = column.airtableField;
+                const canInlineEdit =
+                    (layoutSetting('layout') ?? 'grid') === 'grid' &&
+                    allowEditing &&
+                    column.inlineEditable &&
+                    !recordField.isComputed &&
+                    layoutSetting('disableInlineEdit') !== true;
                 const cell = element(
                     'td',
                     portalCellSummary(
@@ -1538,7 +1815,9 @@ export const createPortalView = (options: {
                                 );
                             }
                             if (
-                                config.type === AirtableFieldType.PERCENT &&
+                                (config.type === AirtableFieldType.PERCENT ||
+                                    config.type ===
+                                        AirtableFieldType.CURRENCY) &&
                                 typeof value === 'number' &&
                                 Number.isFinite(value)
                             ) {
@@ -1547,6 +1826,106 @@ export const createPortalView = (options: {
                                     airtableFieldConfig: config,
                                     fieldName: recordField.name,
                                 });
+                            }
+                            if (
+                                config.type === AirtableFieldType.DATE_TIME &&
+                                !recordField.isComputed &&
+                                typeof value === 'string' &&
+                                isDateFieldNativeValue(config.type, value)
+                            ) {
+                                return formatDateInputValue({
+                                    airtableValue: value,
+                                    airtableFieldConfig: config,
+                                });
+                            }
+                            if (
+                                config.type ===
+                                    AirtableFieldType.SINGLE_SELECT &&
+                                !recordField.isComputed &&
+                                typeof value === 'string' &&
+                                value !== ''
+                            ) {
+                                const { options } = getSelectFieldPolicy({
+                                    fieldType: config.type,
+                                    airtableField: { ...recordField, config },
+                                    miniExtConfig:
+                                        column.displayConfig ?? undefined,
+                                } as RuntimeFieldSchema);
+                                return (
+                                    options.find(
+                                        (option) => option.value === value
+                                    )?.label ?? value
+                                );
+                            }
+                            if (
+                                config.type ===
+                                    AirtableFieldType.MULTIPLE_SELECTS &&
+                                !recordField.isComputed
+                            ) {
+                                if (value == null) return '';
+                                if (
+                                    !Array.isArray(value) ||
+                                    Array.from(value).some(
+                                        (name) =>
+                                            typeof name !== 'string' ||
+                                            name === ''
+                                    )
+                                )
+                                    return 'Value unavailable';
+                                if (value.length === 0) return '';
+                                const { options } = getSelectFieldPolicy({
+                                    fieldType: config.type,
+                                    airtableField: { ...recordField, config },
+                                    miniExtConfig:
+                                        column.displayConfig ?? undefined,
+                                } as RuntimeFieldSchema);
+                                const labels = new Map(
+                                    options.map(({ value, label }) => [
+                                        value,
+                                        label,
+                                    ])
+                                );
+                                return value
+                                    .map((name) => labels.get(name) ?? name)
+                                    .join(', ');
+                            }
+                            if (
+                                config.type ===
+                                    AirtableFieldType.MULTIPLE_COLLABORATORS &&
+                                !recordField.isComputed &&
+                                !canInlineEdit
+                            ) {
+                                const team =
+                                    portalCollaboratorDisplayValue(value);
+                                // The Grid only shows collaborator labels for a nonblank native summary.
+                                const summary =
+                                    getReadableStringFromAirtableValue({
+                                        value: team,
+                                        airtableFieldConfig: config,
+                                        fieldName: recordField.name,
+                                        source: {
+                                            type: 'airtableMock',
+                                            linkedTableStates: {},
+                                        },
+                                    });
+                                if (summary === '') return '';
+                                return (
+                                    formatPortalCSVExportCollaborator({
+                                        field: { ...recordField, config },
+                                        value: team,
+                                    }) ?? ''
+                                );
+                            }
+                            if (
+                                config.type ===
+                                    AirtableFieldType.SINGLE_COLLABORATOR &&
+                                !recordField.isComputed
+                            ) {
+                                const name =
+                                    isObject(value) && 'name' in value
+                                        ? value.name
+                                        : undefined;
+                                return typeof name === 'string' ? name : '';
                             }
                             return displayValue(value);
                         },
@@ -1563,14 +1942,7 @@ export const createPortalView = (options: {
                         }
                     )
                 );
-                const gridMode = (layoutSetting('layout') ?? 'grid') === 'grid';
-                if (
-                    gridMode &&
-                    allowEditing &&
-                    column.inlineEditable &&
-                    !recordField.isComputed &&
-                    layoutSetting('disableInlineEdit') !== true
-                ) {
+                if (canInlineEdit) {
                     cell.append(
                         button('Edit cell', () => {
                             // Attachment entry carries a captured display policy.
@@ -1605,13 +1977,80 @@ export const createPortalView = (options: {
                 row.append(cell);
             }
             const controls = element('td', undefined, 'record-actions');
-            if (allowEditing && configuredChildId(config(), false) != null)
-                controls.append(
-                    button('Open Form', () => {
-                        if (!rowIsCurrent()) return;
-                        void openChild(recordId);
-                    })
-                );
+            if (allowEditing && configuredChildId(config(), false) != null) {
+                const ownsOpener = (): boolean =>
+                    rowIsCurrent() &&
+                    row.dataset.recordId === recordId &&
+                    card.contains(row) &&
+                    controls.parentElement === row &&
+                    opener.parentElement === controls;
+                const opener = button('Open Form', () => {
+                    if (!ownsOpener()) return;
+                    void openChild(recordId, undefined, rowOpener);
+                });
+                const rowOpener = {
+                    button: opener,
+                    canRestoreFocus: () =>
+                        ownsOpener() && !readRequired && !needsRefresh,
+                };
+                openers.set(recordId, rowOpener);
+                controls.append(opener);
+            }
+            if (
+                canDuplicate() &&
+                renderedCollection &&
+                record.id === recordId
+            ) {
+                const prefill = portalDuplicatePrefill({
+                    columns,
+                    fields: state.airtableFields,
+                    record,
+                    reverseFieldId:
+                        getPortalLinkedRecordFieldConfig(field())?.options
+                            .inverseLinkFieldId ?? null,
+                });
+                if (prefill) {
+                    const ownsDuplicate = () =>
+                        rowIsCurrent() &&
+                        // Opening the child retires the criteria editors, while
+                        // this exact accepted row still owns the copy.
+                        summaryIsCurrent(false) &&
+                        !readRequired &&
+                        !needsRefresh &&
+                        canDuplicate() &&
+                        row.dataset.recordId === recordId &&
+                        card.contains(row) &&
+                        controls.parentElement === row &&
+                        duplicateButton.parentElement === controls;
+                    const customTitle =
+                        config()?.duplicateRecordButtonCustomTitle;
+                    const duplicateButton = button(
+                        typeof customTitle === 'string' &&
+                            customTitle.length > 0
+                            ? customTitle
+                            : 'Duplicate',
+                        () => {
+                            if (!ownsDuplicate()) return;
+                            void openChild(
+                                null,
+                                undefined,
+                                {
+                                    button: duplicateButton,
+                                    canRestoreFocus: ownsDuplicate,
+                                },
+                                undefined,
+                                {
+                                    owner: renderedCollection,
+                                    sourceRecordId: recordId,
+                                    prefill,
+                                    isCurrent: ownsDuplicate,
+                                }
+                            );
+                        }
+                    );
+                    controls.append(duplicateButton);
+                }
+            }
             const pending = pendingForField().find(
                 (attempt) =>
                     attempt.recordId == null || attempt.recordId === recordId
@@ -1804,6 +2243,7 @@ export const createPortalView = (options: {
         // A later cell can retire the lease after earlier cells were formatted.
         // Publish the detached table only while the whole render is still owned.
         if (!summaryIsCurrent()) return;
+        rowOpeners = openers;
         results.append(
             element(
                 'p',
@@ -1866,6 +2306,7 @@ export const createPortalView = (options: {
                 const owner = getCollection();
                 criteriaReadRequired = true;
                 readRequired = true;
+                options.onEditFrameChange?.();
                 next.disabled = true;
                 create.disabled = true;
                 const accepted = () =>
@@ -1897,6 +2338,7 @@ export const createPortalView = (options: {
                         !selectionAvailable() || creatingChildId() == null;
                     closeEditor();
                     renderRecords();
+                    options.onEditFrameChange?.();
                     if (!accepted()) return;
                     mountCriteriaEditors();
                     status(
@@ -1924,7 +2366,7 @@ export const createPortalView = (options: {
             status('Reload the Portal before creating a record.', true);
             return;
         }
-        void openChild(null);
+        void openChild(null, undefined, { button: create });
     });
     actions.append(first, next, create);
     fieldSelect.addEventListener('change', () => {

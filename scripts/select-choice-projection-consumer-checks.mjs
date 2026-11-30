@@ -115,6 +115,68 @@ export async function checkSelectChoiceProjectionConsumer({
             }).choices,
             [choices[2]]
         );
+
+        const formulaChoices = [
+            { id: 'alpha', name: 'Alpha' },
+            { id: 'beta', name: 'Beta' },
+        ];
+        const omittedFalse = 'IF(RECORD_ID()="rec_other","offer")';
+        const formulaContext = {
+            record: { id: 'rec_original', fields: {} },
+            airtableFields: [],
+            linkedTableLoadingStates: {},
+        };
+        for (const [formula, selection, expected, expectedVisits] of [
+            [omittedFalse, [], ['Beta'], ['alpha', 'beta']],
+            [
+                'IF(RECORD_ID()="rec_original","offer")',
+                [],
+                ['Alpha', 'Beta'],
+                ['alpha', 'beta'],
+            ],
+            [
+                'IF(RECORD_ID()="rec_other","offer","")',
+                [],
+                ['Beta'],
+                ['alpha', 'beta'],
+            ],
+            ['FALSE()', [], ['Beta'], ['alpha', 'beta']],
+            [omittedFalse, ['Alpha'], ['Alpha', 'Beta'], ['beta']],
+            [
+                'IF(TRUE(), IF(TRUE()))',
+                [],
+                ['Alpha', 'Beta'],
+                ['alpha', 'beta'],
+            ],
+        ]) {
+            const selectedValues = Object.freeze([...selection]);
+            const visits = [];
+            const evaluation = api.createSelectFormulaEvaluation({
+                enabled: true,
+                context: formulaContext,
+                formulaForChoice(choice) {
+                    visits.push(choice.id);
+                    return choice.id === 'alpha' ? formula : 'TRUE()';
+                },
+            });
+            assert.deepEqual(visits, []);
+            const projected = api.projectSelectChoices({
+                choices: formulaChoices,
+                selectedValues,
+                getValue: (choice) => choice.name,
+                allowedOptionIds: null,
+                retainSelected: true,
+                evaluation,
+            });
+            assert.equal(projected.status, 'ready', formula);
+            assert.deepEqual(
+                projected.choices.map(({ name }) => name),
+                expected,
+                formula
+            );
+            assert.deepEqual(visits, expectedVisits, formula);
+            assert.deepEqual(selectedValues, selection);
+        }
         checks++;
     }
     return checks;

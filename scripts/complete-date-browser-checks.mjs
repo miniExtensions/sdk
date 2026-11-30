@@ -277,6 +277,245 @@ async function checkCompleteDatePresentation({
     );
 }
 
+async function checkRepeatedHourBlur({
+    page,
+    open,
+    snapshot,
+    finish,
+    evidence,
+}) {
+    const adjacent = page.getByRole('textbox', {
+        name: 'Adjacent draft',
+        exact: true,
+    });
+    const save = page.getByRole('button', { name: 'Save', exact: true });
+    const openOccurrence = async (value) => {
+        const input = await open('datetime');
+        // Leave room for a real click outside the floating calendar.
+        await page.addStyleTag({ content: '#adjacent { margin-top: 300px; }' });
+        await page.evaluate(
+            (original) => window.dateProof.change({ value: original }),
+            value
+        );
+        await page.waitForFunction(
+            (display) =>
+                document.querySelector('.mx-sdk-complete-date-input')?.value ===
+                display,
+            '2024-11-03 01:30'
+        );
+        const state = await snapshot();
+        assert.equal(state.value, value);
+        assert.deepEqual(state.writes, []);
+        assert.deepEqual(state.saves, []);
+        return { input, state };
+    };
+
+    const occurrences = [
+        { label: 'daylight', value: '2024-11-03T05:30:00.000Z' },
+        { label: 'standard', value: '2024-11-03T06:30:00.000Z' },
+    ];
+    const unchanged = [];
+    evidence.repeatedHour = { unchanged };
+    for (const { label, value } of occurrences) {
+        const { input, state } = await openOccurrence(value);
+        await input.focus();
+        assert(await input.evaluate((node) => document.activeElement === node));
+        await adjacent.click();
+        assert(
+            await adjacent.evaluate((node) => document.activeElement === node)
+        );
+        const afterBlur = await snapshot();
+        const sample = { original: value, afterBlur };
+        unchanged.push(sample);
+        assert.deepEqual(afterBlur, state, `Unchanged ${label} occurrence`);
+        assert.equal(await input.inputValue(), '2024-11-03 01:30');
+
+        const draft = 'Adjacent appointment notes';
+        await adjacent.fill(draft);
+        await save.click();
+        const afterSave = await snapshot();
+        sample.afterSave = afterSave;
+        assert.deepEqual(afterSave, {
+            ...state,
+            adjacent: draft,
+            saves: [{ value, adjacent: draft }],
+        });
+        await finish(`datetime-repeated-hour-${label}-save`);
+    }
+
+    const { input, state } = await openOccurrence(occurrences[1].value);
+    await input.fill('2024-11-03 02:15');
+    assert.deepEqual(await snapshot(), state);
+    await adjacent.click();
+    const afterEdit = await snapshot();
+    evidence.repeatedHour.deliberateEdit = afterEdit;
+    const editedValue = '2024-11-03T07:15:00.000Z';
+    assert.deepEqual(afterEdit, {
+        ...state,
+        value: editedValue,
+        writes: [{ value: editedValue, writer: 'first' }],
+    });
+    assert.equal(await input.inputValue(), '2024-11-03 02:15');
+    await finish('datetime-repeated-hour-deliberate-edit');
+}
+
+async function checkDateTimePointerEscape({
+    page,
+    open,
+    snapshot,
+    finish,
+    evidence,
+}) {
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 375, height: 860 });
+    const seed = '2024-07-01T10:30:00.000Z';
+    const display = '2024-07-01 10:30';
+    const popup = page.locator('.mx-sdk-complete-date-popup');
+    const openTimePanel = async () => {
+        const input = await open('datetime');
+        await page.evaluate((value) => {
+            window.dateProof.change({
+                value,
+                config: {
+                    type: 'dateTime',
+                    options: {
+                        dateFormat: { format: 'YYYY-MM-DD' },
+                        timeFormat: { format: 'HH:mm' },
+                        timeZone: 'UTC',
+                    },
+                },
+            });
+        }, seed);
+        await page.waitForFunction(
+            (text) => document.querySelector('input#date')?.value === text,
+            display
+        );
+        await input.click();
+        const opener = popup.getByRole('button', {
+            name: 'Adjust time',
+            exact: true,
+        });
+        assert.equal(await opener.innerText(), '10:30');
+        await opener.click();
+        await popup.locator('.rdtTime').waitFor();
+        return input;
+    };
+    const checkDismissed = async (input) => {
+        await popup.waitFor({ state: 'detached' });
+        assert.equal(await input.getAttribute('aria-expanded'), 'false');
+        assert.equal(await input.inputValue(), display);
+        const { value, writes, saves } = await snapshot();
+        assert.deepEqual(
+            { value, writes, saves },
+            { value: seed, writes: [], saves: [] }
+        );
+    };
+
+    let input = await openTimePanel();
+    await page.keyboard.press('Escape');
+    await checkDismissed(input);
+    assert(
+        await input.evaluate((node) => node === document.activeElement),
+        'Escape immediately after pointer activation restores Appointment focus'
+    );
+    await finish('datetime-pointer-escape');
+
+    input = await openTimePanel();
+    const outside = page.getByRole('button', {
+        name: 'Outside calendar',
+        exact: true,
+    });
+    await outside.click();
+    assert(await outside.evaluate((node) => node === document.activeElement));
+    await page.keyboard.press('Escape');
+    await checkDismissed(input);
+    assert(await outside.evaluate((node) => node === document.activeElement));
+    await finish('datetime-pointer-outside-escape');
+
+    input = await openTimePanel();
+    const before = await outside.evaluate((button) => {
+        const document = button.ownerDocument;
+        const field = document.querySelector('input#date');
+        const anchor = field.closest('.mx-sdk-complete-date-control');
+        const popup = document.getElementById(
+            field.getAttribute('aria-controls')
+        );
+        // This isolated control keeps the picker mounted for the Escape test.
+        // Suppress only this focusin, which normally dismisses the picker.
+        let interceptedFocus = false;
+        const holdOpen = (event) => {
+            if (event.target === button) {
+                interceptedFocus = true;
+                event.stopPropagation();
+            }
+        };
+        window.addEventListener('focusin', holdOpen, true);
+        try {
+            button.focus({ preventScroll: true });
+        } finally {
+            window.removeEventListener('focusin', holdOpen, true);
+        }
+        const state = () => ({
+            outsideFocused: document.activeElement === button,
+            inputExpanded: field.getAttribute('aria-expanded') === 'true',
+            popupConnected: popup.isConnected,
+        });
+        // Radix handles outside Escape on document capture. Observe it after
+        // the SDK's window listener and before Radix can close the picker.
+        window.addEventListener(
+            'keydown',
+            (event) => {
+                button.dataset.escapeWitness = JSON.stringify({
+                    ...state(),
+                    key: event.key,
+                    outsideTarget: event.target === button,
+                    trusted: event.isTrusted,
+                    defaultPrevented: event.defaultPrevented,
+                });
+            },
+            { capture: true, once: true }
+        );
+        return {
+            ...state(),
+            outsideOwner: !anchor.contains(button) && !popup.contains(button),
+            interceptedFocus,
+        };
+    });
+    const openOutside = {
+        outsideFocused: true,
+        inputExpanded: true,
+        popupConnected: true,
+    };
+    const observed = (evidence.datetimeMountedOutsideEscape = { before });
+    assert.deepEqual(before, {
+        ...openOutside,
+        outsideOwner: true,
+        interceptedFocus: true,
+    });
+    await page.keyboard.press('Escape');
+    observed.keydown = JSON.parse(
+        (await outside.getAttribute('data-escape-witness')) ?? 'null'
+    );
+    assert.deepEqual(
+        observed.keydown,
+        {
+            ...openOutside,
+            key: 'Escape',
+            outsideTarget: true,
+            trusted: true,
+            defaultPrevented: false,
+        },
+        'The open picker must leave an outside Escape to the host'
+    );
+    await checkDismissed(input);
+    observed.outsideFocusedAfter = await outside.evaluate(
+        (node) => node === document.activeElement
+    );
+    assert.equal(observed.outsideFocusedAfter, true);
+    await finish('datetime-mounted-outside-escape-guard');
+    await page.setViewportSize(viewport);
+}
+
 export async function checkCompleteDateBrowser({
     browser,
     consumer,
@@ -363,6 +602,7 @@ export async function checkCompleteDateBrowser({
                 fullPage: true,
             });
         };
+        await checkRepeatedHourBlur({ page, open, snapshot, finish, evidence });
         let input = await open('date');
         await input.click();
         const weekdayWidths = await page
@@ -450,7 +690,7 @@ export async function checkCompleteDateBrowser({
             body.style.font = '16px/1.5 Arial, sans-serif';
             body.style.color = 'rgb(2, 8, 23)';
         });
-        await page.getByRole('cell', { name: '10:30', exact: true }).click();
+        await dayPopup.locator('.rdtTimeToggle').click();
         const timePanel = await dayPopup.evaluate((node) => {
             const style = getComputedStyle(node);
             return {
@@ -560,6 +800,64 @@ export async function checkCompleteDateBrowser({
             '1'
         );
         await finish('datetime-enter-explicit-save');
+
+        input = await open('datetime');
+        await page.evaluate(() =>
+            window.dateProof.change({ value: '2024-07-02T14:30:00.000Z' })
+        );
+        assert.equal(await input.inputValue(), '2024-07-02 10:30');
+        await input.focus();
+        await dayPopup.waitFor();
+        await page.keyboard.press('Tab');
+        const adjustTime = dayPopup.getByRole('button', {
+            name: 'Adjust time',
+            exact: true,
+        });
+        assert.equal(
+            await page.evaluate(() =>
+                document.activeElement?.getAttribute('aria-label')
+            ),
+            'Adjust time',
+            'Tab from Appointment reaches the time-panel button'
+        );
+        assert(
+            await adjustTime.evaluate((node) => node === document.activeElement)
+        );
+        await page.keyboard.press('Enter');
+        const timeActions = [
+            'Increase hour',
+            'Decrease hour',
+            'Increase minute',
+            'Decrease minute',
+        ];
+        const beforeKeyboard = await snapshot();
+        assert.deepEqual(beforeKeyboard.writes, []);
+        for (const [index, name] of timeActions.entries()) {
+            const action = dayPopup.getByRole('button', { name, exact: true });
+            assert(
+                await action.evaluate((node) => node === document.activeElement)
+            );
+            if (index === 0) await page.keyboard.press('Space');
+            if (index < timeActions.length - 1)
+                await page.keyboard.press('Tab');
+        }
+        assert.equal(await input.inputValue(), '2024-07-02 11:30');
+        assert.deepEqual((await snapshot()).writes, [
+            { value: '2024-07-02T15:30:00.000Z', writer: 'first' },
+        ]);
+        await page.keyboard.press('Escape');
+        await dayPopup.waitFor({ state: 'detached' });
+        assert(await input.evaluate((node) => node === document.activeElement));
+        assert.deepEqual((await snapshot()).saves, []);
+        await finish('datetime-keyboard-adjust');
+
+        await checkDateTimePointerEscape({
+            page,
+            open,
+            snapshot,
+            finish,
+            evidence,
+        });
 
         input = await open('dialog');
         await input.click();

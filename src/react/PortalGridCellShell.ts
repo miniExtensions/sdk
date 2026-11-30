@@ -104,11 +104,13 @@ export function PortalGridCellShell({
             },
             onCopy(event: ClipboardEvent<HTMLTableCellElement>) {
                 const node = event.currentTarget;
+                const root = node.getRootNode();
                 if (
                     event.defaultPrevented ||
                     copyDisabled ||
                     !selected ||
-                    node.ownerDocument.activeElement !== node ||
+                    !('activeElement' in root) ||
+                    root.activeElement !== node ||
                     node.ownerDocument.getSelection()?.toString()
                 )
                     return;

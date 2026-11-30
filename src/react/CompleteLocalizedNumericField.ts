@@ -576,7 +576,9 @@ export function CompleteLocalizedNumericField({
                             event.key === 'Enter'
                         ) {
                             event.preventDefault();
-                            if (!event.nativeEvent.isComposing)
+                            const { isComposing, keyCode } = event.nativeEvent;
+                            // IME confirmation can report 229 after isComposing clears.
+                            if (!isComposing && keyCode !== 229)
                                 event.currentTarget.blur();
                         }
                     },

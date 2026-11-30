@@ -187,6 +187,9 @@ conservative exclusion as remembered create progress. This presentation policy
 does not change native numeric Save values or dirty field IDs. A visually
 hidden title retains its semantic accessible name. Numeric zero remains a
 review answer; unchecked checkboxes, zero ratings and blank barcode text do not.
+Manual root Form Review presents physical Duration answers using their configured
+clock format, including zero. Blank Duration answers are omitted and Save keeps
+the original numeric seconds.
 URLs are displayed as text, with no link or embedded content.
 Barcode answers keep the starter's existing readonly display; review adds no
 barcode editor.

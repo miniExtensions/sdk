@@ -1,0 +1,90 @@
+name: SDK 8668 same-kit Ubuntu comparison
+
+on:
+    push:
+        branches: [codex/eight-8668-same-kit-ubuntu-socket]
+
+permissions:
+    contents: read
+    actions: read
+
+concurrency:
+    group: sdk-8668-same-kit-ubuntu
+    cancel-in-progress: false
+
+jobs:
+    compare:
+        if: ${{ github.repository == 'miniExtensions/sdk' && github.repository_id == '1396673399' && github.event_name == 'push' && github.ref == 'refs/heads/codex/eight-8668-same-kit-ubuntu-socket' && github.event.created == true && github.event.deleted == false && github.event.forced == false && github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == '1' }}
+        runs-on: ubuntu-latest
+        timeout-minutes: 55
+        defaults:
+            run:
+                shell: bash
+        steps:
+            - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+              with:
+                  ref: ${{ github.sha }}
+                  fetch-depth: 2
+                  persist-credentials: false
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+              with:
+                  node-version: 24.22.3
+            - name: Verify the diagnostic ref and tooling
+              id: preflight
+              run: bash .github/diagnostics/sdk-8668/run.sh preflight
+            - name: Verify and extract the retained inputs
+              id: inputs
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: bash .github/diagnostics/sdk-8668/run.sh inputs
+            - name: Install frozen tooling once
+              id: tooling
+              env:
+                  npm_config_before: '2026-11-28T20:26:09.672Z'
+              run: |
+                  npm install --global pnpm@10.28.2
+                  pnpm install --frozen-lockfile
+            - name: Seed both consumer stores from the frozen install
+              id: stores
+              run: bash .github/diagnostics/sdk-8668/run.sh stores
+            - name: Run baseline archive controls
+              run: bash .github/diagnostics/sdk-8668/run.sh controls baseline
+            - name: Run the baseline Chromium pair
+              id: baseline
+              timeout-minutes: 13
+              run: bash .github/diagnostics/sdk-8668/run.sh pair baseline
+            - name: Clean baseline browser processes and scratch
+              id: clean-baseline
+              if: ${{ always() && steps.preflight.outcome == 'success' }}
+              run: bash .github/diagnostics/sdk-8668/run.sh cleanup baseline
+            - name: Apply the reviewed reader patch and run candidate archive controls
+              id: candidate-controls
+              if: ${{ !cancelled() && steps.stores.outcome == 'success' && steps.baseline.outcome != 'skipped' && steps.clean-baseline.outcome == 'success' }}
+              run: bash .github/diagnostics/sdk-8668/run.sh controls candidate
+            - name: Run the candidate Chromium pair
+              id: candidate
+              if: ${{ !cancelled() && steps.candidate-controls.outcome == 'success' }}
+              timeout-minutes: 13
+              run: bash .github/diagnostics/sdk-8668/run.sh pair candidate
+            - name: Clean candidate browser processes and scratch
+              id: clean-candidate
+              if: ${{ always() && steps.preflight.outcome == 'success' }}
+              run: bash .github/diagnostics/sdk-8668/run.sh cleanup candidate
+            - name: Verify the comparison and write its receipt
+              if: ${{ always() && steps.inputs.outcome == 'success' }}
+              env:
+                  BASELINE_OUTCOME: ${{ steps.baseline.outcome }}
+                  BASELINE_CLEANUP: ${{ steps.clean-baseline.outcome }}
+                  CANDIDATE_OUTCOME: ${{ steps.candidate.outcome }}
+                  CANDIDATE_CLEANUP: ${{ steps.clean-candidate.outcome }}
+              run: bash .github/diagnostics/sdk-8668/run.sh compare
+            - name: Retain the comparison evidence
+              if: ${{ always() && steps.preflight.outcome == 'success' }}
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+              with:
+                  name: sdk-8668-same-kit-${{ github.run_id }}-attempt-1
+                  path: |
+                      ${{ runner.temp }}/sdk-8668-${{ github.run_id }}-1/results
+                      !${{ runner.temp }}/sdk-8668-${{ github.run_id }}-1/results/reference/**
+                  if-no-files-found: error
+                  retention-days: 7

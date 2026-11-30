@@ -12,6 +12,10 @@ export type FormulaRunOutcome =
     | { type: 'value'; value: string | number }
     | { type: 'error'; code: 'runtime-error' | 'non-finite-result' };
 
+export function parseFormula(source: string): _Expr {
+    return new Parser(new Lexer(source).tokenize()).parse();
+}
+
 export default class FormulaRunner {
     private interpreter: Interpreter;
     private _expr: _Expr;
@@ -21,9 +25,7 @@ export default class FormulaRunner {
         doNotThrowForUnknownFields = false,
         options: FormulaInterpreterOptions = {}
     ) {
-        const lexer = new Lexer(source);
-        const parser = new Parser(lexer.tokenize());
-        this._expr = parser.parse();
+        this._expr = parseFormula(source);
         this.interpreter = new Interpreter(
             this.expr,
             doNotThrowForUnknownFields,

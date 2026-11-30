@@ -563,6 +563,7 @@ const browserStarterFiles = [
     'src/fields.ts',
     'src/customFieldRenderer.ts',
     'src/portal.ts',
+    'src/portalDuplicate.ts',
     'src/confirmation.ts',
     'src/review.ts',
     'src/linkedReview.ts',

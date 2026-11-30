@@ -162,7 +162,15 @@ function renderKeyboardTimePicker(
                 else adjust?.();
             },
             onClickCapture(event: React.MouseEvent<HTMLDivElement>) {
-                if (event.target === opener && event.detail === 0 && current())
+                // Opening the time view removes its opener. Carry its focus
+                // into the new view so the existing Escape handler owns it.
+                if (
+                    opener &&
+                    event.target === opener &&
+                    (event.detail === 0 ||
+                        opener.ownerDocument.activeElement === opener) &&
+                    current()
+                )
                     focusTime.current = true;
             },
             onClick(event: React.MouseEvent<HTMLDivElement>) {

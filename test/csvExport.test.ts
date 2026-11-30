@@ -11,7 +11,10 @@ import {
     type CSVExportPlatform,
 } from '../src/portals/csvExport.js';
 import { serializeCSVExportDocument } from '../src/portals/csvSerialization.js';
-import { removeMarkdown } from '../src/formulas/removeMarkdown.js';
+import {
+    removeMarkdown,
+    removePortalCSVRichTextMarkdown,
+} from '../src/formulas/removeMarkdown.js';
 import {
     AirtableFieldType,
     type AirtableValue,
@@ -424,6 +427,9 @@ it('keeps literal comparisons in default physical Portal Grid Rich Text CSV cell
         ['Mail <alerts@example.com>.', 'Mail .'],
         ['Mail <mailto:alerts+ops@example.com>.', 'Mail .'],
         ["<SPAN data-id=stock hidden title='5 > 3'>Restock</SPAN>", 'Restock'],
+        ['<x-note data-id="stock">Restock</x-note>', 'Restock'],
+        ['<svg><title>Stock</title></svg>', 'Stock'],
+        ['Memo <x-note> pending', 'Memo <x-note> pending'],
         ['North<br>South', 'NorthSouth'],
         [malformed, malformed],
         ['Stock < 10', 'Stock < 10'],
@@ -456,6 +462,9 @@ it('keeps literal comparisons in default physical Portal Grid Rich Text CSV cell
             'Mail .',
             'Mail .',
             'Restock',
+            'Restock',
+            'Stock',
+            'Memo <x-note> pending',
             'NorthSouth',
             '"' + malformed.replaceAll('"', '""') + '"',
             'Stock < 10',
@@ -515,6 +524,25 @@ it('keeps literal comparisons in default physical Portal Grid Rich Text CSV cell
         ),
         cases.map(([value]) => value)
     );
+});
+
+it('strips matched Portal CSV markup across prose without consuming literal unknown tags', () => {
+    for (const [stored, expected] of [
+        [
+            '<x-note>qty<limit or orders>target</x-note>',
+            'qty<limit or orders>target',
+        ],
+        ['<x-note>\n**Restock**\n</x-note>', 'Restock'],
+        ['<x-one>Text</x-two>', '<x-one>Text</x-two>'],
+        [
+            '<x-one><x-two>Text</x-one></x-two>',
+            '<x-one><x-two>Text</x-one></x-two>',
+        ],
+        ['Memo <x-note>\n~~~\n</x-note>\n~~~', 'Memo <x-note>\n\n</x-note>'],
+        ['<x-note><span title="</x-note>">Text</span>', '<x-note>Text'],
+    ]) {
+        assert.equal(removePortalCSVRichTextMarkdown(stored), expected);
+    }
 });
 
 it('rounds physical Portal Grid percentages from the original fraction', async () => {

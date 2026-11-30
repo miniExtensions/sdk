@@ -19,7 +19,8 @@ const formTitleMarkup =
     /<!--.*?-->|<!doctype\s+[^<>]*>|<\/?[a-z][\w:-]*(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
 // Recognize standard and legacy HTML element names without treating unknown
 // identifiers in comparisons as tags.
-const portalCSVTagNames = `
+const portalCSVTagNames = new Set(
+    `
     a abbr address area article aside audio b base bdi bdo blockquote body br
     button canvas caption cite code col colgroup data datalist dd del details
     dfn dialog div dl dt em embed fieldset figcaption figure footer form h1 h2
@@ -32,19 +33,19 @@ const portalCSVTagNames = `
     frameset isindex keygen listing marquee menuitem multicol nextid nobr
     noembed noframes param plaintext rb rtc spacer strike tt xmp
 `
-    .trim()
-    .split(/\s+/)
-    .join('|');
-const portalCSVTagName = `(?:${portalCSVTagNames})`;
+        .trim()
+        .split(/\s+/)
+);
+const portalCSVTagName = String.raw`[a-z][\w.:-]*`;
 const portalCSVMarkup = new RegExp(
     [
         // Preserve the CSV behavior for Markdown URL and email autolinks.
         String.raw`<[a-z][a-z0-9+.-]{1,31}:[^<>\x00-\x20]*>`,
         String.raw`<[a-z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*>`,
-        String.raw`<!--.*?-->|<!doctype[ \t\r\f]+[a-z][^<>]*>`,
-        String.raw`</${portalCSVTagName}[ \t\r\f]*>`,
+        String.raw`<!--.*?-->|<!doctype[ \t\r\f]+[a-z][^<>\n]*>`,
+        String.raw`</(${portalCSVTagName})[ \t\r\f]*>`,
         // Attributes require complete values. Quoted values may contain >.
-        String.raw`<${portalCSVTagName}(?:[ \t\r\f]+[a-z_:][\w.:-]*(?:[ \t\r\f]*=[ \t\r\f]*(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+))?)*[ \t\r\f]*/?>`,
+        String.raw`<(${portalCSVTagName})(?:[ \t\r\f]+[a-z_:][\w.:-]*(?:[ \t\r\f]*=[ \t\r\f]*(?:"[^"\n]*"|'[^'\n]*'|[^\s"'=<>\x60]+))?)*[ \t\r\f]*(/)?>`,
     ].join('|'),
     'gi'
 );
@@ -52,9 +53,49 @@ const portalCSVMarkup = new RegExp(
 const emphasis =
     /(\*){1,3}(.+?)\1{1,3}|(?<![\p{L}\p{M}\p{N}_])(_{1,3})(?![_\s])(.+?)(?<![_\s])\3(?![\p{L}\p{M}\p{N}_])/gu;
 
+function stripPortalCSVMarkup(text: string): string {
+    const tokens = Array.from(text.matchAll(portalCSVMarkup));
+    const followingClosers = new Map<string, number>();
+    for (const [, closing] of tokens) {
+        if (!closing) continue;
+        const name = closing.toLowerCase();
+        followingClosers.set(name, (followingClosers.get(name) ?? 0) + 1);
+    }
+
+    const pending: { name: string; index: number }[] = [];
+    const removed = new Set<number>();
+    for (const token of tokens) {
+        const [, closing, opening, selfClosing] = token;
+        const name = (closing ?? opening)?.toLowerCase();
+        if (!name || portalCSVTagNames.has(name)) {
+            removed.add(token.index);
+            continue;
+        }
+        if (closing) {
+            followingClosers.set(name, (followingClosers.get(name) ?? 0) - 1);
+            const opener = pending.pop();
+            if (opener?.name === name) {
+                removed.add(opener.index);
+                removed.add(token.index);
+            } else {
+                // Leave crossed or mismatched tags in the text.
+                pending.length = 0;
+            }
+        } else if (!selfClosing && (followingClosers.get(name) ?? 0) > 0) {
+            // An unmatched operand cannot block a real enclosing pair.
+            pending.push({ name, index: token.index });
+        }
+    }
+    return text.replace(
+        portalCSVMarkup,
+        (tag, _closing, _opening, _selfClosing, index: number) =>
+            removed.has(index) ? '' : tag
+    );
+}
+
 function plainTextFromMarkdown(
     markdown: string,
-    tags: RegExp,
+    tags: RegExp | ((text: string) => string),
     cache: Map<string, string>,
     literalMode?: 'code' | 'escapedAsterisks'
 ): string {
@@ -62,7 +103,16 @@ function plainTextFromMarkdown(
         return cache.get(markdown)!;
     }
     const lines = markdown.split('\n');
-    const processedLines = [];
+    const processedLines: string[] = [];
+    const pendingTagLines: string[] = [];
+    const flushTagLines = () => {
+        if (typeof tags !== 'function' || pendingTagLines.length === 0) return;
+        // Close pairs across prose lines, but never across a code fence.
+        for (const line of tags(pendingTagLines.join('\n')).split('\n')) {
+            if (line.trim() !== '') processedLines.push(line);
+        }
+        pendingTagLines.length = 0;
+    };
     let insideFencedCodeBlock = false;
 
     for (const rawLine of lines) {
@@ -71,6 +121,7 @@ function plainTextFromMarkdown(
 
         // Handle fenced code blocks (e.g., ``` or ~~~)
         if (line.startsWith('```') || line.startsWith('~~~')) {
+            flushTagLines();
             insideFencedCodeBlock = !insideFencedCodeBlock;
             if (!insideFencedCodeBlock) {
                 processedLines.push(''); // Add a blank line after closing a code block
@@ -171,6 +222,10 @@ function plainTextFromMarkdown(
         line = line.replace(/\[.*?\]\(.*?\)/g, (match) => match); // Preserve links
 
         // Remove HTML tags
+        if (typeof tags === 'function') {
+            pendingTagLines.push(line);
+            continue;
+        }
         line = line.replace(tags, '');
         if (literals?.length) {
             line = line.replace(/\uE000(\d+)\uE000/g, (_match, index) => {
@@ -188,6 +243,7 @@ function plainTextFromMarkdown(
     }
 
     // Join processed lines with double newlines for consistency
+    flushTagLines();
     const res = processedLines
         .join('\n\n')
         .replace(/\n{3,}/g, '\n\n') // Limit consecutive newlines
@@ -201,7 +257,11 @@ export const removeMarkdown = (markdown: string): string =>
     plainTextFromMarkdown(markdown, markup, markdownCache);
 
 export const removePortalCSVRichTextMarkdown = (markdown: string): string =>
-    plainTextFromMarkdown(markdown, portalCSVMarkup, portalCSVRichTextCache);
+    plainTextFromMarkdown(
+        markdown,
+        stripPortalCSVMarkup,
+        portalCSVRichTextCache
+    );
 
 export const removeFormTitleMarkdown = (markdown: string): string =>
     plainTextFromMarkdown(markdown, formTitleMarkup, formTitleCache, 'code');

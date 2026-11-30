@@ -338,6 +338,7 @@ for (const row of [
         },
         value: '2024-07-01T14:30:00.000Z',
         display: '2024-07-01 10:30',
+        writesOnBlur: [],
     },
     {
         original: datetime,
@@ -347,6 +348,7 @@ for (const row of [
         },
         value: '2024-07-01T14:30:00.000Z',
         display: '2024-07-01 2:30pm',
+        writesOnBlur: [],
     },
     {
         original: {
@@ -359,12 +361,14 @@ for (const row of [
         },
         value: '2024-07-01',
         display: '1/7/2024',
+        writesOnBlur: ['2024-07-01'],
     },
 ] satisfies {
     original: CompleteDateFieldProps['airtableDateConfig'];
     replacement: CompleteDateFieldProps['airtableDateConfig'];
     value: string;
     display: string;
+    writesOnBlur: string[];
 }[])
     it(`resets drafts on semantic metadata replacement to ${row.display} without writing`, async (t) => {
         const f = await fixture(t, {
@@ -378,7 +382,7 @@ for (const row of [
         assert.equal(input.value, row.display);
         assert.deepEqual(f.writes, []);
         await f.blur();
-        assert.deepEqual(f.writes, [row.value]);
+        assert.deepEqual(f.writes, row.writesOnBlur);
     });
 
 it('preserves readonly existing out-of-range bytes and refuses commits after host retirement', async (t) => {

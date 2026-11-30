@@ -413,14 +413,12 @@ export function CompleteDateField(
                                             text: event.currentTarget.value,
                                         });
                                 },
-                                onBlur(event) {
+                                onBlur() {
+                                    // Unchanged wall-clock text can represent two instants.
                                     if (
                                         props.airtableDateConfig.type ===
                                             'dateTime' &&
-                                        draft.text === canonicalText() &&
-                                        event.currentTarget.ownerDocument
-                                            .getElementById(calendarId)
-                                            ?.contains(event.relatedTarget)
+                                        draft.text === canonicalText()
                                     )
                                         return;
                                     blur();

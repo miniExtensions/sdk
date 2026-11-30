@@ -47,6 +47,73 @@ const writableZeroId = 'fld_review_percent_writable_zero';
 const writableEmptyId = 'fld_review_percent_writable_empty';
 const ordinaryNumberId = 'fld_review_ordinary_number';
 const editedPercent = 0.425;
+const quantityId = 'fld_review_number_quantity';
+const quantityInput = '1234.5';
+const editedQuantity = 1234.5;
+const decimalComma = { numberSeparator: 'period-comma' };
+const configuredNumberAnswers = [
+    {
+        id: quantityId,
+        title: 'Quantity',
+        value: 23.75,
+        readOnly: false,
+        config: { ...decimalComma, showThousandsSeparator: true },
+        display: '1.234,50',
+    },
+    {
+        id: 'fld_review_number_negative',
+        title: 'Read-only negative quantity',
+        value: -1234.5,
+        config: { ...decimalComma, showThousandsSeparator: true },
+        display: '-1.234,50',
+    },
+    {
+        id: 'fld_review_number_zero',
+        title: 'Configured zero quantity',
+        value: 0,
+        config: decimalComma,
+        display: '0,00',
+    },
+    {
+        id: 'fld_review_number_ungrouped',
+        title: 'Quantity without grouping',
+        value: 1234.5,
+        config: { ...decimalComma, showThousandsSeparator: false },
+        display: '1234,50',
+    },
+    {
+        id: 'fld_review_number_default_grouped',
+        title: 'Grouped quantity with default separator',
+        value: 1234.5,
+        config: { showThousandsSeparator: true },
+        display: '1,234.50',
+    },
+    {
+        id: 'fld_review_number_default_ungrouped',
+        title: 'Ungrouped quantity with default separator',
+        value: 1234.5,
+        config: { showThousandsSeparator: false },
+        display: '1234.50',
+    },
+    {
+        id: 'fld_review_number_masked',
+        title: 'Masked quantity',
+        value: 9876.25,
+        config: {
+            ...decimalComma,
+            showThousandsSeparator: true,
+            obscurePassword: true,
+        },
+        display: '••••••••',
+    },
+    {
+        id: 'fld_review_number_blank',
+        title: 'Blank quantity',
+        value: null,
+        config: { ...decimalComma, showThousandsSeparator: true },
+        display: null,
+    },
+];
 const numericAnswers = [
     ['fld_review_percent_quarter', 'Quarter percent', 0.25],
     ['fld_review_percent_zero', 'Zero percent', 0],
@@ -56,10 +123,24 @@ const numericAnswers = [
     [writableZeroId, 'Writable zero percent', 0, 1, false],
     [writableEmptyId, 'Writable empty percent', null, 1, false],
     [ordinaryNumberId, 'Ordinary number', 0.375, 1, false, 'number'],
+    ...configuredNumberAnswers.map(
+        ({ id, title, value, readOnly = true, config }) => [
+            id,
+            title,
+            value,
+            2,
+            readOnly,
+            'number',
+            config,
+        ]
+    ),
 ];
 const numericReviewTitles = numericAnswers
     .filter(([, , value]) => value !== null)
     .map(([, title]) => title);
+const expectedNumberRows = Object.fromEntries(
+    configuredNumberAnswers.map(({ id, display }) => [id, display])
+);
 const currencyId = 'fld_review_currency';
 const currencyName = 'Currency amount';
 const currencyValue = 1234.56789;
@@ -388,6 +469,7 @@ export async function checkBrowserReviewExample({
                 precision = 0,
                 readOnly = true,
                 type = 'percent',
+                displayConfig,
             ] of numericAnswers) {
                 const airtableField = {
                     id,
@@ -402,6 +484,7 @@ export async function checkBrowserReviewExample({
                     airtableField,
                     miniExtConfig: {
                         readOnly,
+                        ...displayConfig,
                         ...(multipagePercent && id === numericAnswers[0][0]
                             ? { headerSectionTitle: 'Percent answers' }
                             : {}),
@@ -1200,6 +1283,14 @@ export async function checkBrowserReviewExample({
                     assert.equal(fixture.state.calls.length, 1);
                     assert.equal(saves().length, 0);
                 }
+                const quantity = field(quantityId);
+                assert.ok(quantity instanceof window.HTMLInputElement);
+                assert.equal(quantity.type, 'text');
+                assert.equal(quantity.disabled, false);
+                assert.equal(quantity.closest('[hidden]'), null);
+                assert.equal(quantity.value, String(initial[quantityId]));
+                edit(quantityId, quantityInput);
+                assert.equal(quantity.getAttribute('aria-invalid'), 'false');
                 let dialog = await open();
                 assert.deepEqual(
                     [...dialog.querySelectorAll('dt')].map(
@@ -1240,6 +1331,15 @@ export async function checkBrowserReviewExample({
                 const row = (id) =>
                     dialog.querySelector(`[data-review-field-id="${id}"]`);
                 const rowText = (id) => row(id)?.nextElementSibling.textContent;
+                const numberRows = () =>
+                    Object.fromEntries(
+                        configuredNumberAnswers.map(({ id }) => [
+                            id,
+                            rowText(id) ?? null,
+                        ])
+                    );
+                const displayedNumbers = numberRows();
+                assert.deepEqual(displayedNumbers, expectedNumberRows);
                 const display = {
                     pages: multipagePercent ? 2 : 1,
                     quarter: rowText(numericAnswers[0][0]),
@@ -1282,6 +1382,7 @@ export async function checkBrowserReviewExample({
                 edit(writablePercentId, String(editedPercent));
                 dialog = await open();
                 assert.equal(rowText(writablePercentId), '42.5%');
+                assert.deepEqual(numberRows(), expectedNumberRows);
                 dialog.dispatchEvent(
                     new window.Event('cancel', { cancelable: true })
                 );
@@ -1292,6 +1393,7 @@ export async function checkBrowserReviewExample({
                 dialog = await open();
                 const editedWritable = rowText(writablePercentId);
                 assert.equal(editedWritable, '42.5%');
+                assert.deepEqual(numberRows(), expectedNumberRows);
                 assert.equal(
                     row(currencyId)?.nextElementSibling.textContent,
                     display.currency
@@ -1319,6 +1421,7 @@ export async function checkBrowserReviewExample({
                         fld_review_conditional: 'Edited conditional answer',
                         fld_review_show: false,
                         [writablePercentId]: editedPercent,
+                        [quantityId]: editedQuantity,
                     },
                 });
                 assert.deepEqual(
@@ -1328,6 +1431,7 @@ export async function checkBrowserReviewExample({
                         'fld_review_conditional',
                         writablePercentId,
                         'fld_review_show',
+                        quantityId,
                     ].sort()
                 );
                 assert.equal(saves()[0].input.isComputeMode, false);
@@ -1374,6 +1478,27 @@ export async function checkBrowserReviewExample({
                                 ],
                             dirty: saves()[0].input
                                 .formFieldIdsWithUnsavedChanges,
+                        })
+                );
+                const saved = saves()[0].input;
+                console.log(
+                    '[packed review number] ' +
+                        JSON.stringify({
+                            pages: display.pages,
+                            initialQuantity: initial[quantityId],
+                            quantityInput,
+                            displayedNumbers,
+                            ordinaryNumber: display.ordinaryNumber,
+                            savesAfterEdit,
+                            savesAfterCancel,
+                            savesAfterConfirm: saves().length,
+                            savedNumbers: Object.fromEntries(
+                                [
+                                    ordinaryNumberId,
+                                    ...Object.keys(expectedNumberRows),
+                                ].map((id) => [id, saved.formRecord.data[id]])
+                            ),
+                            dirty: saved.formFieldIdsWithUnsavedChanges,
                         })
                 );
                 if (multipagePercent)

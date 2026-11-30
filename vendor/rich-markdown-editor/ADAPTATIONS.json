@@ -196,6 +196,12 @@
         },
         {
             "package": "rich-markdown-editor",
+            "path": "dist/lib/markdown/serializer.js",
+            "originalSha256": "ee80cce8ea41924e8f9e3661a9c6ebf4f6c642c8423b49767c4844bc15d5fbbd",
+            "adaptedSha256": "e4ab27f138c0820d660c3f5ce0c41b7688e8344b1df9ecc4d8096ef651d00931"
+        },
+        {
+            "package": "rich-markdown-editor",
             "path": "dist/lib/uploadPlaceholder.js",
             "originalSha256": "6106a30ccd9f967cbc4a2ef51df9b760619e1ed1b3ab5bca39274b53f015b1aa",
             "adaptedSha256": "59b8b333866d273c0f9f97b04ac1b6df4caba028def69d533067b1d91f045942"
@@ -348,7 +354,7 @@
     "newOwnedFiles": [
         {
             "path": "ADAPTATIONS.md",
-            "sha256": "73ee9ce3aebdc0992db4d4671ea28a24c1e35988878ae541a84b22f738d29e21"
+            "sha256": "2a463df7803fd2657222f19acfaf2d3f303cf450444db557a099a6a53af9873f"
         },
         {
             "path": "THIRD_PARTY_NOTICES.md",

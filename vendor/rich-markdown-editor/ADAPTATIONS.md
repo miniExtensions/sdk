@@ -35,6 +35,9 @@ upstream files and new owned helper files to their current SHA256 content.
   than throwing asynchronously; stale completions do not dispatch or notify.
 - Upload placeholders create object URLs only when rendered and revoke exactly
   their own URLs through the widget destroy hook.
+- Markdown serialization keeps spaces inside the link label where formatting
+  changes between adjacent text runs with the same link mark. This preserves
+  both marks when the stored Markdown is reopened.
 - The private sdk-runtime facade exposes the real CommonJS engine, paste helpers
   and ProseMirror constructors with a narrow current declaration graph. Public SDK
   declarations do not traverse the upstream legacy declarations.

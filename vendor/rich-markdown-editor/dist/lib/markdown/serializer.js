@@ -87,6 +87,7 @@ class MarkdownSerializerState {
     renderInline(parent) {
         const active = [];
         let trailing = "";
+        const expelsWhitespace = mark => this.marks[mark.type.name]?.expelEnclosingWhitespace;
         const progress = (node, _, index) => {
             let marks = node ? node.marks : [];
             if (node && node.type.name === "hard_break")
@@ -100,11 +101,25 @@ class MarkdownSerializerState {
             trailing = "";
             if (node &&
                 node.isText &&
-                marks.some(mark => {
-                    const info = this.marks[mark.type.name];
-                    return info && info.expelEnclosingWhitespace;
-                })) {
-                const [_, lead, inner, trail] = /^(\s*)(.*?)(\s*)$/m.exec(node.text);
+                marks.some(expelsWhitespace)) {
+                let [_, lead, inner, trail] = /^(\s*)(.*?)(\s*)$/m.exec(node.text);
+                const link = marks[marks.length - 1];
+                if (inner && link.type.name === "link") {
+                    // Inside the link label, spaces can survive next to Markdown
+                    // formatting delimiters at a shared-link boundary.
+                    const sharesLinkAcrossFormatting = neighbor => neighbor?.isText &&
+                        /\S/.test(neighbor.text) &&
+                        link.isInSet(neighbor.marks) &&
+                        marks.some(mark => expelsWhitespace(mark) && !mark.isInSet(neighbor.marks));
+                    if (/^ +$/.test(lead) && sharesLinkAcrossFormatting(parent.maybeChild(index - 1))) {
+                        inner = lead + inner;
+                        lead = "";
+                    }
+                    if (/^ +$/.test(trail) && sharesLinkAcrossFormatting(parent.maybeChild(index + 1))) {
+                        inner += trail;
+                        trail = "";
+                    }
+                }
                 leading += lead;
                 trailing = trail;
                 if (lead || trail) {

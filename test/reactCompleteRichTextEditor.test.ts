@@ -1293,6 +1293,106 @@ it('replaces a selected Rich Text link URL while retaining its label', async (t)
     assert.equal(submits, 0);
 });
 
+for (const direction of ['forward', 'backward']) {
+    it(`links the whole mixed Form Rich Text selection and preserves its marks on remount (${direction})`, async (t) => {
+        const f = await completeRichTextFixture(t);
+        const ref = createRef<NativeRichTextEditorHandle>();
+        const writes: string[] = [];
+        const requests = t.mock.method(f.window, 'fetch', () =>
+            assert.fail('Pasting a link must not fetch it')
+        );
+        const location = f.window.location.href;
+        let submits = 0;
+        const mount = (initial: string, updates: string[], key: string) =>
+            f.render(
+                h(
+                    'form',
+                    {
+                        onSubmit(event: FormEvent<HTMLFormElement>) {
+                            event.preventDefault();
+                            submits++;
+                        },
+                    },
+                    h(ControlledCompleteEditor, {
+                        key,
+                        editorRef: ref,
+                        writes: updates,
+                        initial,
+                    })
+                )
+            );
+        const oldUrl = 'https://example.test/old';
+        const newUrl = 'https://example.test/new';
+        const helpUrl = 'https://example.test/help';
+        await mount(
+            `See [Invoice](${oldUrl})**&#32;overdue** / [Help](${helpUrl})`,
+            writes,
+            'original'
+        );
+        const { view } = await f.editor(ref);
+        const marks = (current: typeof view) => {
+            const runs: [string, string | null, boolean][] = [];
+            current.state.doc.descendants((node) => {
+                if (node.text != null) {
+                    runs.push([
+                        node.text,
+                        node.marks.find((mark) => mark.type.name === 'link')
+                            ?.attrs.href ?? null,
+                        node.marks.some((mark) => mark.type.name === 'strong'),
+                    ]);
+                }
+            });
+            return runs;
+        };
+        const expected = (invoice: string, overdue: string | null) => [
+            ['See ', null, false],
+            ['Invoice', invoice, false],
+            [' overdue', overdue, true],
+            [' / ', null, false],
+            ['Help', helpUrl, false],
+        ];
+        assert.deepEqual(marks(view), expected(oldUrl, null));
+        assert.deepEqual(writes, []);
+        const [anchor, head] = direction === 'forward' ? [5, 20] : [20, 5];
+        await f.select(view, anchor, head);
+        assert.equal(view.state.selection.anchor, anchor);
+        assert.equal(view.state.selection.head, head);
+        assert.equal(view.state.doc.textBetween(5, 20), 'Invoice overdue');
+        const event = await f.paste(view, { 'text/plain': newUrl });
+        assert.equal(event.defaultPrevented, true);
+
+        const verifyWordingAndLinks = (current: typeof view) => {
+            assert.equal(current.dom.textContent, 'See Invoice overdue / Help');
+            assert.deepEqual(marks(current), expected(newUrl, newUrl));
+            assert.equal(
+                current.dom.querySelector('strong')?.textContent,
+                ' overdue'
+            );
+            assert.deepEqual(
+                Array.from(current.dom.querySelectorAll('a')).map((link) => [
+                    link.textContent,
+                    link.getAttribute('href'),
+                ]),
+                [
+                    ['Invoice', newUrl],
+                    [' overdue', newUrl],
+                    ['Help', helpUrl],
+                ]
+            );
+        };
+        verifyWordingAndLinks(view);
+        assert.equal(writes.length, 1);
+
+        const reloadedWrites: string[] = [];
+        await mount(writes[0]!, reloadedWrites, 'reloaded');
+        verifyWordingAndLinks((await f.editor(ref)).view);
+        assert.deepEqual(reloadedWrites, []);
+        assert.equal(requests.mock.callCount(), 0);
+        assert.equal(f.window.location.href, location);
+        assert.equal(submits, 0);
+    });
+}
+
 it('declines bold-only plain clipboard text and preserves the real native literal fallback', async (t) => {
     const f = await completeRichTextFixture(t);
     const ref = createRef<NativeRichTextEditorHandle>();

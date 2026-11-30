@@ -198,7 +198,7 @@
             "package": "rich-markdown-editor",
             "path": "dist/lib/markdown/serializer.js",
             "originalSha256": "ee80cce8ea41924e8f9e3661a9c6ebf4f6c642c8423b49767c4844bc15d5fbbd",
-            "adaptedSha256": "e4ab27f138c0820d660c3f5ce0c41b7688e8344b1df9ecc4d8096ef651d00931"
+            "adaptedSha256": "91bcab32bb7dd2cfc1223241acfed984d38e3698e2e66fa6577b295ecd3d8378"
         },
         {
             "package": "rich-markdown-editor",
@@ -354,7 +354,7 @@
     "newOwnedFiles": [
         {
             "path": "ADAPTATIONS.md",
-            "sha256": "2a463df7803fd2657222f19acfaf2d3f303cf450444db557a099a6a53af9873f"
+            "sha256": "58cf25a9234841220d8a73abe3725cf5882a09444c50757de8666e433017f8b1"
         },
         {
             "path": "THIRD_PARTY_NOTICES.md",

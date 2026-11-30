@@ -23,7 +23,28 @@ const repeatedQuery = (text: string): RuntimeQuery => {
     return Object.fromEntries(entries);
 };
 
-/** Capture the dispatched context string and accepted child settings once. */
+const typedQuery = (value: unknown): RuntimeQuery | null => {
+    if (value == null) return {};
+    if (
+        typeof value !== 'object' ||
+        ![Object.prototype, null].includes(Object.getPrototypeOf(value))
+    )
+        return null;
+    const entries = new Map<string, string | string[]>();
+    for (const [key, item] of Object.entries(value)) {
+        if (item === undefined) continue;
+        if (typeof item === 'string') entries.set(key, item);
+        else if (Array.isArray(item)) {
+            const values = [...item];
+            if (!values.every((entry) => typeof entry === 'string'))
+                return null;
+            entries.set(key, values);
+        } else return null;
+    }
+    return Object.fromEntries(entries);
+};
+
+/** Capture the dispatched query and accepted child settings once. */
 export function childQuerySnapshots(
     dynamic: unknown,
     child: FormLoadedResult
@@ -46,7 +67,6 @@ export function childQuerySnapshots(
         !malformedState && state != null && typeof state === 'object'
             ? state.prefillURLParamsForAddingRecords
             : undefined;
-    const malformedDynamic = dynamic != null && typeof dynamic !== 'string';
     const malformedStatic =
         malformedPublicFields ||
         malformedState ||
@@ -54,11 +74,11 @@ export function childQuerySnapshots(
     const save =
         typeof dynamic === 'string'
             ? Object.fromEntries(new URLSearchParams(dynamic).entries())
-            : {};
-    if (malformedDynamic || malformedStatic)
+            : typedQuery(dynamic);
+    if (save == null || malformedStatic)
         return {
             cascade: {},
-            save,
+            save: save ?? {},
             diagnostic:
                 'The child conditional-filter prefills could not be reconstructed from its accepted configuration. Ordinary draft editing remains available; reopen after correcting the published configuration.',
         };
@@ -66,7 +86,9 @@ export function childQuerySnapshots(
         // Duplicate arrays are a conservative cascade refusal, not canonical
         // last-value parity. Static keys replace whole dynamic values.
         cascade: {
-            ...repeatedQuery(typeof dynamic === 'string' ? dynamic : ''),
+            ...(typeof dynamic === 'string'
+                ? repeatedQuery(dynamic)
+                : structuredClone(save)),
             ...repeatedQuery(typeof staticText === 'string' ? staticText : ''),
         },
         // Canonical frontend Save sends dynamic-only, last duplicate wins.

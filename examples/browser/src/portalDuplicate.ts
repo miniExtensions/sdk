@@ -2,6 +2,7 @@ import type {
     AirtableRecord,
     AirtableValue,
     FormLoadedResult,
+    LinkedRecordPrefill,
     RuntimeAirtableField,
     RuntimeFieldSchema,
 } from '@miniextensions/sdk';
@@ -18,9 +19,9 @@ type CopyField = {
     key: string;
     type: RuntimeAirtableField['config']['type'];
 };
-type CopyValue = CopyField & { value: string | number | boolean };
+type CopyValue = CopyField & { value: string | number | boolean | string[] };
 const prefillPrefix = 'prefill_';
-const scalarTypes = new Set<CopyField['type']>([
+const copyTypes = new Set<CopyField['type']>([
     'singleLineText',
     'multilineText',
     'richText',
@@ -34,12 +35,13 @@ const scalarTypes = new Set<CopyField['type']>([
     'percent',
     'rating',
     'singleSelect',
+    'multipleSelects',
     'date',
     'dateTime',
 ]);
 
 export type PortalDuplicatePrefill = {
-    query: string | null;
+    query: LinkedRecordPrefill['prefillQueryForChildExtension'];
     reverseFieldId: string | null;
     values: readonly CopyValue[];
     eligibleFields: readonly CopyField[];
@@ -57,6 +59,21 @@ const copyAllowed = (config: unknown): boolean => {
     ].every((flag) => value[flag] === undefined || value[flag] === false);
 };
 
+export function samePortalDuplicateValue(
+    left: unknown,
+    right: unknown
+): boolean {
+    if (!Array.isArray(left) || !Array.isArray(right))
+        return Object.is(left, right);
+    return (
+        left.length === right.length &&
+        [...left].every(
+            (value, index) =>
+                typeof value === 'string' && value === right[index]
+        )
+    );
+}
+
 export function canRetainPortalDuplicateValue(
     value: AirtableValue | undefined,
     schema: RuntimeFieldSchema
@@ -64,12 +81,12 @@ export function canRetainPortalDuplicateValue(
     const config = schema.airtableField.config;
     return (
         value !== undefined &&
-        scalarTypes.has(config.type) &&
-        (value === null || encodeScalar(value, config) !== null)
+        copyTypes.has(config.type) &&
+        (value === null || copyValue(value, config) !== null)
     );
 }
 
-const encodeScalar = (
+const copyValue = (
     value: AirtableValue,
     config: RuntimeAirtableField['config']
 ): CopyValue['value'] | null => {
@@ -114,6 +131,20 @@ const encodeScalar = (
                 ).length === 1
                 ? value
                 : null;
+        case 'multipleSelects': {
+            const choices = config.options?.choices;
+            if (!Array.isArray(value) || !Array.isArray(choices)) return null;
+            const names = [...value];
+            if (!names.every((name) => typeof name === 'string')) return null;
+            return new Set(names).size === names.length &&
+                names.every(
+                    (name) =>
+                        choices.filter((choice) => choice?.name === name)
+                            .length === 1
+                )
+                ? names
+                : null;
+        }
         case 'date':
         case 'dateTime': {
             if (typeof value !== 'string') return null;
@@ -129,7 +160,10 @@ const encodeScalar = (
     }
 };
 
-/** The modal URL grammar can round-trip only this bounded scalar projection. */
+const queryValue = (value: string | number | boolean): string =>
+    Object.is(value, -0) ? '-0' : String(value);
+
+/** Copy only supported visible values through the existing modal prefill. */
 export function portalDuplicatePrefill({
     columns,
     fields,
@@ -147,6 +181,7 @@ export function portalDuplicatePrefill({
             nameCounts.set(field.name, (nameCounts.get(field.name) ?? 0) + 1);
     }
     const query = new URLSearchParams();
+    const copiedKeys = new Set<string>();
     const values: CopyValue[] = [];
     const eligibleFields: CopyField[] = [];
     for (const {
@@ -170,25 +205,33 @@ export function portalDuplicatePrefill({
             : undefined;
         const key = prefillPrefix + name;
         const field = { fieldId, key, type: config.type };
-        if (scalarTypes.has(config.type)) eligibleFields.push(field);
+        if (copyTypes.has(config.type)) eligibleFields.push(field);
         if (
             native == null ||
             native === '' ||
             (Array.isArray(native) && native.length === 0)
         )
             continue;
-        const value = encodeScalar(native, config);
-        if (value === null) return null;
-        const text = Object.is(value, -0) ? '-0' : String(value);
-        query.set(key, text);
-        if (query.get(key) !== text) return null;
+        const value = copyValue(native, config);
+        if (value === null || copiedKeys.has(key)) return null;
+        copiedKeys.add(key);
+        if (!Array.isArray(value)) {
+            const text = queryValue(value);
+            query.set(key, text);
+            if (query.get(key) !== text) return null;
+        }
         values.push({ ...field, value });
     }
-    const encodedKeys = [...query.keys()];
-    if (values.some(({ key }, index) => key !== encodedKeys[index]))
-        return null;
+    const wireQuery = values.some(({ value }) => Array.isArray(value))
+        ? Object.fromEntries(
+              values.map(({ key, value }) => [
+                  key,
+                  Array.isArray(value) ? value : queryValue(value),
+              ])
+          )
+        : query.toString() || null;
     return {
-        query: values.length === 0 ? null : query.toString(),
+        query: wireQuery,
         reverseFieldId,
         values,
         eligibleFields,
@@ -257,7 +300,7 @@ export function portalDuplicateOpeningFields(
         copyable.has(fieldId) &&
         formFieldIdsWithUnsavedChanges.includes(fieldId) &&
         Object.hasOwn(formRecord.data, fieldId) &&
-        Object.is(formRecord.data[fieldId], value)
+        samePortalDuplicateValue(formRecord.data[fieldId], value)
             ? [fieldId]
             : []
     );

@@ -61,7 +61,34 @@ it('starter child query snapshots preserve canonical Save and conservative casca
                 { prefill_Country: 'Static' }
             );
         }
-        for (const wrong of [false, 42, [], {}]) {
+        const typed = { prefill_Tags: ['A,B', 'C'], dynamicOnly: ['A', 'B'] };
+        const typedResult = childQuerySnapshots(
+            typed,
+            child('prefill_Tags=Static')
+        );
+        assert.deepEqual(typedResult, {
+            cascade: { prefill_Tags: 'Static', dynamicOnly: ['A', 'B'] },
+            save: { prefill_Tags: ['A,B', 'C'], dynamicOnly: ['A', 'B'] },
+            diagnostic: null,
+        });
+        typed.prefill_Tags.reverse();
+        typedResult.cascade.dynamicOnly.reverse();
+        assert.deepEqual(typedResult.save, {
+            prefill_Tags: ['A,B', 'C'],
+            dynamicOnly: ['A', 'B'],
+        });
+        assert.deepEqual(childQuerySnapshots({}, child()), {
+            cascade: {},
+            save: {},
+            diagnostic: null,
+        });
+        for (const wrong of [
+            false,
+            42,
+            [],
+            { prefill_Tags: [1] },
+            { malformed: null },
+        ]) {
             const dynamicBad = childQuerySnapshots(wrong, child());
             assert.deepEqual(dynamicBad.cascade, {});
             assert.deepEqual(dynamicBad.save, {});

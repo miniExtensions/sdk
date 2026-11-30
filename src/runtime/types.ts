@@ -234,8 +234,33 @@ export type RuntimeTableState = RuntimeTableStates[string];
 export type RuntimeFormErrors = CanonicalFormErrors;
 export type RuntimeFormRecord = SaveFormInput['formRecord'];
 export type DeviceFingerprint = CanonicalDeviceFingerprint;
-export type LinkedRecordPrefill = CanonicalLinkedRecordPrefill;
-export type LoadExtensionContext = CanonicalLoadExtensionContext;
+// The canonical linked-record prefill now also uses the generated Query
+// shape. Apply that member to both contexts without repinning other operations.
+export type LinkedRecordPrefill = Omit<
+    CanonicalLinkedRecordPrefill,
+    'prefillQueryForChildExtension'
+> & {
+    prefillQueryForChildExtension:
+        | CanonicalLinkedRecordPrefill['prefillQueryForChildExtension']
+        | CanonicalQuery;
+};
+
+type WithLinkedRecordPrefill<Context> = {
+    [Key in keyof Context]: Key extends
+        | 'prefillDataForLinkedRecordsForm'
+        | 'prefillData'
+        ? LinkedRecordPrefill | Extract<Context[Key], null | undefined>
+        : Context[Key];
+};
+
+type WithLinkedRecordContext<Operation> = {
+    [Key in keyof Operation]: Key extends 'context'
+        ? WithLinkedRecordPrefill<Operation[Key]>
+        : Operation[Key];
+};
+
+export type LoadExtensionContext =
+    WithLinkedRecordPrefill<CanonicalLoadExtensionContext>;
 
 export type PasswordRequiredResult = CanonicalPasswordRequiredOutput;
 export type LoginPageResult = CanonicalLoginPageOutput;
@@ -249,7 +274,9 @@ export type ExtensionScreenResult<Screen extends string, Payload> = Omit<
     PasswordRequiredResult,
     'extensionScreen' | 'payload'
 > & { extensionScreen: Screen; payload: Payload };
-export type LoadExtensionInput = CanonicalOperationInputs['loadExtension'];
+export type LoadExtensionInput = WithLinkedRecordContext<
+    CanonicalOperationInputs['loadExtension']
+>;
 export type LoadExtensionResult = CanonicalOperationOutputs['loadExtension'];
 export type VerifyExtensionPasswordInput =
     CanonicalOperationInputs['auth.verifyExtensionPassword'];
@@ -265,7 +292,9 @@ export type SignUpInput = CanonicalOperationInputs['auth.signUp'];
 export type SignUpResult = CanonicalOperationOutputs['auth.signUp'];
 export type ConditionalLinkedRecordFilteringValues =
     CanonicalConditionalLinkedRecordFilteringValues;
-export type SaveFormInput = CanonicalOperationInputs['forms.save'];
+export type SaveFormInput = WithLinkedRecordContext<
+    CanonicalOperationInputs['forms.save']
+>;
 export type SaveFormResult = CanonicalOperationOutputs['forms.save'];
 export type DeleteCurrentRecordInput =
     CanonicalOperationInputs['forms.deleteCurrentRecord'];

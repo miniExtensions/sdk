@@ -12,10 +12,15 @@
 const markdownCache = new Map<string, string>();
 const formTitleCache = new Map<string, string>();
 const richTextTitleCache = new Map<string, string>();
+const portalCSVRichTextCache = new Map<string, string>();
 const markup = /<[^>]+>/g;
 // A Form title can use angle brackets as comparison signs in plain text.
 const formTitleMarkup =
     /<!--.*?-->|<!doctype\s+[^<>]*>|<\/?[a-z][\w:-]*(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+// Separate tags from comparisons by requiring attributes with valid names and
+// complete values. A quoted value can contain a literal greater-than sign.
+const portalCSVMarkup =
+    /<!--.*?-->|<!doctype\s+[^<>]*>|<\/[a-z][\w.:-]*[ \t\r\f]*>|<[a-z][\w.:-]*(?:[ \t\r\f]+[a-z_:][\w.:-]*(?:[ \t\r\f]*=[ \t\r\f]*(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+))?)*[ \t\r\f]*\/?>/gi;
 // Underscores within an identifier do not open or close Markdown emphasis.
 const emphasis =
     /(\*){1,3}(.+?)\1{1,3}|(?<![\p{L}\p{M}\p{N}_])(_{1,3})(?![_\s])(.+?)(?<![_\s])\3(?![\p{L}\p{M}\p{N}_])/gu;
@@ -167,6 +172,9 @@ function plainTextFromMarkdown(
 
 export const removeMarkdown = (markdown: string): string =>
     plainTextFromMarkdown(markdown, markup, markdownCache);
+
+export const removePortalCSVRichTextMarkdown = (markdown: string): string =>
+    plainTextFromMarkdown(markdown, portalCSVMarkup, portalCSVRichTextCache);
 
 export const removeFormTitleMarkdown = (markdown: string): string =>
     plainTextFromMarkdown(markdown, formTitleMarkup, formTitleCache, 'code');

@@ -11,6 +11,7 @@ import {
     type CSVExportPlatform,
 } from '../src/portals/csvExport.js';
 import { serializeCSVExportDocument } from '../src/portals/csvSerialization.js';
+import { removeMarkdown } from '../src/formulas/removeMarkdown.js';
 import {
     AirtableFieldType,
     type AirtableValue,
@@ -397,6 +398,114 @@ it('uses raw numeric classification and the exact accepted header/cell neutraliz
             `Text\n${expected}\n`
         );
     }
+});
+
+it('keeps literal comparisons in default physical Portal Grid Rich Text CSV cells', async () => {
+    const notes = {
+        id: 'fldNotes',
+        name: 'Notes',
+        config: { type: AirtableFieldType.RICH_TEXT as const },
+    };
+    const comparison = 'Alert if stock < 10 or orders > 20';
+    const compact = 'qty<limit && orders>target';
+    const markup = '<strong>Restock</strong> **today**';
+    const malformed = 'Keep <limit=10> and <strong title="unfinished>';
+    const cases = [
+        [comparison, comparison],
+        [markup, 'Restock today'],
+        [
+            'Stock < 10 <strong title="5 > 3">Restock</strong> **today**',
+            'Stock < 10 Restock today',
+        ],
+        [compact, compact],
+        [
+            "<x-note data-id=stock hidden title='5 > 3'>Restock</x-note>",
+            'Restock',
+        ],
+        [malformed, malformed],
+        ['Stock < 10', 'Stock < 10'],
+        ['Orders > 20', 'Orders > 20'],
+        [null, ''],
+        ['Say "restock", please', 'Say "restock", please'],
+    ] as const;
+    const request: CSVExportInput = {
+        ...input(),
+        columns: [{ key: 'Notes', title: 'Notes' }],
+        rows: cases.map(([value]) => row([{ field: notes, value }])),
+    };
+    const legacy = 'Alert if stock  20';
+    assert.equal(removeMarkdown(comparison), legacy);
+    const document = ready(request);
+    assert.deepEqual(
+        document.rows.map(([cell]) => cell.readableValue),
+        cases.map(([, expected]) => expected)
+    );
+    assert.equal(
+        await serializeCSVExportDocument(document),
+        [
+            'Notes',
+            comparison,
+            'Restock today',
+            'Stock < 10 Restock today',
+            compact,
+            'Restock',
+            '"' + malformed.replaceAll('"', '""') + '"',
+            'Stock < 10',
+            'Orders > 20',
+            '',
+            '"Say ""restock"", please"',
+            '',
+        ].join('\n')
+    );
+    assert.equal(removeMarkdown(comparison), legacy);
+    assert.equal(removeMarkdown(compact), 'qtytarget');
+
+    const firstRow = {
+        ...request,
+        rows: [row([{ field: notes, value: comparison }])],
+    };
+    const formLinked = ready({
+        ...firstRow,
+        admission: { ...request.admission, cohort: 'form-linked-grid' },
+    });
+    assert.equal(formLinked.rows[0][0].readableValue, legacy);
+    const formula = {
+        ...notes,
+        config: {
+            type: AirtableFieldType.FORMULA as const,
+            options: { isValid: true as const, result: notes.config },
+        },
+    };
+    const computed = ready({
+        ...request,
+        rows: [row([{ field: formula, value: comparison }])],
+    });
+    assert.equal(computed.rows[0][0].readableValue, legacy);
+
+    const custom = ready({
+        ...firstRow,
+        formatField: ({ field, value }) => {
+            assert.equal(field, notes);
+            assert.equal(value, comparison);
+            return 'Custom: ' + value;
+        },
+    });
+    assert.equal(custom.rows[0][0].readableValue, 'Custom: ' + comparison);
+    const denied = projectCSVExport({
+        ...firstRow,
+        admission: { ...request.admission, borrowedRecords: true },
+        formatField: () => assert.fail('Borrowed CSV must not format cells'),
+    });
+    assert.equal(
+        denied.status === 'blocked' && denied.failure.reason,
+        'denied'
+    );
+    assert.deepEqual(
+        request.rows.map(
+            (record) => record.status === 'loaded' && record.fields[0].value
+        ),
+        cases.map(([value]) => value)
+    );
 });
 
 it('rounds physical Portal Grid percentages from the original fraction', async () => {

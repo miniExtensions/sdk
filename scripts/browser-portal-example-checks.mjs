@@ -1,6 +1,7 @@
 import { checkPortalFilterCases } from './browser-portal-filter-checks.mjs';
 import { checkPortalAttachmentCases } from './browser-portal-attachment-checks.mjs';
 import { checkPortalSortCases } from './browser-portal-sort-checks.mjs';
+import { observePortalCollaboratorSummaries } from './browser-portal-collaborator-checks.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -1876,6 +1877,27 @@ export async function checkBrowserPortalExample({
         await check(
             'physical read-only Single Select rows use returned captions without reading masked or retired Status values',
             () => checkSingleSelectSummaries(mount)
+        );
+
+        await check(
+            'physical read-only Multiple collaborators match the Grid labels and blank cells',
+            async () => {
+                const [plain] = await observePortalCollaboratorSummaries(
+                    mount,
+                    portalRecipeFixtures
+                );
+                assert.deepEqual(
+                    plain.rows.map((row) => row[2]),
+                    [
+                        'Zeta Person, fallback@example.invalid, Alpha Person, Zeta Person',
+                        '',
+                        '',
+                        '',
+                        '',
+                        '',
+                    ]
+                );
+            }
         );
 
         await check(

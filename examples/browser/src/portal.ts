@@ -26,6 +26,7 @@ import {
     getPortalLinkedRecordFieldConfig,
     loadPortalChildForm,
     evaluatePortalViewAvailability,
+    formatPortalCSVExportCollaborator,
     type PortalCollection,
     type PortalCollectionSnapshot,
     type PortalCollectionCriteria,
@@ -34,6 +35,7 @@ import {
 import {
     formatAirtablePrimitive,
     getFormattedDuration,
+    getReadableStringFromAirtableValue,
 } from '@miniextensions/sdk/formulas';
 import {
     formatDateInputValue,
@@ -1531,6 +1533,12 @@ export const createPortalView = (options: {
             };
             for (const column of columns) {
                 const recordField = column.airtableField;
+                const canInlineEdit =
+                    (layoutSetting('layout') ?? 'grid') === 'grid' &&
+                    allowEditing &&
+                    column.inlineEditable &&
+                    !recordField.isComputed &&
+                    layoutSetting('disableInlineEdit') !== true;
                 const cell = element(
                     'td',
                     portalCellSummary(
@@ -1634,6 +1642,31 @@ export const createPortalView = (options: {
                             }
                             if (
                                 config.type ===
+                                    AirtableFieldType.MULTIPLE_COLLABORATORS &&
+                                !recordField.isComputed &&
+                                !canInlineEdit
+                            ) {
+                                // The Grid only shows collaborator labels for a nonblank native summary.
+                                const summary =
+                                    getReadableStringFromAirtableValue({
+                                        value,
+                                        airtableFieldConfig: config,
+                                        fieldName: recordField.name,
+                                        source: {
+                                            type: 'airtableMock',
+                                            linkedTableStates: {},
+                                        },
+                                    });
+                                if (summary === '') return '';
+                                return (
+                                    formatPortalCSVExportCollaborator({
+                                        field: { ...recordField, config },
+                                        value,
+                                    }) ?? ''
+                                );
+                            }
+                            if (
+                                config.type ===
                                     AirtableFieldType.SINGLE_COLLABORATOR &&
                                 !recordField.isComputed
                             ) {
@@ -1658,14 +1691,7 @@ export const createPortalView = (options: {
                         }
                     )
                 );
-                const gridMode = (layoutSetting('layout') ?? 'grid') === 'grid';
-                if (
-                    gridMode &&
-                    allowEditing &&
-                    column.inlineEditable &&
-                    !recordField.isComputed &&
-                    layoutSetting('disableInlineEdit') !== true
-                ) {
+                if (canInlineEdit) {
                     cell.append(
                         button('Edit cell', () => {
                             // Attachment entry carries a captured display policy.

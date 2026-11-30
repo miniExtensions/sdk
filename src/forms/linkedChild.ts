@@ -572,6 +572,7 @@ export function createFormLinkedChildOwner(
             !disposed;
         try {
             if (!ownsLoad()) return false;
+            const childQuery = plan.prefill.prefillQueryForChildExtension;
             const input: LoadExtensionInput = {
                 childExtensionAccessData: {
                     parentExtensionAccessToken:
@@ -597,14 +598,11 @@ export function createFormLinkedChildOwner(
                     ),
                 },
                 query:
-                    recordId !== null
+                    recordId !== null || childQuery == null
                         ? {}
-                        : Object.fromEntries(
-                              new URLSearchParams(
-                                  plan.prefill.prefillQueryForChildExtension ??
-                                      ''
-                              )
-                          ),
+                        : typeof childQuery === 'string'
+                          ? Object.fromEntries(new URLSearchParams(childQuery))
+                          : structuredClone(childQuery),
                 ...(request.clientTimeZone !== undefined
                     ? { clientTimeZone: request.clientTimeZone }
                     : {}),

@@ -7,6 +7,7 @@ import { after, before, it } from 'node:test';
 import type {
     AirtableRecord,
     FormLoadedResult,
+    LinkedRecordPrefill,
     RuntimeAirtableField,
 } from '../src/runtime/index.js';
 import { createOwnedCompiler } from './ownedCompiler.js';
@@ -21,7 +22,7 @@ type Options = {
     record: AirtableRecord;
     reverseFieldId: string | null;
 };
-type Prefill = { query: string | null };
+type Prefill = { query: LinkedRecordPrefill['prefillQueryForChildExtension'] };
 let portalDuplicatePrefill: (options: Options) => Prefill | null;
 let portalDuplicateOpeningFields: (
     prefill: Prefill,
@@ -124,34 +125,113 @@ it('preserves scalar URL encoding, zero and false while excluding private or amb
             reverseFieldId: 'reverse',
         }
     );
-    assert(result);
-    assert.deepEqual(
-        Object.fromEntries(new URLSearchParams(result.query ?? '')),
-        {
-            'prefill_Canonical & title': 'A + = & 文\nSecond line',
-            prefill_Quantity: '0',
-            prefill_Checked: 'false',
-        }
-    );
+    assert(typeof result?.query === 'string');
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(result.query)), {
+        'prefill_Canonical & title': 'A + = & 文\nSecond line',
+        prefill_Quantity: '0',
+        prefill_Checked: 'false',
+    });
 });
 
-it('refuses each populated multiselect representation rather than copying a partial row', () => {
-    const columns = [
-        column('title', 'Title'),
-        column('multi', 'Tags', { type: 'multipleSelects' } as Config),
-    ];
-    assert.equal(
-        prefill(columns, { title: 'Other scalar', multi: ['A', 'B'] }),
-        null
-    );
-    assert.equal(
-        prefill(columns, { title: 'Other scalar', multi: ['A,B'] }),
-        null
-    );
+const tags = column('multi', 'Tags', {
+    type: 'multipleSelects',
+    options: {
+        choices: ['A', 'B', 'A,B', 'C'].map((name, index) => ({
+            id: 'sel' + index,
+            name,
+        })),
+    },
+} as Config);
+
+it('copies unambiguous Multiple Select options as ordered typed values', () => {
+    const columns = [column('title', 'Title'), tags];
+    for (const names of [['A', 'B'], ['A,B'], ['A,B', 'C']]) {
+        const result = prefill(columns, {
+            title: 'Other scalar',
+            multi: names,
+        });
+        assert.deepEqual(result?.query, {
+            prefill_Title: 'Other scalar',
+            prefill_Tags: names,
+        });
+        assert.notEqual(
+            (result?.query as Record<string, unknown>).prefill_Tags,
+            names
+        );
+    }
+    assert.equal(prefill([tags], { multi: [] })?.query, null);
+    for (const names of [['A', 'A'], ['A', 'Missing'], ['a']])
+        assert.equal(
+            prefill(columns, { title: 'Other scalar', multi: names }),
+            null
+        );
     assert.equal(
         prefill(columns, { title: 'Other scalar', multi: [] })?.query,
         'prefill_Title=Other+scalar'
     );
+});
+
+it('refuses scalar keys that change or collide during URL encoding', () => {
+    const unpaired = column('unpaired', 'Label\uD800');
+    const replacement = column('replacement', 'Label\uFFFD');
+    assert.equal(prefill([unpaired], { unpaired: 'First' }), null);
+    assert.equal(
+        prefill([unpaired, replacement], {
+            unpaired: 'First',
+            replacement: 'Second',
+        }),
+        null
+    );
+    assert.equal(
+        prefill([tags, unpaired], { multi: ['A,B'], unpaired: 'First' }),
+        null
+    );
+    assert.deepEqual(
+        prefill([tags, replacement], {
+            multi: ['A,B', 'C'],
+            replacement: 'Second',
+        })?.query,
+        { prefill_Tags: ['A,B', 'C'], 'prefill_Label\uFFFD': 'Second' }
+    );
+});
+
+it('compares accepted typed values by order and requires the child unsaved field ID', () => {
+    const result = prefill([tags], { multi: ['A,B', 'C'] });
+    assert(result);
+    const loaded = (names: string[], unsaved: string[]) =>
+        ({
+            payload: {
+                formRecord: { type: 'create', data: { multi: names } },
+                formFieldIdsWithUnsavedChanges: unsaved,
+                fieldIdsInForm: ['multi'],
+                publicFields: { state: {} },
+                fieldIdsToSchemas: {
+                    multi: {
+                        fieldType: 'multipleSelects',
+                        airtableField: tags.airtableField,
+                        miniExtConfig: {
+                            readOnly: true,
+                            allowPrefillingDisabledField: true,
+                        },
+                    },
+                },
+            },
+        }) as unknown as FormLoadedResult;
+    assert.deepEqual(
+        portalDuplicateOpeningFields(result, loaded(['A,B', 'C'], ['multi'])),
+        {
+            copiedFieldIds: ['multi'],
+            retainedFieldIds: [],
+        }
+    );
+    for (const child of [
+        loaded(['C', 'A,B'], ['multi']),
+        loaded(['A,B', 'C'], []),
+    ])
+        assert.deepEqual(portalDuplicateOpeningFields(result, child), {
+            copiedFieldIds: [],
+            retainedFieldIds: [],
+        });
 });
 
 it('retains only current source fields with effective writable child metadata and no static override', () => {

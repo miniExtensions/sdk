@@ -72,6 +72,7 @@ import {
     type PortalFormOpener,
     type PortalView,
 } from './portal.js';
+import { canRetainPortalDuplicateValue } from './portalDuplicate.js';
 import {
     createLinkedChildPanel,
     createLinkedChildReview,
@@ -81,7 +82,8 @@ import {
     type ConditionalLinkedFilters,
 } from './linkedFilters.js';
 import {
-    FormDraftStore,
+    createBrowserFormDraftStores,
+    type FormDraftStore,
     type FormDraftSnapshot,
     type ParentFormDraftScope,
 } from './drafts.js';
@@ -149,7 +151,7 @@ type Visitor = {
               loadVersion: number;
           })
         | null;
-    drafts: FormDraftStore<AirtableValue>;
+    drafts: ReturnType<typeof createBrowserFormDraftStores<AirtableValue>>;
     uncertainFormDraftScopes: Set<string>;
     verification: {
         loginPage: LoginPageResult;
@@ -175,7 +177,7 @@ const newVisitor = (): Visitor => ({
     formContext: { type: 'direct-url' },
     formParentScope: null,
     formQueries: null,
-    drafts: new FormDraftStore<AirtableValue>(),
+    drafts: createBrowserFormDraftStores<AirtableValue>(),
     uncertainFormDraftScopes: new Set(),
     verification: null,
 });
@@ -890,11 +892,42 @@ const renderForm = (page: FormLoadedResult): void => {
         visitor.root === opening.root &&
         visitor.portal === opening.portal;
     const presentOuterForm = ownsOpening();
+    // A retained page can lose its presentation lease when visitors switch.
+    // It must still never borrow the ordinary Create draft or another source.
+    const duplicate =
+        recordId == null &&
+        opening?.page === page &&
+        loadVersion === opening.loadVersion
+            ? opening.duplicate
+            : undefined;
+    const visibilityFor = (data: Readonly<Record<string, AirtableValue>>) =>
+        composeFormFieldVisibility({
+            fieldIds: page.payload.fieldIdsInForm.filter(
+                (id) => page.payload.fieldIdsToSchemas[id] != null
+            ),
+            fieldIdsToSchemas: page.payload.fieldIdsToSchemas,
+            airtableFields: Object.values(page.payload.fieldIdsToSchemas).map(
+                (schema) => schema.airtableField
+            ),
+            data,
+            formRecordType: page.payload.formRecord.type,
+            evaluationMode: 'runtime',
+            invalidConditionMode: 'strict',
+        });
+    const freshVisibility =
+        duplicate == null ? null : visibilityFor(page.payload.formRecord.data);
+    const acceptedCopies =
+        duplicate?.copiedFieldIds.some(
+            (fieldId) =>
+                freshVisibility?.[fieldId]?.type === 'visible' &&
+                page.payload.formFieldIdsWithUnsavedChanges.includes(fieldId) &&
+                Object.hasOwn(page.payload.formRecord.data, fieldId)
+        ) ?? false;
     const adjacentEdit = presentOuterForm ? opening?.navigation : undefined;
     // A new list can retire the Form's wire authority without removing the
     // mounted draft. Dismissal must still honor that draft's local edits.
-    const ownsEditDraft = () =>
-        adjacentEdit != null &&
+    const ownsRetainedPanelDraft = () =>
+        (adjacentEdit != null || duplicate != null) &&
         ownsOpening() &&
         recovery.blocking(scope, recordId) == null;
     const formQueries =
@@ -923,7 +956,8 @@ const renderForm = (page: FormLoadedResult): void => {
     const canReturnToPortal = (): boolean => {
         if (!currentBack()) return false;
         const pending =
-            (mayUseForm() || ownsEditDraft()) && pendingFiles.pending();
+            (mayUseForm() || ownsRetainedPanelDraft()) &&
+            pendingFiles.pending();
         if (!currentBack()) return false;
         if (!pending) return true;
         status(
@@ -956,28 +990,73 @@ const renderForm = (page: FormLoadedResult): void => {
         loadVersion > inspectionAttempt.loadVersion &&
         sameRecoveryRelationship(scope, inspectionAttempt.scope) &&
         (visitor.formAuthority?.() ?? true);
-    let draft = openLoadedFormDraft({
-        store: visitor.drafts,
-        loaded: page,
-        parent: visitor.formParentScope,
-    });
-    if (freshInspection) {
-        // The journal already retains the earlier input as reference only.
-        // A newer response is not inspected while an old cached draft masks it.
-        visitor.drafts.discard(draft);
-        draft = openLoadedFormDraft({
-            store: visitor.drafts,
+    const openDraft = (store: FormDraftStore<AirtableValue>) =>
+        openLoadedFormDraft({
+            store,
             loaded: page,
             parent: visitor.formParentScope,
         });
+    const ordinary = visitor.drafts.ordinary;
+    const { store: drafts, handle } =
+        duplicate == null
+            ? { store: ordinary, handle: openDraft(ordinary) }
+            : visitor.drafts.openDuplicate({
+                  sourceRecordId: duplicate.sourceRecordId,
+                  loadVersion,
+                  retainedFieldIds: duplicate.retainedFieldIds.filter(
+                      (fieldId) =>
+                          freshVisibility?.[fieldId]?.type === 'visible'
+                  ),
+                  open: openDraft,
+                  eligibleEdits(fresh, edits) {
+                      let allowed = edits.filter(([fieldId, value]) => {
+                          const schema =
+                              page.payload.fieldIdsToSchemas[fieldId];
+                          return (
+                              schema != null &&
+                              canRetainPortalDuplicateValue(value, schema)
+                          );
+                      });
+                      // An edit to one field can hide another. Recheck after each
+                      // removal without admitting any previously hidden field.
+                      while (allowed.length !== 0) {
+                          const visibility = visibilityFor({
+                              ...fresh,
+                              ...Object.fromEntries(allowed),
+                          });
+                          const visible = allowed.filter(
+                              ([fieldId]) =>
+                                  visibility[fieldId]?.type === 'visible'
+                          );
+                          if (visible.length === allowed.length)
+                              return visible.map(([fieldId]) => fieldId);
+                          allowed = visible;
+                      }
+                      return [];
+                  },
+              });
+    let draft = handle;
+    if (freshInspection) {
+        // The journal already retains the earlier input as reference only.
+        // A newer response is not inspected while an old cached draft masks it.
+        drafts.discard(draft);
+        draft = openDraft(drafts);
     }
+    const uncertainDraftScope =
+        duplicate == null
+            ? draft.scope
+            : JSON.stringify([
+                  'duplicate',
+                  duplicate.sourceRecordId,
+                  draft.scope,
+              ]);
     const ownsForm = (): boolean =>
         card.isConnected &&
         visitors[activeVisitor] === visitor &&
         visitor.screen === page &&
         visitor.formLoadVersion === loadVersion &&
         (visitor.formAuthority?.() ?? true) &&
-        visitor.drafts.snapshot(draft) != null;
+        drafts.snapshot(draft) != null;
     const mayUseForm = (): boolean =>
         ownsForm() &&
         recovery.blocking(scope, recordId) == null &&
@@ -1045,7 +1124,7 @@ const renderForm = (page: FormLoadedResult): void => {
                 continue;
             const input =
                 control.invalidInput?.() ??
-                (ownsEditDraft() && control.invalidInput
+                (ownsRetainedPanelDraft() && control.invalidInput
                     ? control.node.querySelector<HTMLInputElement>(
                           'input[aria-invalid="true"]'
                       )
@@ -1082,14 +1161,16 @@ const renderForm = (page: FormLoadedResult): void => {
         'Discard invalid input and return to Portal',
         async () => {
             const canDiscard = () =>
-                ownsEditDraft() && !ownsForm() && canLeaveMountedForm();
+                ownsRetainedPanelDraft() &&
+                !ownsForm() &&
+                canLeaveMountedForm();
             if (!canDiscard()) return;
             const raw = invalidEditedInputs().map((input) => ({
                 input,
                 value: input.value,
             }));
             if (raw.length === 0) return;
-            const revision = visitor.drafts.revision(draft);
+            const revision = drafts.revision(draft);
             const rawRevision = progressInputRevision + pendingFiles.revision();
             const confirmed = await confirmCurrent({
                 title: 'Discard invalid input?',
@@ -1101,7 +1182,7 @@ const renderForm = (page: FormLoadedResult): void => {
             if (
                 !confirmed ||
                 !canDiscard() ||
-                visitor.drafts.revision(draft) !== revision ||
+                drafts.revision(draft) !== revision ||
                 progressInputRevision + pendingFiles.revision() !== rawRevision
             )
                 return;
@@ -1117,11 +1198,12 @@ const renderForm = (page: FormLoadedResult): void => {
         }
     );
     discardInvalid.hidden = true;
-    if (adjacentEdit != null) card.append(discardInvalid);
+    if (presentOuterForm && (adjacentEdit != null || duplicate != null))
+        card.append(discardInvalid);
     const canCloseWithCurrentInput = (): boolean => {
         const [invalid] = invalidEditedInputs();
         if (!invalid) return true;
-        if (ownsEditDraft() && !ownsForm()) {
+        if (ownsRetainedPanelDraft() && !ownsForm()) {
             status(
                 'The Portal list changed. Discard the invalid input to return to the Portal.',
                 true
@@ -1143,8 +1225,8 @@ const renderForm = (page: FormLoadedResult): void => {
                   title: formAction + ' record',
                   isCurrent: () => ownsOpening() && currentBack(),
                   readDraft: () => {
-                      const revision = visitor.drafts.revision(draft);
-                      const snapshot = visitor.drafts.snapshot(draft);
+                      const revision = drafts.revision(draft);
+                      const snapshot = drafts.snapshot(draft);
                       return revision == null || snapshot == null
                           ? null
                           : {
@@ -1152,12 +1234,12 @@ const renderForm = (page: FormLoadedResult): void => {
                                 rawRevision:
                                     progressInputRevision +
                                     pendingFiles.revision(),
-                                // Load-time prefills also enter dirtyFieldIds
-                                // for Save, but the initial revision has no
-                                // local edits to warn about.
+                                // Ordinary prefills remain clean until edited.
+                                // Decoded Duplicate copies are unsaved input.
                                 dirty:
-                                    revision > 0 &&
-                                    (mayUseForm() || ownsEditDraft()) &&
+                                    (revision > 0 || acceptedCopies) &&
+                                    (mayUseForm() ||
+                                        ownsRetainedPanelDraft()) &&
                                     snapshot.dirtyFieldIds.length > 0,
                             };
                   },
@@ -1168,7 +1250,11 @@ const renderForm = (page: FormLoadedResult): void => {
                           title: 'Close ' + formAction + ' form?',
                           message:
                               'You can keep editing or close now and resume your unsaved draft by reopening ' +
-                              (recordId == null ? 'Create.' : 'this record.'),
+                              (duplicate != null
+                                  ? 'this duplicate.'
+                                  : recordId == null
+                                    ? 'Create.'
+                                    : 'this record.'),
                           confirmLabel: 'Confirm close',
                           cancelLabel: 'Keep editing',
                           signal,
@@ -1259,7 +1345,7 @@ const renderForm = (page: FormLoadedResult): void => {
                   client: formClient,
                   loaded: page,
                   configurationRevision: () => bindingConfigurationRevision(),
-                  store: visitor.drafts,
+                  store: drafts,
                   parent: visitor.formParentScope,
                   saveOptions: {
                       captchaVal: null,
@@ -1367,7 +1453,7 @@ const renderForm = (page: FormLoadedResult): void => {
     pendingPanel.append(clearPending);
     const pendingFiles = createPendingFiles(
         () =>
-            (ownsForm() || (currentBack() && ownsEditDraft())) &&
+            (ownsForm() || (currentBack() && ownsRetainedPanelDraft())) &&
             visitor.client === formClient &&
             visitor.revision === formRevision &&
             formClient != null &&
@@ -1435,7 +1521,7 @@ const renderForm = (page: FormLoadedResult): void => {
         attempt: RecoveryAttempt,
         selectedFile?: { fieldId: string }
     ): void => {
-        const snapshot = visitor.drafts.snapshot(draft);
+        const snapshot = drafts.snapshot(draft);
         attempt.retainedInput = (snapshot?.dirtyFieldIds ?? []).flatMap(
             (fieldId) => {
                 const schema = page.payload.fieldIdsToSchemas[fieldId];
@@ -1558,21 +1644,9 @@ const renderForm = (page: FormLoadedResult): void => {
         for (const panel of childPanels.values()) panel.refresh();
     };
     const updateFieldVisibility = (): void => {
-        const snapshot = visitor.drafts.snapshot(draft);
+        const snapshot = drafts.snapshot(draft);
         if (snapshot == null) return;
-        fieldVisibility = composeFormFieldVisibility({
-            fieldIds: page.payload.fieldIdsInForm.filter(
-                (id) => page.payload.fieldIdsToSchemas[id] != null
-            ),
-            fieldIdsToSchemas: page.payload.fieldIdsToSchemas,
-            airtableFields: Object.values(page.payload.fieldIdsToSchemas).map(
-                (schema) => schema.airtableField
-            ),
-            data: snapshot.data,
-            formRecordType: page.payload.formRecord.type,
-            evaluationMode: 'runtime',
-            invalidConditionMode: 'strict',
-        });
+        fieldVisibility = visibilityFor(snapshot.data);
         bindingOwner?.refresh();
         for (const [fieldId, control] of controls)
             control.node.hidden = fieldVisibility[fieldId]?.type !== 'visible';
@@ -1597,7 +1671,7 @@ const renderForm = (page: FormLoadedResult): void => {
     for (const fieldId of page.payload.fieldIdsInForm) {
         const schema = page.payload.fieldIdsToSchemas[fieldId];
         if (schema == null) continue;
-        const createdChoices = visitor.drafts.choices(draft, fieldId);
+        const createdChoices = drafts.choices(draft, fieldId);
         const fieldConfig = schema.airtableField.config;
         if (
             createdChoices.length !== 0 &&
@@ -1621,12 +1695,12 @@ const renderForm = (page: FormLoadedResult): void => {
                 ? formAttachmentControl(
                       page,
                       fieldId,
-                      visitor.drafts.read(draft, fieldId)
+                      drafts.read(draft, fieldId)
                   )
                 : bindingOwner == null
                   ? formFieldControl(
                         schema,
-                        visitor.drafts.read(draft, fieldId),
+                        drafts.read(draft, fieldId),
                         () => {},
                         true
                     )
@@ -1694,7 +1768,7 @@ const renderForm = (page: FormLoadedResult): void => {
                         },
                         directRootForm,
                         () =>
-                            ownsEditDraft() &&
+                            ownsRetainedPanelDraft() &&
                             !ownsForm() &&
                             editedFields.has(fieldId)
                     );
@@ -2173,7 +2247,7 @@ const renderForm = (page: FormLoadedResult): void => {
                                     ?.field(fieldId)
                                     .selection?.choose([...selected]);
                                 control.write(
-                                    visitor.drafts.read(draft, fieldId) ?? null
+                                    drafts.read(draft, fieldId) ?? null
                                 );
                                 updateFieldVisibility();
                                 updateSelectAvailability();
@@ -2329,10 +2403,10 @@ const renderForm = (page: FormLoadedResult): void => {
                         return;
                     }
                     const selected = selection.file;
-                    const nativeRevision = visitor.drafts.revision(draft);
+                    const nativeRevision = drafts.revision(draft);
                     try {
                         updateFieldVisibility();
-                        const snapshot = visitor.drafts.snapshot(draft);
+                        const snapshot = drafts.snapshot(draft);
                         if (
                             !ownsUploadUI() ||
                             snapshot == null ||
@@ -2359,8 +2433,7 @@ const renderForm = (page: FormLoadedResult): void => {
                             if (
                                 !ownsUploadUI() ||
                                 !current() ||
-                                visitor.drafts.revision(draft) !==
-                                    nativeRevision
+                                drafts.revision(draft) !== nativeRevision
                             )
                                 return;
                             signal.throwIfAborted();
@@ -2386,8 +2459,7 @@ const renderForm = (page: FormLoadedResult): void => {
                                 // The SDK committed and accepted before any renderer callback.
                                 try {
                                     control.write(
-                                        visitor.drafts.read(draft, fieldId) ??
-                                            null
+                                        drafts.read(draft, fieldId) ?? null
                                     );
                                     updateFieldVisibility();
                                     updateSelectAvailability();
@@ -2438,7 +2510,7 @@ const renderForm = (page: FormLoadedResult): void => {
     }
     updateSelectAvailability = () => {
         if (!ownsForm()) return;
-        const snapshot = visitor.drafts.snapshot(draft);
+        const snapshot = drafts.snapshot(draft);
         if (snapshot == null) return;
         const airtableFields = Object.values(
             page.payload.fieldIdsToSchemas
@@ -2497,12 +2569,12 @@ const renderForm = (page: FormLoadedResult): void => {
                 Object.keys(formClient.getSession()).length === 0 &&
                 mayUseForm(),
             getDraft: () => bindingOwner.controller.getState().draft,
-            getRevision: () => visitor.drafts.revision(draft),
+            getRevision: () => drafts.revision(draft),
             getInputRevision: () =>
                 progressInputRevision + pendingFiles.revision(),
             restore: async (values, accepts, consume) => {
                 if (request != null || !ownsLinkedFilters()) return;
-                const restoreRevision = visitor.drafts.revision(draft);
+                const restoreRevision = drafts.revision(draft);
                 const restoreInputRevision =
                     progressInputRevision + pendingFiles.revision();
                 if (
@@ -2530,8 +2602,7 @@ const renderForm = (page: FormLoadedResult): void => {
                         );
                         if (!current() || !ownsLinkedFilters()) return;
                         if (
-                            visitor.drafts.revision(draft) !==
-                                restoreRevision ||
+                            drafts.revision(draft) !== restoreRevision ||
                             progressInputRevision + pendingFiles.revision() !==
                                 restoreInputRevision ||
                             pendingFiles.pending()
@@ -2557,7 +2628,7 @@ const renderForm = (page: FormLoadedResult): void => {
                                 () =>
                                     current() &&
                                     ownsLinkedFilters() &&
-                                    visitor.drafts.revision(draft) ===
+                                    drafts.revision(draft) ===
                                         restoreRevision &&
                                     progressInputRevision +
                                         pendingFiles.revision() ===
@@ -2567,8 +2638,7 @@ const renderForm = (page: FormLoadedResult): void => {
                             !current() ||
                             !ownsLinkedFilters() ||
                             !accepts(result) ||
-                            visitor.drafts.revision(draft) !==
-                                restoreRevision ||
+                            drafts.revision(draft) !== restoreRevision ||
                             progressInputRevision + pendingFiles.revision() !==
                                 restoreInputRevision ||
                             pendingFiles.pending()
@@ -2596,7 +2666,7 @@ const renderForm = (page: FormLoadedResult): void => {
         });
         if (formProgress) {
             card.append(formProgress.node);
-            let progressRevision = visitor.drafts.revision(draft);
+            let progressRevision = drafts.revision(draft);
             formControlDisposers.push(
                 bindingOwner.controller.subscribe((state) => {
                     if (state.draftRevision === progressRevision) return;
@@ -2610,7 +2680,7 @@ const renderForm = (page: FormLoadedResult): void => {
     errors.setAttribute('role', 'alert');
     const uncertainSaveMessage =
         'We could not confirm the earlier attempt. It may have completed. Check the latest requests before taking another action.';
-    if (visitor.uncertainFormDraftScopes.has(draft.scope))
+    if (visitor.uncertainFormDraftScopes.has(uncertainDraftScope))
         errors.append(element('li', uncertainSaveMessage));
     card.append(errors);
     const navigation = element('section');
@@ -2626,7 +2696,7 @@ const renderForm = (page: FormLoadedResult): void => {
     const actions = element('div', undefined, 'actions');
     const submit = element('button', 'Save');
     submit.type = 'submit';
-    submit.disabled = visitor.uncertainFormDraftScopes.has(draft.scope);
+    submit.disabled = visitor.uncertainFormDraftScopes.has(uncertainDraftScope);
     const readCurrentPage = (): void => {
         for (const [fieldId, control] of controls)
             if (
@@ -2691,7 +2761,7 @@ const renderForm = (page: FormLoadedResult): void => {
         }
         const discardRequest = request;
         const discardReviewRevision = reviewIntentRevision;
-        const discardDraftRevision = visitor.drafts.revision(draft);
+        const discardDraftRevision = drafts.revision(draft);
         const discardInputRevision =
             progressInputRevision + pendingFiles.revision();
         const discardConfiguration = observeReviewConfiguration();
@@ -2712,7 +2782,7 @@ const renderForm = (page: FormLoadedResult): void => {
             return;
         }
         if (
-            visitor.drafts.revision(draft) !== discardDraftRevision ||
+            drafts.revision(draft) !== discardDraftRevision ||
             progressInputRevision + pendingFiles.revision() !==
                 discardInputRevision ||
             observeReviewConfiguration() !== discardConfiguration
@@ -2724,7 +2794,7 @@ const renderForm = (page: FormLoadedResult): void => {
             );
             return;
         }
-        visitor.drafts.discard(draft);
+        drafts.discard(draft);
         render();
         status('This Form draft was discarded. No record was saved.');
     });
@@ -2746,7 +2816,7 @@ const renderForm = (page: FormLoadedResult): void => {
             visitor.formAuthority = null;
             visitor.recoveryCandidate = null;
             visitor.preparedAttempt = null;
-            visitor.drafts.discard(draft);
+            drafts.discard(draft);
             retiredPortal?.destroy();
         };
         deleteRecord = button(
@@ -3021,7 +3091,7 @@ const renderForm = (page: FormLoadedResult): void => {
     const clearProgressBeforeSave = async (
         current: () => boolean
     ): Promise<boolean> => {
-        const progressDraftRevision = visitor.drafts.revision(draft);
+        const progressDraftRevision = drafts.revision(draft);
         const progressInputEpoch =
             progressInputRevision + pendingFiles.revision();
         const progressConfiguration = observeReviewConfiguration();
@@ -3045,7 +3115,7 @@ const renderForm = (page: FormLoadedResult): void => {
         }
         if (!current() || !ownsForm()) return false;
         if (
-            visitor.drafts.revision(draft) !== progressDraftRevision ||
+            drafts.revision(draft) !== progressDraftRevision ||
             progressInputRevision + pendingFiles.revision() !==
                 progressInputEpoch ||
             observeReviewConfiguration() !== progressConfiguration ||
@@ -3133,7 +3203,7 @@ const renderForm = (page: FormLoadedResult): void => {
                             config.options.timeZone === 'client'
                         );
                     });
-                    const draftRevision = visitor.drafts.revision(draft);
+                    const draftRevision = drafts.revision(draft);
                     const inputRevision =
                         progressInputRevision + pendingFiles.revision();
                     const configuration = observeReviewConfiguration();
@@ -3148,7 +3218,7 @@ const renderForm = (page: FormLoadedResult): void => {
                             connection === formConnection &&
                             visitor.formContext === context &&
                             visitor.formParentScope === parentScope &&
-                            visitor.drafts.revision(draft) === draftRevision &&
+                            drafts.revision(draft) === draftRevision &&
                             progressInputRevision + pendingFiles.revision() ===
                                 inputRevision &&
                             observeReviewConfiguration() === configuration &&
@@ -3286,8 +3356,7 @@ const renderForm = (page: FormLoadedResult): void => {
             // valid draft value (for example, a non-finite numeric input).
             readCurrentPage();
             if (prepared != null && !prepared.current()) return;
-            const snapshot =
-                prepared?.snapshot ?? visitor.drafts.snapshot(draft);
+            const snapshot = prepared?.snapshot ?? drafts.snapshot(draft);
             if (snapshot == null) return;
             if (linkedFilterViews.size !== 0 && !ownsLinkedFilters()) {
                 status(
@@ -3365,7 +3434,9 @@ const renderForm = (page: FormLoadedResult): void => {
                             retainInput(attempt);
                             dispatched = true;
                             visitor.preparedAttempt = null;
-                            visitor.uncertainFormDraftScopes.add(draft.scope);
+                            visitor.uncertainFormDraftScopes.add(
+                                uncertainDraftScope
+                            );
                             if (formPages != null) updateRecovery();
                             return {
                                 accepted: (result) => {
@@ -3396,7 +3467,7 @@ const renderForm = (page: FormLoadedResult): void => {
                                         dispatched = false;
                                         knownNotDispatched = true;
                                         visitor.uncertainFormDraftScopes.delete(
-                                            draft.scope
+                                            uncertainDraftScope
                                         );
                                     } else recovery.finishFlight(attempt);
                                     if (ownsForm()) updateRecovery();
@@ -3452,7 +3523,7 @@ const renderForm = (page: FormLoadedResult): void => {
             } finally {
                 retirePageReview();
             }
-            visitor.uncertainFormDraftScopes.delete(draft.scope);
+            visitor.uncertainFormDraftScopes.delete(uncertainDraftScope);
             submit.disabled = false;
             discard.disabled = false;
             updateValidationPresentation = () => {};
@@ -3494,7 +3565,7 @@ const renderForm = (page: FormLoadedResult): void => {
             }
             const result = normalized.raw;
             formProgress?.retire();
-            visitor.drafts.discard(draft);
+            drafts.discard(draft);
             visitor.formParentScope = null;
             visitor.formQueries = null;
             const parentRefreshMismatch =
@@ -3661,8 +3732,8 @@ const renderForm = (page: FormLoadedResult): void => {
                     fieldVisibility[fieldId]?.type === 'visible'
                 )
                     control.read();
-            const snapshot = visitor.drafts.snapshot(draft);
-            const draftRevision = visitor.drafts.revision(draft);
+            const snapshot = drafts.snapshot(draft);
+            const draftRevision = drafts.revision(draft);
             if (
                 snapshot == null ||
                 draftRevision == null ||
@@ -3700,7 +3771,7 @@ const renderForm = (page: FormLoadedResult): void => {
                 visitor.formContext === context &&
                 visitor.formParentScope === parentScope &&
                 connection === formConnection &&
-                visitor.drafts.revision(draft) === draftRevision &&
+                drafts.revision(draft) === draftRevision &&
                 observeReviewConfiguration() === capturedConfiguration &&
                 pendingFiles.revision() === pendingRevision &&
                 !pendingFiles.pending();
@@ -3946,7 +4017,7 @@ const render = (): void => {
                     recoveryHandoff?.newAttempt != null ||
                     recoveryHandoff?.candidate != null
                 )
-                    visitor.drafts.clear();
+                    visitor.drafts.ordinary.clear();
                 visitor.formLoadVersion = ++formLoadSequence;
                 visitor.recoveryCandidate = recoveryHandoff?.candidate ?? null;
                 visitor.preparedAttempt = recoveryHandoff?.newAttempt ?? null;

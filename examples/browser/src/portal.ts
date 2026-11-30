@@ -105,21 +105,22 @@ type DetailField = {
 const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value != null && !Array.isArray(value);
 
-const nameOnlyCollaboratorSummary = (value: unknown): string | undefined => {
-    if (!Array.isArray(value) || value.length === 0) return undefined;
-    const names: string[] = [];
-    for (const person of value) {
+const portalCollaboratorDisplayValue = (
+    value: AirtableValue
+): AirtableValue => {
+    if (!Array.isArray(value)) return value;
+    return value.map((person) => {
         if (
-            !isObject(person) ||
-            typeof person.id !== 'string' ||
-            typeof person.name !== 'string' ||
-            person.name === '' ||
-            'email' in person
+            isObject(person) &&
+            typeof person.id === 'string' &&
+            person.id !== '' &&
+            typeof person.name === 'string' &&
+            person.name !== '' &&
+            !('email' in person)
         )
-            return undefined;
-        names.push(person.name);
-    }
-    return names.join(', ');
+            return { id: person.id, name: person.name, email: '' };
+        return person;
+    });
 };
 
 // Row display uses returned Detail policy; child settings only govern editing.
@@ -1663,13 +1664,12 @@ export const createPortalView = (options: {
                                 !recordField.isComputed &&
                                 !canInlineEdit
                             ) {
-                                const names =
-                                    nameOnlyCollaboratorSummary(value);
-                                if (names !== undefined) return names;
+                                const team =
+                                    portalCollaboratorDisplayValue(value);
                                 // The Grid only shows collaborator labels for a nonblank native summary.
                                 const summary =
                                     getReadableStringFromAirtableValue({
-                                        value,
+                                        value: team,
                                         airtableFieldConfig: config,
                                         fieldName: recordField.name,
                                         source: {
@@ -1681,7 +1681,7 @@ export const createPortalView = (options: {
                                 return (
                                     formatPortalCSVExportCollaborator({
                                         field: { ...recordField, config },
-                                        value,
+                                        value: team,
                                     }) ?? ''
                                 );
                             }

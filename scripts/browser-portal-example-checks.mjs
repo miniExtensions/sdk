@@ -1896,6 +1896,7 @@ export async function checkBrowserPortalExample({
                         '',
                         '',
                         'Zeta Person, Alpha Person',
+                        'Alpha Person, fallback@example.invalid, Zeta Person, Zeta Person',
                     ]
                 );
             }

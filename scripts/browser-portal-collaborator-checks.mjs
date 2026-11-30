@@ -31,6 +31,16 @@ const rows = [
             { id: 'usrAlpha', name: 'Alpha Person' },
         ],
     ],
+    [
+        'recMixedNames',
+        'Keep mixed team',
+        [
+            { id: 'usrAlpha', name: 'Alpha Person' },
+            fallback,
+            zeta,
+            { id: 'usrZeta', name: 'Zeta Person' },
+        ],
+    ],
 ];
 
 export async function observePortalCollaboratorSummaries(

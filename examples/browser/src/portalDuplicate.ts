@@ -222,6 +222,15 @@ export function portalDuplicatePrefill({
         }
         values.push({ ...field, value });
     }
+    const scalarKeys = values.flatMap(({ key, value }) =>
+        Array.isArray(value) ? [] : [key]
+    );
+    const encodedKeys = [...query.keys()];
+    if (
+        encodedKeys.length !== scalarKeys.length ||
+        scalarKeys.some((key, index) => key !== encodedKeys[index])
+    )
+        return null;
     const wireQuery = values.some(({ value }) => Array.isArray(value))
         ? Object.fromEntries(
               values.map(({ key, value }) => [

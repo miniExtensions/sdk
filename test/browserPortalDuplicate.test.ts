@@ -171,6 +171,30 @@ it('copies unambiguous Multiple Select options as ordered typed values', () => {
     );
 });
 
+it('refuses scalar keys that change or collide during URL encoding', () => {
+    const unpaired = column('unpaired', 'Label\uD800');
+    const replacement = column('replacement', 'Label\uFFFD');
+    assert.equal(prefill([unpaired], { unpaired: 'First' }), null);
+    assert.equal(
+        prefill([unpaired, replacement], {
+            unpaired: 'First',
+            replacement: 'Second',
+        }),
+        null
+    );
+    assert.equal(
+        prefill([tags, unpaired], { multi: ['A,B'], unpaired: 'First' }),
+        null
+    );
+    assert.deepEqual(
+        prefill([tags, replacement], {
+            multi: ['A,B', 'C'],
+            replacement: 'Second',
+        })?.query,
+        { prefill_Tags: ['A,B', 'C'], 'prefill_Label\uFFFD': 'Second' }
+    );
+});
+
 it('compares accepted typed values by order and requires the child unsaved field ID', () => {
     const result = prefill([tags], { multi: ['A,B', 'C'] });
     assert(result);

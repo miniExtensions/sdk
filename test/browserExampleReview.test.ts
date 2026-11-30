@@ -367,6 +367,18 @@ const mount = async (
     };
 };
 
+const confirmEditClose = async (
+    fixture: Awaited<ReturnType<typeof mount>>,
+    close = fixture.button('Close')
+): Promise<void> => {
+    close.click();
+    const dialog = fixture.window.document.querySelector('dialog[open]');
+    assert.ok(dialog);
+    assert.match(dialog.textContent, /Close Edit form\?/);
+    fixture.button('Confirm close', dialog).click();
+    await settled();
+};
+
 const failConfirmationPresentation = (
     window: Window,
     failure: 'show-modal' | 'initial-focus'
@@ -1023,7 +1035,7 @@ describe('actual browser starter prepared review', () => {
         const oldPortal = retained[0]!.closest('section');
         fixture.button('Open Form').click();
         await waitFor(() => childLoads.length === 1 && idle());
-        const oldBack = fixture.button('Back to Portal');
+        const oldClose = fixture.button('Close');
         fixture.button('Delete this record').click();
         await waitFor(() => document.querySelector('dialog[open]') !== null);
         fixture
@@ -1046,14 +1058,14 @@ describe('actual browser starter prepared review', () => {
             2,
             'Acknowledgment must not start a hidden root or child load.'
         );
-        for (const action of [...retained, oldBack])
+        for (const action of [...retained, oldClose])
             action.dispatchEvent(new fixture.window.Event('click'));
         await settled();
         assert.equal(reads, 1);
         assert.equal(
             fixture.loads(),
             2,
-            'Retained Portal and Back actions must not revive the deleted context.'
+            'Retained Portal and Close actions must not revive the deleted context.'
         );
         assert.match(
             document.getElementById('screen')!.textContent!,
@@ -1081,23 +1093,23 @@ describe('actual browser starter prepared review', () => {
             childExtensionFieldId: null,
         });
         assert.equal(fixture.field('fld_title').isConnected, true);
-        const replacementBack = fixture.button('Back to Portal');
+        const replacementClose = fixture.button('Close');
         const replacementField = fixture.field('fld_title');
         const replacementForm = replacementField.closest('form');
         assert.ok(replacementForm);
         fixture.edit('fld_title', 'Unsaved replacement child answer');
-        assert.equal(oldBack.isConnected, false);
-        assert.notEqual(replacementBack, oldBack);
-        oldBack.dispatchEvent(new fixture.window.Event('click'));
+        assert.equal(oldClose.isConnected, false);
+        assert.notEqual(replacementClose, oldClose);
+        oldClose.dispatchEvent(new fixture.window.Event('click'));
         await settled();
         assert.equal(
             replacementForm.isConnected,
             true,
-            'A detached Back callback must not navigate away from the replacement child.'
+            'A detached Close callback must not navigate away from the replacement child.'
         );
         assert.equal(fixture.field('fld_title'), replacementField);
-        assert.equal(fixture.button('Back to Portal'), replacementBack);
-        assert.equal(replacementBack.isConnected, true);
+        assert.equal(fixture.button('Close'), replacementClose);
+        assert.equal(replacementClose.isConnected, true);
         assert.equal(
             replacementField.value,
             'Unsaved replacement child answer'
@@ -1107,14 +1119,14 @@ describe('actual browser starter prepared review', () => {
         assert.equal(childLoads.length, 2);
         assert.equal(deletes, 1);
         assert.equal(fixture.saves.length, 0);
-        replacementBack.click();
+        await confirmEditClose(fixture, replacementClose);
         assert.equal(replacementForm.isConnected, false);
         assert.deepEqual(
             Array.from(document.querySelectorAll('tbody tr'), (row) =>
                 row.getAttribute('data-record-id')
             ),
             ['record_remaining'],
-            'The current Back control must still return to the refreshed Portal.'
+            'The current Close control must still return to the refreshed Portal.'
         );
     });
 
@@ -1196,7 +1208,7 @@ describe('actual browser starter prepared review', () => {
                 fixture.field('fld_title').value,
                 'Unsaved child answer'
             );
-            fixture.button('Back to Portal').click();
+            await confirmEditClose(fixture);
             assert.equal(portal?.isConnected, true);
             assert.deepEqual(
                 Array.from(document.querySelectorAll('tbody tr'), (row) =>
@@ -4482,7 +4494,7 @@ describe('actual browser starter child parent refresh identity', () => {
         assert.ok(oldPortal);
         fixture.button('Open Form').click();
         await waitFor(() => childLoads.length === 1 && idle());
-        const oldBack = fixture.button('Back to Portal');
+        const oldClose = fixture.button('Close');
         const oldForm = fixture.field('fld_title').closest('form');
         assert.ok(oldForm);
         fixture.edit('fld_title', 'Saved child answer');
@@ -4528,7 +4540,7 @@ describe('actual browser starter child parent refresh identity', () => {
             initialViewOffered,
             retained,
             oldPortal,
-            oldBack,
+            oldClose,
             oldForm,
             childLoads,
             reads: () => reads,
@@ -4566,7 +4578,7 @@ describe('actual browser starter child parent refresh identity', () => {
                     'A mismatched parent refresh must not revive the cached Portal.'
                 );
                 assert.equal(h.oldForm.isConnected, false);
-                assert.equal(h.oldBack.isConnected, false);
+                assert.equal(h.oldClose.isConnected, false);
                 assert.match(
                     h.document.getElementById('screen')?.textContent ?? '',
                     /parent Portal refresh did not match/
@@ -4575,7 +4587,7 @@ describe('actual browser starter child parent refresh identity', () => {
                     h.document.getElementById('screen')?.textContent ?? '',
                     /Choose Reload when ready/
                 );
-                for (const action of [...h.retained, h.oldBack])
+                for (const action of [...h.retained, h.oldClose])
                     action.dispatchEvent(new h.fixture.window.Event('click'));
                 h.oldForm.dispatchEvent(
                     new h.fixture.window.Event('submit', {
@@ -4603,7 +4615,7 @@ describe('actual browser starter child parent refresh identity', () => {
                 );
                 h.fixture.edit('fld_title', 'Fresh unsaved child answer');
                 const freshForm = h.fixture.field('fld_title').closest('form');
-                for (const action of [...h.retained, h.oldBack])
+                for (const action of [...h.retained, h.oldClose])
                     action.dispatchEvent(new h.fixture.window.Event('click'));
                 h.oldForm.dispatchEvent(
                     new h.fixture.window.Event('submit', {
@@ -4682,7 +4694,7 @@ describe('actual browser starter child parent refresh identity', () => {
     });
 });
 
-describe('actual starter pending-file Portal Back', () => {
+describe('actual starter pending-file Portal Edit Close', () => {
     const open = async (test: TestContext, hidden = false, review = false) => {
         const child = deletableChild();
         child.payload.publicFields.state.allowDeletingRecords = false;
@@ -4779,13 +4791,13 @@ describe('actual starter pending-file Portal Back', () => {
     };
 
     for (const review of [false, true])
-        it(`retains the current selected File until explicit clear before Portal Back, review=${review}`, async (test) => {
+        it(`retains the current selected File until explicit clear before Portal Edit Close, review=${review}`, async (test) => {
             const h = await open(test, false, review);
-            const back = h.button('Back to Portal');
-            const card = back.closest('form');
+            const close = h.button('Close');
+            const card = h.fileInput().closest('form');
             assert.ok(card);
             const { input, file } = h.select('pending.txt');
-            back.click();
+            close.click();
             await settled();
             assert.equal(card.isConnected, true);
             assert.equal(h.fileInput(), input);
@@ -4800,7 +4812,7 @@ describe('actual starter pending-file Portal Back', () => {
             assert.equal(h.saves.length, 0);
             h.button('Clear pending files').click();
             assert.equal(input.files?.length, 0);
-            back.click();
+            close.click();
             assert.equal(card.isConnected, false);
             assert.equal(h.portal?.isConnected, true);
             h.button('Open Form').click();
@@ -4809,7 +4821,7 @@ describe('actual starter pending-file Portal Back', () => {
             assert.ok(successor);
             const replacement = h.select('successor.txt');
             const status = h.document.getElementById('status')!.textContent;
-            back.dispatchEvent(new h.window.Event('click'));
+            close.dispatchEvent(new h.window.Event('click'));
             await settled();
             assert.equal(successor.isConnected, true);
             assert.equal(h.fileInput(), replacement.input);
@@ -4831,28 +4843,28 @@ describe('actual starter pending-file Portal Back', () => {
         const wrapper = input.parentElement;
         assert.ok(wrapper instanceof h.window.HTMLElement);
         assert.equal(wrapper.hidden, true);
-        const back = h.button('Back to Portal');
-        const card = back.closest('form');
+        const close = h.button('Close');
+        const card = h.fileInput().closest('form');
         assert.ok(card);
-        back.click();
+        close.click();
         await settled();
         assert.equal(card.isConnected, true);
         assert.equal(input.files?.[0], file);
         const clear = h.button('Clear pending files');
         assert.equal(clear.closest('[hidden]'), null);
         clear.click();
-        back.click();
+        await confirmEditClose(h, close);
         assert.equal(card.isConnected, false);
         assert.equal(h.portal?.isConnected, true);
         assert.equal(h.saves.length, 0);
         assert.equal(h.uploadRequests(), 0);
     });
 
-    it('retains the ordinary no-selection Portal Back path', async (test) => {
+    it('closes the ordinary Portal Edit without a selected file', async (test) => {
         const h = await open(test);
-        const card = h.button('Back to Portal').closest('form');
+        const card = h.fileInput().closest('form');
         assert.ok(card);
-        h.button('Back to Portal').click();
+        h.button('Close').click();
         assert.equal(card.isConnected, false);
         assert.equal(h.portal?.isConnected, true);
         assert.equal(h.reads(), 1);
@@ -4870,10 +4882,14 @@ describe('actual starter pending-file Portal Back', () => {
             visitor.value = id;
             visitor.dispatchEvent(new h.window.Event('change'));
         }
-        const card = h.button('Back to Portal').closest('form');
+        const card = h.fileInput().closest('form');
         assert.ok(card);
         assert.notEqual(h.fileInput(), old.input);
         assert.equal(h.fileInput().files?.length, 0);
+        assert(
+            h.document.querySelector('[data-outer-form-panel]') == null,
+            'An expired Edit must not restore the retired Close lease.'
+        );
         h.button('Back to Portal').click();
         assert.equal(card.isConnected, false);
         assert.equal(h.portal?.isConnected, true);
@@ -4881,7 +4897,7 @@ describe('actual starter pending-file Portal Back', () => {
         assert.equal(h.uploadRequests(), 0);
     });
 
-    it('permits Back from an uncertain upload without replaying it', async (test) => {
+    it('permits Close from an uncertain upload without replaying it', async (test) => {
         const h = await open(test);
         h.select('uncertain.txt');
         const upload = h.button('Upload selected file');
@@ -4891,9 +4907,9 @@ describe('actual starter pending-file Portal Back', () => {
             h.document.getElementById('status')!.textContent!,
             /inspection/i
         );
-        const card = h.button('Back to Portal').closest('form');
+        const card = h.fileInput().closest('form');
         assert.ok(card);
-        h.button('Back to Portal').click();
+        h.button('Close').click();
         assert.equal(card.isConnected, false);
         assert.equal(h.portal?.isConnected, true);
         upload.dispatchEvent(new h.window.Event('click'));

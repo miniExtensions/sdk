@@ -20,13 +20,13 @@ const button = (root, title) => {
     assert(found, `Missing actual example button: ${title}`);
     return found;
 };
-const outerCreateClose = (root) =>
+const outerFormClose = (root) =>
     root.querySelector(
         '[data-outer-form-panel] > button[data-outer-form-panel-close]'
     );
-const closeOuterCreate = (root) => {
-    const close = outerCreateClose(root);
-    assert(close, 'Missing the ordinary Create panel Close button.');
+const closeOuterForm = (root) => {
+    const close = outerFormClose(root);
+    assert(close, 'Missing the outer Form panel Close button.');
     close.click();
 };
 const rowIds = (root) =>
@@ -43,6 +43,14 @@ const waitFor = async (predicate) => {
         await new Promise((resolve) => setImmediate(resolve));
     }
     assert.fail('Actual packed example did not reach the expected state.');
+};
+const confirmEditClose = async (root) => {
+    closeOuterForm(root);
+    await waitFor(() => root.querySelector('dialog[open]') != null);
+    const dialog = root.querySelector('dialog[open]');
+    assert.match(dialog.textContent, /Close Edit form\?/);
+    button(dialog, 'Confirm close').click();
+    await waitFor(() => outerFormClose(root) == null);
 };
 const editablePortal = () => {
     const portal = makePortal();
@@ -699,7 +707,7 @@ export async function checkBrowserPortalExample({
         };
         const unknownCreate = async () => {
             button(document, 'Create record').click();
-            await waitFor(() => outerCreateClose(document) != null);
+            await waitFor(() => outerFormClose(document) != null);
             const title = document.querySelector(
                 'input[data-field-id="fld_title"]'
             );
@@ -2795,7 +2803,7 @@ export async function checkBrowserPortalExample({
                         'Reload reads; it never replays the Grid write.'
                     );
                     button(document, 'Create record').click();
-                    await waitFor(() => outerCreateClose(document) != null);
+                    await waitFor(() => outerFormClose(document) != null);
                     const child = calls.findLast(
                         (call) =>
                             call.route === 'fetchExtensionForEndUser' &&
@@ -3001,7 +3009,7 @@ export async function checkBrowserPortalExample({
                         'Reload never replays a category move.'
                     );
                     button(document, 'Create record').click();
-                    await waitFor(() => outerCreateClose(document) != null);
+                    await waitFor(() => outerFormClose(document) != null);
                     const child = calls.findLast(
                         (call) =>
                             call.route === 'fetchExtensionForEndUser' &&
@@ -3141,7 +3149,7 @@ export async function checkBrowserPortalExample({
                 opener.click();
                 await waitFor(
                     () =>
-                        outerCreateClose(document) != null &&
+                        outerFormClose(document) != null &&
                         document.getElementById('screen').inert === false
                 );
                 const child = calls.findLast(
@@ -3163,7 +3171,7 @@ export async function checkBrowserPortalExample({
                     1
                 );
                 const beforeClose = calls.length;
-                closeOuterCreate(document);
+                closeOuterForm(document);
                 assert.equal(document.querySelector('dialog[open]'), null);
                 assert.equal(document.activeElement, opener);
                 assert.equal(calls.length, beforeClose);
@@ -3268,6 +3276,10 @@ export async function checkBrowserPortalExample({
                 aba();
                 lateChild.resolve(makeForm(children[0]));
                 await new Promise((resolve) => setImmediate(resolve));
+                assert(
+                    outerFormClose(document) == null,
+                    'No outer Form panel should be mounted.'
+                );
                 assert.equal(buttons(document, 'Back to Portal').length, 0);
                 assert.equal(button(document, 'Create record').disabled, true);
                 button(document, 'Load records').click();
@@ -3275,9 +3287,7 @@ export async function checkBrowserPortalExample({
                     () => button(document, 'Create record').disabled === false
                 );
                 button(document, 'Open Form').click();
-                await waitFor(
-                    () => buttons(document, 'Back to Portal').length === 1
-                );
+                await waitFor(() => outerFormClose(document) != null);
                 const title = document.querySelector(
                     'input[data-field-id="fld_title"]'
                 );
@@ -3300,6 +3310,117 @@ export async function checkBrowserPortalExample({
                 await close();
             }
         );
+        await check(
+            'actual main ordinary row Edit keeps its exact opener and draft through Close',
+            async () => {
+                const h = await recoveryMain();
+                const { document, window } = h;
+                h.latest(
+                    page([
+                        record('rec_sibling', 'Sibling row'),
+                        record('rec_selected', 'Selected row'),
+                    ])
+                );
+                button(document, 'Load records').click();
+                const screen = document.getElementById('screen');
+                let submits = 0;
+                screen.addEventListener('submit', () => submits++);
+                const idle = () => !screen.inert;
+                await waitFor(
+                    () => rowIds(document).includes('rec_selected') && idle()
+                );
+                const opener = button(
+                    document.querySelector('[data-record-id="rec_selected"]'),
+                    'Open Form'
+                );
+                const open = async () => {
+                    opener.click();
+                    await waitFor(
+                        () => outerFormClose(document) != null && idle()
+                    );
+                };
+                const titleInput = () =>
+                    document.querySelector('input[data-field-id="fld_title"]');
+                const childLoads = () =>
+                    h.calls.flatMap(({ route, body }) =>
+                        route === 'fetchExtensionForEndUser' &&
+                        body.childExtensionInfo
+                            ? [body.childExtensionInfo.accessType]
+                            : []
+                    );
+                await open();
+                assert.equal(childLoads().length, 1);
+                closeOuterForm(document);
+                assert(document.querySelector('dialog[open]') == null);
+                assert(
+                    document.activeElement === opener,
+                    'Clean Close must restore exact row focus.'
+                );
+                assert.equal(childLoads().length, 1);
+
+                await open();
+                const input = titleInput();
+                const form = input.closest('form');
+                const close = outerFormClose(document);
+                const panel = close.closest('[data-outer-form-panel]');
+                const draft = 'Private synthetic row draft';
+                input.value = draft;
+                change(window, input, 'input');
+                closeOuterForm(document);
+                await waitFor(
+                    () => document.querySelector('dialog[open]') != null
+                );
+                const prompt = document.querySelector('dialog[open]');
+                assert.match(prompt.textContent, /Close Edit form\?/);
+                button(prompt, 'Keep editing').click();
+                await new Promise((resolve) => setImmediate(resolve));
+                assert(
+                    panel.isConnected &&
+                        panel.contains(form) &&
+                        outerFormClose(document) === close &&
+                        titleInput() === input &&
+                        input.closest('form') === form,
+                    'Cancel must retain the exact panel, Form, and Title.'
+                );
+                assert.equal(input.value, draft);
+                assert(
+                    document.activeElement === close,
+                    'Cancel must focus the existing Close.'
+                );
+                assert.equal(childLoads().length, 2);
+                await confirmEditClose(document);
+                assert(
+                    document.activeElement === opener,
+                    'Confirmed Close must restore exact row focus.'
+                );
+                assert.equal(childLoads().length, 2);
+                assert.deepEqual(rowIds(document), [
+                    'rec_sibling',
+                    'rec_selected',
+                ]);
+
+                await open();
+                assert.equal(titleInput().value, draft);
+                assert.deepEqual(
+                    childLoads(),
+                    Array(3).fill({
+                        type: 'edit',
+                        childExtensionRecordId: 'rec_selected',
+                        childExtensionFieldId: null,
+                    })
+                );
+                assert.deepEqual(
+                    h.calls.map(({ route }) => route),
+                    [
+                        'fetchExtensionForEndUser',
+                        'fetchRecordsForLinkedTableOnPortal',
+                        ...Array(3).fill('fetchExtensionForEndUser'),
+                    ]
+                );
+                assert.equal(submits, 0);
+                await h.close();
+            }
+        );
         for (const lateInput of [false, true]) {
             await check(
                 lateInput
@@ -3317,7 +3438,7 @@ export async function checkBrowserPortalExample({
                         button(document, 'Create record').click();
                         await waitFor(
                             () =>
-                                outerCreateClose(document) != null &&
+                                outerFormClose(document) != null &&
                                 document.getElementById('screen').inert ===
                                     false
                         );
@@ -3340,14 +3461,14 @@ export async function checkBrowserPortalExample({
                         );
                         title.value = 'Locally edited title';
                         change(window, title, 'input');
-                        closeOuterCreate(document);
+                        closeOuterForm(document);
                         await waitFor(() => dialog() != null);
                     }
                     quantity.value = '2x';
                     change(window, quantity, 'input');
                     assert.equal(quantity.getAttribute('aria-invalid'), 'true');
                     if (lateInput) button(dialog(), 'Confirm close').click();
-                    else closeOuterCreate(document);
+                    else closeOuterForm(document);
                     await new Promise((resolve) => setImmediate(resolve));
                     assert.equal(dialog(), null);
                     assert(
@@ -3367,7 +3488,7 @@ export async function checkBrowserPortalExample({
                     assert.equal(childReads(), 1);
                     quantity.value = '3';
                     change(window, quantity, 'input');
-                    closeOuterCreate(document);
+                    closeOuterForm(document);
                     await waitFor(() => dialog() != null);
                     button(dialog(), 'Confirm close').click();
                     await waitFor(
@@ -3392,7 +3513,7 @@ export async function checkBrowserPortalExample({
                 const h = await recoveryMain();
                 const { document, window } = h;
                 await h.unknownCreate();
-                closeOuterCreate(document);
+                closeOuterForm(document);
                 const unknown = () =>
                     assert.match(
                         document.getElementById('screen').textContent,
@@ -3491,7 +3612,7 @@ export async function checkBrowserPortalExample({
                 const save = h.calls.find((call) => call.route === 'saveForm');
                 assert.match(JSON.stringify(save.body), /Same title/);
                 assert.match(JSON.stringify(save.body), /old-upload/);
-                closeOuterCreate(document);
+                closeOuterForm(document);
                 const childrenBefore = h.calls.filter(
                     (call) =>
                         call.route === 'fetchExtensionForEndUser' &&
@@ -3601,7 +3722,7 @@ export async function checkBrowserPortalExample({
                 const h = await recoveryMain({ delayedEdit, deletable: true });
                 const { document, window } = h;
                 await h.unknownCreate();
-                closeOuterCreate(document);
+                closeOuterForm(document);
                 button(document, 'Check latest requests').click();
                 await waitFor(
                     () =>
@@ -3698,9 +3819,7 @@ export async function checkBrowserPortalExample({
                     rowIds(document).includes('rec_same_title')
                 );
                 button(document, 'Open Form').click();
-                await waitFor(
-                    () => buttons(document, 'Back to Portal').length === 1
-                );
+                await waitFor(() => outerFormClose(document) != null);
                 const oldTitle = document.querySelector(
                     'input[data-field-id="fld_title"]'
                 );
@@ -3729,7 +3848,7 @@ export async function checkBrowserPortalExample({
                         ),
                     ])
                 );
-                button(document, 'Back to Portal').click();
+                closeOuterForm(document);
                 button(document, 'Load records').click();
                 await waitFor(
                     () =>
@@ -3741,6 +3860,11 @@ export async function checkBrowserPortalExample({
                 await waitFor(
                     () => buttons(document, 'Use this request').length === 1
                 );
+                assert(
+                    outerFormClose(document) == null,
+                    'No outer Form panel should be mounted.'
+                );
+                assert.equal(buttons(document, 'Back to Portal').length, 1);
                 assert.equal(button(document, 'Save').disabled, true);
                 assert.equal(
                     h.count('saveForm'),
@@ -3861,7 +3985,7 @@ export async function checkBrowserPortalExample({
                         ),
                     ])
                 );
-                button(document, 'Back to Portal').click();
+                closeOuterForm(document);
                 button(document, 'Load records').click();
                 await waitFor(
                     () =>
@@ -3872,6 +3996,11 @@ export async function checkBrowserPortalExample({
                 await waitFor(
                     () => buttons(document, 'Use this request').length === 1
                 );
+                assert(
+                    outerFormClose(document) == null,
+                    'No outer Form panel should be mounted.'
+                );
+                assert.equal(buttons(document, 'Back to Portal').length, 1);
                 assert.equal(
                     document.querySelector('input[data-field-id="fld_title"]')
                         .value,
@@ -4003,7 +4132,7 @@ export async function checkBrowserPortalExample({
                         ),
                     ])
                 );
-                button(document, 'Back to Portal').click();
+                closeOuterForm(document);
                 button(document, 'Load records').click();
                 await waitFor(
                     () =>
@@ -4014,6 +4143,11 @@ export async function checkBrowserPortalExample({
                 await waitFor(
                     () => buttons(document, 'Use this request').length === 1
                 );
+                assert(
+                    outerFormClose(document) == null,
+                    'No outer Form panel should be mounted.'
+                );
+                assert.equal(buttons(document, 'Back to Portal').length, 1);
                 assert.equal(
                     document.querySelector(
                         'input[data-field-id="fld_password"]'
@@ -4112,7 +4246,7 @@ export async function checkBrowserPortalExample({
                         ),
                     ])
                 );
-                button(document, 'Back to Portal').click();
+                closeOuterForm(document);
                 button(document, 'Load records').click();
                 await waitFor(
                     () =>
@@ -4123,6 +4257,11 @@ export async function checkBrowserPortalExample({
                 await waitFor(
                     () => buttons(document, 'Use this request').length === 1
                 );
+                assert(
+                    outerFormClose(document) == null,
+                    'No outer Form panel should be mounted.'
+                );
+                assert.equal(buttons(document, 'Back to Portal').length, 1);
                 assert.equal(
                     document.querySelector('input[data-field-id="fld_title"]')
                         .value,
@@ -4223,7 +4362,7 @@ export async function checkBrowserPortalExample({
                         buttons(document, 'Delete this record').length === 1 &&
                         document.getElementById('screen').inert === false
                 );
-                const back = button(document, 'Back to Portal');
+                const close = outerFormClose(document);
                 const oldDelete = button(document, 'Delete this record');
                 oldDelete.click();
                 await waitFor(() => document.querySelector('dialog') != null);
@@ -4243,7 +4382,7 @@ export async function checkBrowserPortalExample({
                 assert.equal(oldPortal.isConnected, false);
                 assert.deepEqual(rowIds(document), []);
                 const callsAfterDelete = h.calls.length;
-                for (const action of [...retained, back, oldDelete])
+                for (const action of [...retained, close, oldDelete])
                     action.dispatchEvent(new window.Event('click'));
                 await new Promise((resolve) => setImmediate(resolve));
                 assert.equal(
@@ -4281,7 +4420,7 @@ export async function checkBrowserPortalExample({
                 button(document, 'Open Form').click();
                 await waitFor(
                     () =>
-                        buttons(document, 'Back to Portal').length === 1 &&
+                        outerFormClose(document) != null &&
                         document.getElementById('screen').inert === false
                 );
                 assert.equal(
@@ -4294,18 +4433,18 @@ export async function checkBrowserPortalExample({
                     'input[data-field-id="fld_title"]'
                 );
                 const replacementForm = replacementField.closest('form');
-                const replacementBack = button(document, 'Back to Portal');
+                const replacementClose = outerFormClose(document);
                 replacementField.value = 'Unsaved replacement child answer';
                 change(window, replacementField, 'input');
-                const callsBeforeOldBack = h.calls.length;
-                assert.equal(back.isConnected, false);
-                assert.notEqual(replacementBack, back);
-                back.dispatchEvent(new window.Event('click'));
+                const callsBeforeOldClose = h.calls.length;
+                assert.equal(close.isConnected, false);
+                assert.notEqual(replacementClose, close);
+                close.dispatchEvent(new window.Event('click'));
                 await new Promise((resolve) => setImmediate(resolve));
                 assert.equal(
                     replacementForm.isConnected,
                     true,
-                    'A detached Back callback must not navigate away from the replacement child.'
+                    'A detached Close callback must not navigate away from the replacement child.'
                 );
                 assert.equal(
                     document.querySelector('input[data-field-id="fld_title"]'),
@@ -4315,18 +4454,15 @@ export async function checkBrowserPortalExample({
                     replacementField.value,
                     'Unsaved replacement child answer'
                 );
-                assert.equal(
-                    button(document, 'Back to Portal'),
-                    replacementBack
-                );
-                assert.equal(replacementBack.isConnected, true);
-                assert.equal(h.calls.length, callsBeforeOldBack);
+                assert.equal(outerFormClose(document), replacementClose);
+                assert.equal(replacementClose.isConnected, true);
+                assert.equal(h.calls.length, callsBeforeOldClose);
                 assert.equal(h.count('/api/trpc/airtable.deleteRecord'), 1);
                 assert.equal(h.count('saveForm'), 0);
-                replacementBack.click();
+                await confirmEditClose(document);
                 assert.equal(replacementForm.isConnected, false);
                 assert.deepEqual(rowIds(document), ['rec_two']);
-                assert.equal(h.calls.length, callsBeforeOldBack);
+                assert.equal(h.calls.length, callsBeforeOldClose);
                 button(document, 'Disconnect').click();
                 await h.close();
             }
@@ -4363,7 +4499,7 @@ export async function checkBrowserPortalExample({
                 await new Promise((resolve) => setImmediate(resolve));
                 assert.equal(title.value, 'Keep this unsaved answer');
                 assert.equal(h.calls.length, before);
-                button(document, 'Back to Portal').click();
+                await confirmEditClose(document);
                 assert.equal(oldPortal.isConnected, true);
                 assert.deepEqual(rowIds(document), ['rec_same_title']);
                 assert.equal(h.count('/api/trpc/airtable.deleteRecord'), 0);
@@ -4399,7 +4535,7 @@ export async function checkBrowserPortalExample({
                         buttons(document, 'Delete this record').length === 1 &&
                         document.getElementById('screen').inert === false
                 );
-                const retainedBack = button(document, 'Back to Portal');
+                const retainedClose = outerFormClose(document);
                 const retainedDelete = button(document, 'Delete this record');
                 retainedDelete.click();
                 await waitFor(() => document.querySelector('dialog') != null);
@@ -4424,15 +4560,15 @@ export async function checkBrowserPortalExample({
                             'Choose Reload when ready'
                         ),
                         delete: buttons(document, 'Delete this record').length,
-                        back: buttons(document, 'Back to Portal').length,
+                        close: outerFormClose(document) != null,
                         rows: rowIds(document),
                     },
-                    { reloadHint: true, delete: 0, back: 0, rows: [] }
+                    { reloadHint: true, delete: 0, close: false, rows: [] }
                 );
                 const callsAfterCancel = h.calls.length;
                 for (const action of [
                     retainedDelete,
-                    retainedBack,
+                    retainedClose,
                     ...retainedPortal,
                 ])
                     action.dispatchEvent(new window.Event('click'));
@@ -4583,6 +4719,7 @@ export async function checkBrowserPortalExample({
                 );
                 const expiredForm = expiredDelete.closest('form');
                 const callsBeforeBack = h.calls.length;
+                assert(outerFormClose(document) == null);
                 button(document, 'Back to Portal').click();
                 assert.equal(
                     expiredForm.isConnected,

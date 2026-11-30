@@ -63,7 +63,11 @@ import {
 } from './fields.js';
 import { flatChoiceConditionRecord } from './choiceAvailability.js';
 import { hasMaskedValuePolicy } from './privacy.js';
-import { createPortalView, type PortalView } from './portal.js';
+import {
+    createPortalView,
+    type PortalFormOpener,
+    type PortalView,
+} from './portal.js';
 import {
     createLinkedChildPanel,
     createLinkedChildReview,
@@ -104,8 +108,8 @@ import {
     type BrowserCreateProgress,
 } from './progress.js';
 
-type OuterCreateOpening = {
-    opener: HTMLButtonElement;
+type OuterFormOpening = PortalFormOpener & {
+    recordId: string | null;
     page: FormLoadedResult;
     root: PortalLoadedResult;
     portal: PortalView;
@@ -127,7 +131,7 @@ type Visitor = {
     screen: LoadExtensionResult | null;
     root: PortalLoadedResult | null;
     portal: PortalView | null;
-    outerCreateOpening: OuterCreateOpening | null;
+    outerFormOpening: OuterFormOpening | null;
     revision: number;
     formLoadVersion: number;
     recoveryCandidate: RecoveryAttempt | null;
@@ -158,7 +162,7 @@ const newVisitor = (): Visitor => ({
     screen: null,
     root: null,
     portal: null,
-    outerCreateOpening: null,
+    outerFormOpening: null,
     revision: 0,
     formLoadVersion: 0,
     recoveryCandidate: null,
@@ -378,7 +382,7 @@ const invalidate = (visitor: Visitor): void => {
     visitor.screen = null;
     visitor.root = null;
     visitor.portal = null;
-    visitor.outerCreateOpening = null;
+    visitor.outerFormOpening = null;
     visitor.verification = null;
     visitor.formContext = { type: 'direct-url' };
     visitor.formParentScope = null;
@@ -416,7 +420,7 @@ const replaceSession = (visitor: Visitor, next: RuntimeSession): void => {
     visitor.revision += 1;
     visitor.portal = null;
     visitor.root = null;
-    visitor.outerCreateOpening = null;
+    visitor.outerFormOpening = null;
     visitor.verification = null;
     visitor.formParentScope = null;
     visitor.formQueries = null;
@@ -443,7 +447,7 @@ const acceptRootLoad = (
     visitor.formAuthority = null;
     visitor.root = result.extensionScreen === 'portal_loaded' ? result : null;
     visitor.portal = null;
-    visitor.outerCreateOpening = null;
+    visitor.outerFormOpening = null;
     visitor.formContext = { type: 'direct-url' };
     visitor.formParentScope = null;
     visitor.formQueries = null;
@@ -864,16 +868,22 @@ const renderForm = (page: FormLoadedResult): void => {
     const context = visitor.formContext;
     const scope = formRecoveryScope(visitor, page);
     const loadVersion = visitor.formLoadVersion;
-    const opening = visitor.outerCreateOpening;
+    const recordId =
+        page.payload.formRecord.type === 'edit'
+            ? page.payload.formRecord.recordId
+            : null;
+    const formAction = recordId == null ? 'Create' : 'Edit';
+    const opening = visitor.outerFormOpening;
     const ownsOpening = () =>
         opening != null &&
-        visitor.outerCreateOpening === opening &&
+        visitor.outerFormOpening === opening &&
         page === opening.page &&
+        recordId === opening.recordId &&
         loadVersion === opening.loadVersion &&
         visitor.revision === opening.revision &&
         visitor.root === opening.root &&
         visitor.portal === opening.portal;
-    const presentOuterCreate = ownsOpening();
+    const presentOuterForm = ownsOpening();
     const formQueries =
         visitor.formQueries?.page === page &&
         visitor.formQueries.loadVersion === loadVersion
@@ -881,10 +891,6 @@ const renderForm = (page: FormLoadedResult): void => {
             : null;
     const cascadeQuery = structuredClone(formQueries?.cascade ?? {});
     const saveQuery = structuredClone(formQueries?.save ?? {});
-    const recordId =
-        page.payload.formRecord.type === 'edit'
-            ? page.payload.formRecord.recordId
-            : null;
     const candidate = visitor.recoveryCandidate;
     const card = element('form', undefined, 'card');
     if (formQueries?.diagnostic != null)
@@ -915,10 +921,10 @@ const renderForm = (page: FormLoadedResult): void => {
         visitor.formContext = { type: 'direct-url' };
         visitor.formParentScope = null;
         visitor.formQueries = null;
-        visitor.outerCreateOpening = null;
+        visitor.outerFormOpening = null;
         render();
     };
-    if (visitor.root != null && !presentOuterCreate)
+    if (visitor.root != null && !presentOuterForm)
         card.append(
             button('Back to Portal', () => {
                 if (canReturnToPortal()) returnToPortal();
@@ -978,7 +984,9 @@ const renderForm = (page: FormLoadedResult): void => {
     const controls = new Map<string, FieldControl>();
     const editedFields = new Set<string>();
     const invalidCloseMessage =
-        'Correct the highlighted value before closing the Create form.';
+        'Correct the highlighted value before closing the ' +
+        formAction +
+        ' form.';
     let invalidCloseField: string | null = null;
     const childPanels = new Map<
         string,
@@ -1029,10 +1037,10 @@ const renderForm = (page: FormLoadedResult): void => {
         return true;
     };
     const outerPanel =
-        presentOuterCreate && opening != null
+        presentOuterForm && opening != null
             ? createOuterFormPanel({
                   card,
-                  title: 'Create record',
+                  title: formAction + ' record',
                   isCurrent: () => ownsOpening() && currentBack(),
                   readDraft: () => {
                       const revision = visitor.drafts.revision(draft);
@@ -1060,16 +1068,22 @@ const renderForm = (page: FormLoadedResult): void => {
                       canCloseWithCurrentInput(),
                   confirmClose: (signal) =>
                       confirmCurrent({
-                          title: 'Close Create form?',
+                          title: 'Close ' + formAction + ' form?',
                           message:
-                              'You can keep editing or close now and resume your unsaved draft by reopening Create.',
+                              'You can keep editing or close now and resume your unsaved draft by reopening ' +
+                              (recordId == null ? 'Create.' : 'this record.'),
                           confirmLabel: 'Confirm close',
                           cancelLabel: 'Keep editing',
                           signal,
                       }),
                   onClose: () => {
                       returnToPortal();
-                      const { opener, portal, root, revision } = opening;
+                      const {
+                          button: opener,
+                          portal,
+                          root,
+                          revision,
+                      } = opening;
                       if (
                           visitors[activeVisitor] === visitor &&
                           visitor.revision === revision &&
@@ -1078,7 +1092,8 @@ const renderForm = (page: FormLoadedResult): void => {
                           opener.isConnected &&
                           portal.node.contains(opener) &&
                           !opener.matches(':disabled') &&
-                          !opener.closest('[hidden], [inert]')
+                          !opener.closest('[hidden], [inert]') &&
+                          (opening.canRestoreFocus?.() ?? true)
                       )
                           opener.focus({ preventScroll: true });
                   },
@@ -3677,8 +3692,8 @@ const render = (): void => {
     sessionSummary();
     const visitor = visitors[activeVisitor];
     const page = visitor.screen;
-    if (visitor.outerCreateOpening?.page !== page)
-        visitor.outerCreateOpening = null;
+    if (visitor.outerFormOpening?.page !== page)
+        visitor.outerFormOpening = null;
     const restoration = visitor.restorationError;
     if (restoration) {
         const card = element('section', undefined, 'card');
@@ -3762,7 +3777,7 @@ const render = (): void => {
                 scope,
                 recoveryHandoff,
                 queries,
-                createOpener
+                opener
             ) => {
                 if (
                     recoveryHandoff?.newAttempt != null ||
@@ -3777,12 +3792,25 @@ const render = (): void => {
                     visitor.preparedAttempt.loadVersion =
                         visitor.formLoadVersion;
                 visitor.screen = child;
-                visitor.outerCreateOpening =
-                    createOpener != null &&
+                visitor.formContext = context;
+                visitor.formParentScope = scope;
+                const record = child.payload.formRecord;
+                const recordId =
+                    record.type === 'edit' ? record.recordId : null;
+                // A row Open Form can also be a fresh read to inspect an
+                // uncertain Edit. Keep that opening on its recovery path.
+                visitor.outerFormOpening =
+                    opener != null &&
                     visitor.root != null &&
-                    visitor.portal != null
+                    visitor.portal != null &&
+                    (recordId == null ||
+                        recovery.blocking(
+                            formRecoveryScope(visitor, child),
+                            recordId
+                        ) == null)
                         ? {
-                              opener: createOpener,
+                              ...opener,
+                              recordId,
                               page: child,
                               root: visitor.root,
                               portal: visitor.portal,
@@ -3790,8 +3818,6 @@ const render = (): void => {
                               revision: visitor.revision,
                           }
                         : null;
-                visitor.formContext = context;
-                visitor.formParentScope = scope;
                 visitor.formQueries = {
                     ...structuredClone(
                         queries ?? { cascade: {}, save: {}, diagnostic: null }

@@ -217,6 +217,7 @@ export function portalDuplicateOpeningFields(
         airtableField: { name },
     } of Object.values(fieldIdsToSchemas))
         childNameCounts.set(name, (childNameCounts.get(name) ?? 0) + 1);
+    const copyable = new Set<string>();
     const retained = new Set<string>();
     for (const { fieldId, key, type } of prefill.eligibleFields) {
         const schema = fieldIdsToSchemas[fieldId];
@@ -231,17 +232,29 @@ export function portalDuplicateOpeningFields(
             airtableField.config.type !== type ||
             airtableField.name !== key.slice(prefillPrefix.length) ||
             childNameCounts.get(airtableField.name) !== 1 ||
-            !copyAllowed(miniExtConfig) ||
-            (miniExtConfig &&
-                'readOnly' in miniExtConfig &&
-                miniExtConfig.readOnly !== false &&
-                miniExtConfig.readOnly !== undefined)
+            !copyAllowed(miniExtConfig)
         )
             continue;
-        retained.add(fieldId);
+        const readOnly =
+            miniExtConfig && 'readOnly' in miniExtConfig
+                ? miniExtConfig.readOnly
+                : undefined;
+        if (readOnly === undefined || readOnly === false) {
+            retained.add(fieldId);
+            copyable.add(fieldId);
+        } else if (
+            readOnly === true &&
+            miniExtConfig &&
+            'allowPrefillingDisabledField' in miniExtConfig &&
+            miniExtConfig.allowPrefillingDisabledField === true
+        ) {
+            // A permitted read-only prefill is unsaved data on Close, but
+            // the next opening must keep the child's current value.
+            copyable.add(fieldId);
+        }
     }
     const copiedFieldIds = prefill.values.flatMap(({ fieldId, value }) =>
-        retained.has(fieldId) &&
+        copyable.has(fieldId) &&
         formFieldIdsWithUnsavedChanges.includes(fieldId) &&
         Object.hasOwn(formRecord.data, fieldId) &&
         Object.is(formRecord.data[fieldId], value)

@@ -209,3 +209,33 @@ it('retains only current source fields with effective writable child metadata an
         retainedFieldIds: ['notes', 'blank'],
     });
 });
+
+it('counts accepted read-only prefills for dismissal while retaining no editable fields', () => {
+    const quantity = column('quantity', 'Quantity', {
+        type: 'number',
+    } as Config);
+    const result = prefill([quantity], { quantity: 17.25 });
+    assert(result);
+    const page = {
+        payload: {
+            formRecord: { type: 'create', data: { quantity: 17.25 } },
+            formFieldIdsWithUnsavedChanges: ['quantity'],
+            fieldIdsInForm: ['quantity'],
+            publicFields: { state: {} },
+            fieldIdsToSchemas: {
+                quantity: {
+                    fieldType: 'number',
+                    airtableField: quantity.airtableField,
+                    miniExtConfig: {
+                        readOnly: true,
+                        allowPrefillingDisabledField: true,
+                    },
+                },
+            },
+        },
+    } as unknown as FormLoadedResult;
+    assert.deepEqual(portalDuplicateOpeningFields(result, page), {
+        copiedFieldIds: ['quantity'],
+        retainedFieldIds: [],
+    });
+});

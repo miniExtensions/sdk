@@ -456,3 +456,12 @@ export {
     type OuterFormPanelDraft,
     type OuterFormPanelOptions,
 } from './outerFormPanel.js';
+export {
+    createDOMPortalSidePanelNavigation,
+    type DOMPortalSidePanelNavigation,
+} from './domPortalSidePanelNavigation.js';
+export type {
+    PortalSidePanelNavigationFrame,
+    PortalSidePanelNavigationHost,
+    PortalSidePanelNavigationRequest,
+} from './portalSidePanelNavigationCore.js';

@@ -4,28 +4,24 @@ import {
     useLayoutEffect,
     useMemo,
     useRef,
+    useState,
     type KeyboardEvent,
     type MouseEvent,
     type PointerEvent,
     type ReactElement,
 } from 'react';
-import type { AdjacentChildNavigationInput } from '../ui/childNavigationCompatibility.js';
+import {
+    createSidePanelNavigationCore,
+    type PortalSidePanelNavigationFrame,
+    type PortalSidePanelNavigationHost,
+    type PortalSidePanelNavigationRequest,
+} from '../ui/portalSidePanelNavigationCore.js';
+import { createSidePanelNavigationFocus } from '../ui/portalSidePanelNavigationFocus.js';
 
-export type PortalSidePanelNavigationFrame = Readonly<{
-    /** Replace on every accepted frame replacement, even when the record stays the same. */
-    ownerToken: object;
-    sourceExtensionSessionId: string;
-    sourceRecordId: string;
-    previousRecordId: string | null;
-    nextRecordId: string | null;
-}>;
-
-export type PortalSidePanelNavigationRequest = AdjacentChildNavigationInput &
-    Readonly<{
-        ownerToken: object;
-        sourceRecordId: string;
-        signal: AbortSignal;
-    }>;
+export type {
+    PortalSidePanelNavigationFrame,
+    PortalSidePanelNavigationRequest,
+} from '../ui/portalSidePanelNavigationCore.js';
 
 export type PortalSidePanelNavigationProps = {
     /** The accepted linked-record side panel. Use null for a direct URL. */
@@ -33,29 +29,10 @@ export type PortalSidePanelNavigationProps = {
     labels: Readonly<{ previous: string; next: string; group?: string }>;
     /** Decorative button icons. Existing labels remain the accessible names. */
     icons?: Readonly<{ previous: ReactElement; next: ReactElement }>;
-    /** Read the host's live admission for the supplied source frame and exact neighbor. */
-    isCurrent(request: PortalSidePanelNavigationRequest): boolean;
-    /** Let the existing host dismissal flow retain or discard the open draft. */
-    confirmDismissal(
-        request: PortalSidePanelNavigationRequest
-    ): boolean | Promise<boolean>;
-    /** Resolve and open the exact attached neighbor under the host's current admission. */
-    openAdjacent(
-        request: PortalSidePanelNavigationRequest
-    ): void | Promise<void>;
-};
+} & PortalSidePanelNavigationHost;
 
-type Direction = AdjacentChildNavigationInput['type'];
+type Direction = PortalSidePanelNavigationRequest['type'];
 type Press = { placement: object; direction: Direction };
-type BoundaryFocus = {
-    placement: object;
-    source: HTMLButtonElement;
-    request: PortalSidePanelNavigationRequest;
-    destination: HTMLButtonElement | null;
-    opened: boolean;
-    clear(): void;
-    apply(): void;
-};
 const useCommitEffect =
     typeof document === 'undefined' ? useEffect : useLayoutEffect;
 
@@ -79,16 +56,16 @@ export function PortalSidePanelNavigation({
     );
     const pointerPress = useRef<Press | null>(null);
     const keyboardPress = useRef<Press | null>(null);
-    const pending = useRef<AbortController | null>(null);
+    const [gate] = useState(createSidePanelNavigationCore);
+    const [focus] = useState(createSidePanelNavigationFocus);
     const previousButton = useRef<HTMLButtonElement>(null);
     const nextButton = useRef<HTMLButtonElement>(null);
-    const boundaryFocus = useRef<BoundaryFocus | null>(null);
-    const current = useRef<{
-        placement: object;
-        isCurrent: PortalSidePanelNavigationProps['isCurrent'];
-        confirmDismissal: PortalSidePanelNavigationProps['confirmDismissal'];
-        openAdjacent: PortalSidePanelNavigationProps['openAdjacent'];
-    } | null>(null);
+    const current = useRef<
+        | (PortalSidePanelNavigationHost & {
+              placement: object;
+          })
+        | null
+    >(null);
 
     useCommitEffect(() => {
         current.current = {
@@ -101,156 +78,53 @@ export function PortalSidePanelNavigation({
             current.current = null;
         };
     }, [placement, isCurrent, confirmDismissal, openAdjacent]);
-    useCommitEffect(
-        () => () => {
-            const retired = pending.current;
-            pending.current = null;
-            retired?.abort();
-        },
-        [placement]
-    );
-    useCommitEffect(() => () => boundaryFocus.current?.clear(), []);
+    useCommitEffect(() => () => gate.retire(), [gate, placement]);
+    useCommitEffect(() => () => focus.clear(), [focus]);
     useCommitEffect(() => {
-        const handoff = boundaryFocus.current;
-        if (!handoff || handoff.placement === placement) return;
-        const fromNext = handoff.request.type === 'next';
-        const reverseRecord = fromNext ? previous : next;
-        const destination = fromNext
-            ? previousButton.current
-            : nextButton.current;
-        if (
-            handoff.destination !== null ||
-            sourceRecordId !== handoff.request.recordId ||
-            reverseRecord !== handoff.request.sourceRecordId ||
-            !handoff.source.disabled ||
-            !destination ||
-            destination.disabled
-        ) {
-            handoff.clear();
-            return;
-        }
-        // The destination may commit before an asynchronous open settles.
-        handoff.destination = destination;
-        handoff.apply();
-    }, [placement, sourceRecordId, previous, next]);
+        focus.placed(
+            placement,
+            sourceRecordId,
+            previous,
+            next,
+            previousButton.current,
+            nextButton.current
+        );
+    }, [focus, placement, sourceRecordId, previous, next]);
 
     if (!token || !sourceExtensionSessionId || !sourceRecordId) return null;
     if (previous === null && next === null) return null;
 
-    const watchBoundaryFocus = (
-        source: HTMLButtonElement,
-        request: PortalSidePanelNavigationRequest
-    ): BoundaryFocus => {
-        const document = source.ownerDocument;
-        const window = document.defaultView;
-        const handoff: BoundaryFocus = {
-            placement,
-            source,
-            request,
-            destination: null,
-            opened: false,
-            clear() {
-                if (boundaryFocus.current !== handoff) return;
-                boundaryFocus.current = null;
-                document.removeEventListener('focusin', focusMoved, true);
-                document.removeEventListener(
-                    'pointerdown',
-                    handoff.clear,
-                    true
-                );
-                window?.removeEventListener('blur', handoff.clear);
-            },
-            apply() {
-                const destination = handoff.destination;
-                if (
-                    boundaryFocus.current !== handoff ||
-                    !handoff.opened ||
-                    !destination
-                )
-                    return;
-                handoff.clear();
-                const active = document.activeElement;
-                if (
-                    source.isConnected &&
-                    destination.isConnected &&
-                    !destination.disabled &&
-                    (active === source ||
-                        active === document.body ||
-                        active === document.documentElement)
-                )
-                    destination.focus({ preventScroll: true });
-            },
-        };
-        function focusMoved(event: FocusEvent) {
-            if (
-                event.target !== source &&
-                event.target !== document.body &&
-                event.target !== document.documentElement
-            )
-                handoff.clear();
-        }
-        boundaryFocus.current = handoff;
-        document.addEventListener('focusin', focusMoved, true);
-        document.addEventListener('pointerdown', handoff.clear, true);
-        window?.addEventListener('blur', handoff.clear);
-        return handoff;
-    };
-
-    const activate = async (
+    const activate = (
         type: Direction,
         recordId: string,
         focusSource: HTMLButtonElement | null
     ) => {
-        if (pending.current || current.current?.placement !== placement) return;
-        boundaryFocus.current?.clear();
-        const attempt = new AbortController();
-        pending.current = attempt;
-        const request: PortalSidePanelNavigationRequest = {
-            type,
-            recordId,
-            sourceExtensionSessionId,
-            sourceRecordId,
-            ownerToken: token,
-            signal: attempt.signal,
-        };
-        const admitted = () => {
-            const owner = current.current;
-            const held = () =>
-                !attempt.signal.aborted &&
-                pending.current === attempt &&
-                current.current === owner;
-            return owner?.placement === placement &&
-                held() &&
-                owner.isCurrent(request) &&
-                held()
-                ? owner
-                : null;
-        };
-
-        let handoff: BoundaryFocus | undefined;
-        try {
-            const owner = admitted();
-            if (!owner || (await owner.confirmDismissal(request)) !== true)
-                return;
-            const accepted = admitted();
-            if (!accepted) return;
-            if (
-                focusSource &&
-                focusSource.ownerDocument.activeElement === focusSource
-            )
-                handoff = watchBoundaryFocus(focusSource, request);
-            await accepted.openAdjacent(request);
-            if (handoff) {
-                handoff.opened = true;
-                handoff.apply();
+        let handoff: ReturnType<typeof focus.watch> | undefined;
+        return gate.activate(
+            {
+                type,
+                recordId,
+                ownerToken: token,
+                sourceRecordId,
+                sourceExtensionSessionId,
+            },
+            () =>
+                current.current?.placement === placement
+                    ? current.current
+                    : null,
+            {
+                start: focus.clear,
+                opening(request) {
+                    if (
+                        focusSource &&
+                        focusSource.ownerDocument.activeElement === focusSource
+                    )
+                        handoff = focus.watch(placement, request, focusSource);
+                },
+                opened: () => handoff?.succeed(),
+                failed: () => handoff?.clear(),
             }
-        } catch {
-            handoff?.clear();
-            // A refused dismissal/read does not open a neighbor.
-        } finally {
-            if (pending.current === attempt) pending.current = null;
-            attempt.abort();
-        }
+        );
     };
 
     const button = (direction: Direction, recordId: string | null) =>

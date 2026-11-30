@@ -44,6 +44,21 @@ describe('schema-aware arithmetic on bare formula references', () => {
             schema
         );
 
+    it('preserves legacy extraction as an array callback', () => {
+        assert.deepEqual(
+            ['Price', 'Net-Price'].map(extractIdentifiersFromFormula),
+            [['Price'], ['Net-Price']]
+        );
+        assert.deepEqual(
+            extractIdentifiersFromFormula('Net-Price', undefined),
+            ['Net-Price']
+        );
+        assert.deepEqual(extractIdentifiersFromFormula('Net-Price', fields), [
+            'Net',
+            'Price',
+        ]);
+    });
+
     it('evaluates compact arithmetic and preserves legacy whole-token lookups', () => {
         for (const [source, schema, value, resolved, original] of [
             [

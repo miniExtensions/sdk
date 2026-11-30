@@ -12,8 +12,17 @@ import {
     type FormulaDateRuntime as HostedDateRuntime, type FormulaDateValue as HostedDateValue,
     type FormulaFieldReferenceResolution as HostedFieldResolution,
 } from '@miniextensions/sdk/formulas';
-const formulaHostIdentifiers:string[]=extractHostedIdentifiers('Price*Quantity', [{id:'fldPrice',name:'Price'}] as const);
-void formulaHostIdentifiers;
+const formulaHostSchema=[{id:'fldPrice',name:'Price'}] as const;
+const formulaHostIdentifiers:string[]=extractHostedIdentifiers('Price*Quantity', formulaHostSchema);
+const formulaHostMapped:string[][]=['Price','Net-Price'].map(extractHostedIdentifiers);
+const formulaHostWithoutSchema:string[]=extractHostedIdentifiers('Net-Price', undefined);
+const extractWithOptionalSchema=(schema:typeof formulaHostSchema | undefined):string[]=>
+    extractHostedIdentifiers('Price*Quantity',schema);
+const forwardLegacyExtraction=(...args:Parameters<typeof extractHostedIdentifiers>)=>extractHostedIdentifiers(...args);
+const formulaHostForwarded:string[]=forwardLegacyExtraction('Price');
+void [formulaHostIdentifiers,formulaHostMapped,formulaHostWithoutSchema,extractWithOptionalSchema,formulaHostForwarded];
+// @ts-expect-error the incidental callback index is not a schema argument
+extractHostedIdentifiers('Price', 0);
 const formulaHostDateRuntime:HostedDateRuntime=formulaHostMoment;
 const formulaHostDateValue:HostedDateValue=formulaHostMoment.utc('2026-05-04');
 const formulaHostField:HostedFieldResolution={nativeValue:3,toPrimitive:()=>3};
@@ -96,6 +105,13 @@ export function checkSchemaAwareFormulaArithmetic(formulas, forms, ui) {
         extractIdentifiersFromExpr,
         extractIdentifiersFromFormula,
     } = formulas;
+    assert.deepEqual(
+        ['Price', 'Net-Price'].map(extractIdentifiersFromFormula),
+        [['Price'], ['Net-Price']]
+    );
+    assert.deepEqual(extractIdentifiersFromFormula('Net-Price', undefined), [
+        'Net-Price',
+    ]);
     const field = (id, name, type = 'number', options = { precision: 0 }) => ({
         id,
         name,

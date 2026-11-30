@@ -35,7 +35,15 @@ export const extractIdentifiersFromExpr: (expr: Expr) => string[] = (expr) => {
  */
 export function extractIdentifiersFromFormula(
     formula: string,
+    schema: FormulaFieldSchema | undefined
+): string[];
+export function extractIdentifiersFromFormula(formula: string): string[];
+export function extractIdentifiersFromFormula(
+    formula: string,
     schema: FormulaFieldSchema | undefined = undefined
 ): string[] {
-    return extractIdentifiersFromExpr(parseFormula(formula, schema));
+    // Array callbacks pass their index as the second argument.
+    return extractIdentifiersFromExpr(
+        parseFormula(formula, Array.isArray(schema) ? schema : undefined)
+    );
 }

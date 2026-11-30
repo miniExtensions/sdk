@@ -315,7 +315,15 @@ export const createAddressAutocompleteControl = (
             requests.retry(value);
     };
     const dismissOutside = (event: MouseEvent): void => {
-        if (!list.hidden && !event.composedPath().includes(element)) retire();
+        if (event.composedPath().includes(element)) return;
+        const { phase, selectedPlaceId } = requests.getState();
+        // Debouncing is idle. Selection also briefly enters idle, with a place ID.
+        if (
+            !list.hidden ||
+            phase === 'loading-predictions' ||
+            (phase === 'idle' && selectedPlaceId === null)
+        )
+            retire();
     };
     input.addEventListener('input', typed);
     input.addEventListener('compositionstart', startComposition);

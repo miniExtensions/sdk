@@ -487,6 +487,118 @@ window.numericProof={snapshot:()=>({reactVersion:React.version,writes:[...writes
         assert.deepEqual((await snapshot()).writes, [0.7525]);
         await finish('deferred-enter-once');
 
+        const stagePercent = async (field, value) => {
+            await field.focus();
+            await page.keyboard.press('ControlOrMeta+A');
+            await field.pressSequentially(value);
+        };
+        const nativeValue = async () =>
+            JSON.parse(await page.getByLabel('Canonical value').textContent());
+        evidence.deferredComposition = [];
+        for (const isComposing of [true, false]) {
+            input = await open('deferred');
+            await stagePercent(input, '75,25');
+            assert.equal(await nativeValue(), 0.25);
+            assert.deepEqual((await snapshot()).writes, []);
+            const original = await input.elementHandle();
+            const key = await original.evaluate((node, isComposing) => {
+                // Deliver the browser event shape to the real mounted input.
+                const event = new KeyboardEvent('keydown', {
+                    key: 'Enter',
+                    code: 'Enter',
+                    keyCode: 229,
+                    isComposing,
+                    bubbles: true,
+                    cancelable: true,
+                });
+                node.dispatchEvent(event);
+                return {
+                    key: event.key,
+                    isComposing: event.isComposing,
+                    keyCode: event.keyCode,
+                    prevented: event.defaultPrevented,
+                    trusted: event.isTrusted,
+                };
+            }, isComposing);
+            const state = await snapshot();
+            const sameFocusedInput = await input.evaluate(
+                (node, previous) =>
+                    node === previous && node === document.activeElement,
+                original
+            );
+            const afterComposition = {
+                key,
+                sameFocusedInput,
+                draft: await input.inputValue(),
+                stored: await nativeValue(),
+                writes: state.writes,
+                submits: state.submits,
+            };
+            const observed = { afterComposition };
+            evidence.deferredComposition.push(observed);
+            await original.dispose();
+            assert.deepEqual(afterComposition, {
+                key: {
+                    key: 'Enter',
+                    isComposing,
+                    keyCode: 229,
+                    prevented: true,
+                    trusted: false,
+                },
+                sameFocusedInput: true,
+                draft: '75,25',
+                stored: 0.25,
+                writes: [],
+                submits: 0,
+            });
+
+            await page.keyboard.press('ControlOrMeta+A');
+            await input.pressSequentially('75,50');
+            assert.equal(await input.inputValue(), '75,50');
+            assert.equal(await nativeValue(), 0.25);
+            assert.deepEqual((await snapshot()).writes, []);
+            await page.keyboard.press('Enter');
+            observed.afterEnter = {
+                focused: await input.evaluate(
+                    (node) => node === document.activeElement
+                ),
+                stored: await nativeValue(),
+                writes: (await snapshot()).writes,
+            };
+            assert.deepEqual(observed.afterEnter, {
+                focused: false,
+                stored: 0.755,
+                writes: [0.755],
+            });
+            await input.focus();
+            await input.blur();
+            observed.afterLaterBlur = (await snapshot()).writes;
+            assert.deepEqual(observed.afterLaterBlur, [0.755]);
+            await page.getByRole('button', { name: 'Remove input' }).click();
+            assert.equal(await input.count(), 0);
+            await finish(
+                isComposing ? 'deferred-ime-active' : 'deferred-ime-boundary'
+            );
+            observed.afterUnmount = (await snapshot()).writes;
+            assert.deepEqual(observed.afterUnmount, [0.755]);
+        }
+
+        input = await open('deferred');
+        await stagePercent(input, '55,50');
+        assert.equal(await nativeValue(), 0.25);
+        assert.deepEqual((await snapshot()).writes, []);
+        await page.keyboard.press('Tab');
+        assert.equal(
+            await input.evaluate((node) => node === document.activeElement),
+            false
+        );
+        assert.equal(await nativeValue(), 0.555);
+        assert.deepEqual((await snapshot()).writes, [0.555]);
+        await page.getByRole('button', { name: 'Remove input' }).click();
+        assert.equal(await input.count(), 0);
+        assert.deepEqual((await snapshot()).writes, [0.555]);
+        await finish('deferred-deliberate-blur');
+
         input = await open('deferred');
         await input.focus();
         await page.keyboard.press('ControlOrMeta+A');
@@ -544,7 +656,7 @@ window.numericProof={snapshot:()=>({reactVersion:React.version,writes:[...writes
             writes: [null, 7],
             submits: 0,
         });
-        assert.equal(evidence.results.length, 7);
+        assert.equal(evidence.results.length, 10);
 
         evidence.readonlyNumber = [];
         for (const width of [375, 1280]) {

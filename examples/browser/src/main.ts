@@ -42,6 +42,10 @@ import {
 } from '@miniextensions/sdk/forms';
 import {
     createOuterFormPanel,
+    createDOMPortalSidePanelNavigation,
+    type DOMPortalSidePanelNavigation,
+    type PortalSidePanelNavigationHost,
+    type PortalSidePanelNavigationRequest,
     getSelectFieldPolicy,
     type SelectionLoader,
     resolveSelectFieldAvailability,
@@ -193,6 +197,8 @@ let connection: {
 let request: AbortController | null = null;
 const pendingChildDeleteCancels = new WeakMap<AbortSignal, () => boolean>();
 let disposeFormControls = (): void => {};
+let outerEditNavigation: DOMPortalSidePanelNavigation | null = null;
+let refreshOuterEditFrame = (): void => {};
 let updateFormActivity = (): void => {};
 const sessionKey = (client: MiniExtensionsClient): string =>
     JSON.stringify(
@@ -884,6 +890,13 @@ const renderForm = (page: FormLoadedResult): void => {
         visitor.root === opening.root &&
         visitor.portal === opening.portal;
     const presentOuterForm = ownsOpening();
+    const adjacentEdit = presentOuterForm ? opening?.navigation : undefined;
+    // A new list can retire the Form's wire authority without removing the
+    // mounted draft. Dismissal must still honor that draft's local edits.
+    const ownsEditDraft = () =>
+        adjacentEdit != null &&
+        ownsOpening() &&
+        recovery.blocking(scope, recordId) == null;
     const formQueries =
         visitor.formQueries?.page === page &&
         visitor.formQueries.loadVersion === loadVersion
@@ -899,6 +912,8 @@ const renderForm = (page: FormLoadedResult): void => {
         );
     card.noValidate = true; // Display the server's complete validation result.
     card.append(element('h2', page.payload.extensionName ?? 'Custom Form'));
+    const navigationSlot = adjacentEdit == null ? null : element('div');
+    if (navigationSlot) card.append(navigationSlot);
     const currentBack = () =>
         !formRetired &&
         card.isConnected &&
@@ -907,7 +922,8 @@ const renderForm = (page: FormLoadedResult): void => {
         visitor.formLoadVersion === loadVersion;
     const canReturnToPortal = (): boolean => {
         if (!currentBack()) return false;
-        const pending = mayUseForm() && pendingFiles.pending();
+        const pending =
+            (mayUseForm() || ownsEditDraft()) && pendingFiles.pending();
         if (!currentBack()) return false;
         if (!pending) return true;
         status(
@@ -1018,7 +1034,8 @@ const renderForm = (page: FormLoadedResult): void => {
     // Constructors may read the epoch before the normalized observer exists.
     // All accepted owners begin at zero; later observations use the same clock.
     let bindingConfigurationRevision = () => 0;
-    const canCloseWithCurrentInput = (): boolean => {
+    const invalidEditedInputs = (): HTMLInputElement[] => {
+        const invalid: HTMLInputElement[] = [];
         for (const [fieldId, control] of controls) {
             if (
                 !editedFields.has(fieldId) ||
@@ -1026,15 +1043,98 @@ const renderForm = (page: FormLoadedResult): void => {
                 fieldVisibility[fieldId]?.type !== 'visible'
             )
                 continue;
-            const input = control.invalidInput?.();
-            if (!input?.isConnected || input.closest('[hidden], [inert]'))
-                continue;
-            invalidCloseField = fieldId;
-            status(invalidCloseMessage, true);
-            input.focus();
-            return false;
+            const input =
+                control.invalidInput?.() ??
+                (ownsEditDraft() && control.invalidInput
+                    ? control.node.querySelector<HTMLInputElement>(
+                          'input[aria-invalid="true"]'
+                      )
+                    : null);
+            if (input?.isConnected && !input.closest('[hidden]'))
+                invalid.push(input);
         }
-        return true;
+        return invalid;
+    };
+    const canLeaveMountedForm = () =>
+        request == null &&
+        !screenNode.inert &&
+        !reviewPending &&
+        !childBlocksParent() &&
+        canReturnToPortal();
+    const returnWithOpener = () => {
+        if (!opening) return;
+        returnToPortal();
+        const { button: opener, portal, root, revision } = opening;
+        if (
+            visitors[activeVisitor] === visitor &&
+            visitor.revision === revision &&
+            visitor.screen === root &&
+            visitor.portal === portal &&
+            opener.isConnected &&
+            portal.node.contains(opener) &&
+            !opener.matches(':disabled') &&
+            !opener.closest('[hidden], [inert]') &&
+            (opening.canRestoreFocus?.() ?? true)
+        )
+            opener.focus({ preventScroll: true });
+    };
+    const discardInvalid = button(
+        'Discard invalid input and return to Portal',
+        async () => {
+            const canDiscard = () =>
+                ownsEditDraft() && !ownsForm() && canLeaveMountedForm();
+            if (!canDiscard()) return;
+            const raw = invalidEditedInputs().map((input) => ({
+                input,
+                value: input.value,
+            }));
+            if (raw.length === 0) return;
+            const revision = visitor.drafts.revision(draft);
+            const rawRevision = progressInputRevision + pendingFiles.revision();
+            const confirmed = await confirmCurrent({
+                title: 'Discard invalid input?',
+                message:
+                    'The Portal list changed, so this Form can no longer edit the highlighted values. Discard the invalid input to return. Your other draft changes will be kept.',
+                confirmLabel: 'Discard invalid input',
+                cancelLabel: 'Keep form open',
+            });
+            if (
+                !confirmed ||
+                !canDiscard() ||
+                visitor.drafts.revision(draft) !== revision ||
+                progressInputRevision + pendingFiles.revision() !== rawRevision
+            )
+                return;
+            const current = invalidEditedInputs();
+            if (
+                current.length === raw.length &&
+                raw.every(
+                    ({ input, value }, index) =>
+                        input === current[index] && input.value === value
+                )
+            )
+                returnWithOpener();
+        }
+    );
+    discardInvalid.hidden = true;
+    if (adjacentEdit != null) card.append(discardInvalid);
+    const canCloseWithCurrentInput = (): boolean => {
+        const [invalid] = invalidEditedInputs();
+        if (!invalid) return true;
+        if (ownsEditDraft() && !ownsForm()) {
+            status(
+                'The Portal list changed. Discard the invalid input to return to the Portal.',
+                true
+            );
+            discardInvalid.hidden = false;
+            discardInvalid.focus();
+        } else {
+            invalidCloseField = invalid.dataset.fieldId ?? null;
+            status(invalidCloseMessage, true);
+            if (!invalid.disabled && !invalid.closest('[inert]'))
+                invalid.focus();
+        }
+        return false;
     };
     const outerPanel =
         presentOuterForm && opening != null
@@ -1049,23 +1149,20 @@ const renderForm = (page: FormLoadedResult): void => {
                           ? null
                           : {
                                 revision,
-                                rawRevision: progressInputRevision,
+                                rawRevision:
+                                    progressInputRevision +
+                                    pendingFiles.revision(),
                                 // Load-time prefills also enter dirtyFieldIds
                                 // for Save, but the initial revision has no
                                 // local edits to warn about.
                                 dirty:
                                     revision > 0 &&
-                                    mayUseForm() &&
+                                    (mayUseForm() || ownsEditDraft()) &&
                                     snapshot.dirtyFieldIds.length > 0,
                             };
                   },
                   canDismiss: () =>
-                      request == null &&
-                      !screenNode.inert &&
-                      !reviewPending &&
-                      !childBlocksParent() &&
-                      canReturnToPortal() &&
-                      canCloseWithCurrentInput(),
+                      canLeaveMountedForm() && canCloseWithCurrentInput(),
                   confirmClose: (signal) =>
                       confirmCurrent({
                           title: 'Close ' + formAction + ' form?',
@@ -1076,27 +1173,7 @@ const renderForm = (page: FormLoadedResult): void => {
                           cancelLabel: 'Keep editing',
                           signal,
                       }),
-                  onClose: () => {
-                      returnToPortal();
-                      const {
-                          button: opener,
-                          portal,
-                          root,
-                          revision,
-                      } = opening;
-                      if (
-                          visitors[activeVisitor] === visitor &&
-                          visitor.revision === revision &&
-                          visitor.screen === root &&
-                          visitor.portal === portal &&
-                          opener.isConnected &&
-                          portal.node.contains(opener) &&
-                          !opener.matches(':disabled') &&
-                          !opener.closest('[hidden], [inert]') &&
-                          (opening.canRestoreFocus?.() ?? true)
-                      )
-                          opener.focus({ preventScroll: true });
-                  },
+                  onClose: returnWithOpener,
               })
             : null;
     const attachForm = (): void => {
@@ -1105,6 +1182,76 @@ const renderForm = (page: FormLoadedResult): void => {
     };
     // The controller's accepted-render fence must be live before its first snapshot.
     attachForm();
+    if (adjacentEdit != null && outerPanel != null && navigationSlot != null) {
+        const controls = (outerEditNavigation ??=
+            createDOMPortalSidePanelNavigation({
+                document,
+                labels: {
+                    previous: 'Previous record',
+                    next: 'Next record',
+                    group: 'Adjacent records',
+                },
+            }));
+        const session = String(loadVersion);
+        const isCurrent = (intent: PortalSidePanelNavigationRequest) =>
+            currentBack() &&
+            ownsOpening() &&
+            intent.sourceExtensionSessionId === session &&
+            adjacentEdit.isCurrent(intent);
+        let prepared: {
+            intent: PortalSidePanelNavigationRequest;
+            draftCurrent(): boolean;
+        } | null = null;
+        const host: PortalSidePanelNavigationHost = {
+            isCurrent,
+            async confirmDismissal(intent) {
+                prepared = null;
+                const trigger = navigationSlot.querySelector<HTMLButtonElement>(
+                    '[data-portal-navigation-direction="' + intent.type + '"]'
+                );
+                if (!trigger || !isCurrent(intent)) return false;
+                let accepted = false;
+                await outerPanel.requestDismissal(
+                    trigger,
+                    (draftCurrent) => {
+                        if (!isCurrent(intent)) return;
+                        prepared = { intent, draftCurrent };
+                        accepted = true;
+                    },
+                    intent.signal
+                );
+                return accepted;
+            },
+            async openAdjacent(intent) {
+                const held = prepared;
+                prepared = null;
+                if (
+                    held?.intent !== intent ||
+                    !isCurrent(intent) ||
+                    !held.draftCurrent()
+                )
+                    throw new Error(
+                        'The source Form changed before navigation.'
+                    );
+                await adjacentEdit.open(
+                    intent,
+                    () => isCurrent(intent) && held.draftCurrent(),
+                    () => controls.cancel(intent)
+                );
+            },
+        };
+        refreshOuterEditFrame = () => {
+            const frame =
+                currentBack() && ownsOpening()
+                    ? adjacentEdit.frame(session)
+                    : null;
+            if (frame) controls.mount(navigationSlot, frame, host);
+            else controls.clear();
+        };
+        refreshOuterEditFrame();
+    } else {
+        outerEditNavigation?.clear();
+    }
     const bindingOwner =
         formClient == null || !ownsForm()
             ? null
@@ -1220,7 +1367,7 @@ const renderForm = (page: FormLoadedResult): void => {
     pendingPanel.append(clearPending);
     const pendingFiles = createPendingFiles(
         () =>
-            ownsForm() &&
+            (ownsForm() || (currentBack() && ownsEditDraft())) &&
             visitor.client === formClient &&
             visitor.revision === formRevision &&
             formClient != null &&
@@ -1393,7 +1540,8 @@ const renderForm = (page: FormLoadedResult): void => {
     let fieldVisibility: Readonly<Record<string, FormFieldVisibility>> = {};
     const ownsAddressReads = (): boolean =>
         ownsLinkedFilters() && !screenNode.inert && !fields.inert;
-    let focusOpening = outerPanel != null;
+    let focusOpening =
+        outerPanel != null && opening?.arrivedFromAdjacent !== true;
     updateFormActivity = () => {
         if (focusOpening && outerPanel?.focusClose()) focusOpening = false;
         observeReviewConfiguration();
@@ -1544,7 +1692,11 @@ const renderForm = (page: FormLoadedResult): void => {
                                     true
                                 );
                         },
-                        directRootForm
+                        directRootForm,
+                        () =>
+                            ownsEditDraft() &&
+                            !ownsForm() &&
+                            editedFields.has(fieldId)
                     );
         controls.set(fieldId, control);
         if (manualPages) {
@@ -2724,6 +2876,7 @@ const renderForm = (page: FormLoadedResult): void => {
         }
     };
     const updateRecovery = (): void => {
+        refreshOuterEditFrame();
         const pending = recovery.blocking(scope, recordId);
         const selected =
             candidate?.outcome === 'unknown' &&
@@ -3688,12 +3841,15 @@ const render = (): void => {
     cancelConfirmation();
     disposeFormControls();
     disposeFormControls = () => {};
+    refreshOuterEditFrame = () => {};
     screenNode.replaceChildren();
     sessionSummary();
     const visitor = visitors[activeVisitor];
     const page = visitor.screen;
     if (visitor.outerFormOpening?.page !== page)
         visitor.outerFormOpening = null;
+    if (visitor.outerFormOpening?.navigation == null)
+        outerEditNavigation?.clear();
     const restoration = visitor.restorationError;
     if (restoration) {
         const card = element('section', undefined, 'card');
@@ -3760,6 +3916,13 @@ const render = (): void => {
             run,
             status,
             confirm: confirmCurrent,
+            onEditFrameChange: () => {
+                if (
+                    visitors[activeVisitor] === visitor &&
+                    visitor.root === page
+                )
+                    refreshOuterEditFrame();
+            },
             recovery:
                 connection == null
                     ? undefined

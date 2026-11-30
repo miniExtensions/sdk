@@ -7,6 +7,7 @@ import {
     getReadableStringFromAirtableValue,
     type GetReadableStringSource,
 } from '../formulas/valueConversion.js';
+import { removePortalCSVRichTextMarkdown } from '../formulas/removeMarkdown.js';
 import {
     AirtableFieldType,
     type AirtableField,
@@ -198,6 +199,12 @@ export function projectCSVExport(input: CSVExportInput): CSVExportProjection {
                 if (collaboratorLabel !== undefined) return collaboratorLabel;
                 const { field, value } = descriptor;
                 const { config } = field;
+                if (
+                    input.admission.cohort === 'portal-grid' &&
+                    config.type === AirtableFieldType.RICH_TEXT &&
+                    typeof value === 'string'
+                )
+                    return removePortalCSVRichTextMarkdown(value);
                 if (
                     input.admission.cohort === 'portal-grid' &&
                     config.type === AirtableFieldType.BARCODE &&

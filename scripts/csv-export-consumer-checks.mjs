@@ -35,6 +35,7 @@ const require=createRequire(import.meta.url),format=process.argv[2];
 assert.equal(typeof globalThis.document,'undefined');
 const api=format==='esm'?await import('@miniextensions/sdk/portals'):require('@miniextensions/sdk/portals');
 const ui=format==='esm'?await import('@miniextensions/sdk/react'):require('@miniextensions/sdk/react');
+const formulas=format==='esm'?await import('@miniextensions/sdk/formulas'):require('@miniextensions/sdk/formulas');
 const labels={download:'Download',warning:'Current displayed records',continue:'Continue',cancel:'Cancel',help:'Help',pending:'Preparing',errors:{denied:'Denied',failed:'Failed',loading:'Loading',schema:'Schema',unexpected:'Unexpected'}};
 const makeInput=(count,text='Original')=>({admission:{cohort:'portal-grid',allowed:true,borrowedRecords:false},columns:[{key:'__proto__',title:'=Header'}],rows:Array.from({length:count},()=>({status:'loaded',viewType:'list',fields:[{field:{id:'name',name:'__proto__',config:{type:'singleLineText'}},value:text}]}))});
 const projected=api.projectCSVExport(makeInput(1,'-42'));assert.equal(projected.status,'ready');assert.equal(await api.serializeCSVExportDocument(projected.document),"'=Header\n'-42\n");
@@ -53,7 +54,7 @@ const markup=renderToString(element());assert(markup.includes('Download'));asser
 const {Window}=require(process.argv[3]);const window=new Window({settings:{disableCSSFileLoading:true,disableJavaScriptFileLoading:true,disableIframePageLoading:true}});
 const globals={window,document:window.document,navigator:window.navigator,HTMLElement:window.HTMLElement,HTMLDialogElement:window.HTMLDialogElement,IS_REACT_ACT_ENVIRONMENT:true};const originals=Object.keys(globals).map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]);for(const[key,value]of Object.entries(globals))Object.defineProperty(globalThis,key,{value,writable:true,configurable:true});
 const errors=[],recoverable=[];const oldError=console.error;console.error=(...args)=>errors.push(args.map(String).join(' '));
-let root, confirmationResources, rollupDownload, formulaLinksDownload;
+let root, confirmationResources, rollupDownload, formulaLinksDownload, richTextDownload;
 
 const Papa = createRequire(require.resolve('@miniextensions/sdk/portals'))('papaparse');
 const parseRows = (text) => {
@@ -331,14 +332,178 @@ async function checkMountedFormulaLinks(container, trigger) {
     return actual;
 }
 
+async function checkMountedRichText(container, trigger) {
+    const field = Object.freeze({
+        id: 'fldNotes',
+        name: 'Notes',
+        config: Object.freeze({ type: 'richText' }),
+    });
+    const labelField = Object.freeze({
+        id: 'fldCase',
+        name: 'Case',
+        config: Object.freeze({ type: 'singleLineText' }),
+    });
+    const comparison = 'Alert if stock < 10 or orders > 20';
+    const compact = 'qty<limit && orders>target';
+    const timeComparison = 'elapsed<time or errors>limit';
+    const backtick = '\u0060';
+    const quoted = 'Orders < 10, status "low" > 5';
+    const fixture = [
+        ['Comparison', comparison, comparison],
+        ['Markup', '<strong>Restock</strong> **today**', 'Restock today'],
+        ['Quoted attribute', '<strong title="a > b">Ready</strong>', 'Ready'],
+        ['Compact', compact, compact],
+        ['Compact or', 'qty<limit or orders>target', 'qty<limit or orders>target'],
+        ['Time comparison', timeComparison, timeComparison],
+        ['Inline comparison', backtick + timeComparison + backtick, timeComparison],
+        ['Inline tag', 'Use ' + backtick + '<strong>' + backtick + ' here', 'Use <strong> here'],
+        ['Spans with quoted backticks', '<span title="' + backtick + '">Open</span> and <span title="' + backtick + '">Close</span>', 'Open and Close'],
+        ['Enclosed time comparison', "<time datetime='2026-11-30'>" + timeComparison + '</time>', timeComparison],
+        ['Nested time tags', '<time>Start<time hidden>Middle</time>End</time>', 'StartMiddleEnd'],
+        ['Quoted tag in code', 'Use ' + backtick + '<span title="a > b">Keep</span>' + backtick + ' here', 'Use <span title="a > b">Keep</span> here'],
+        ['Time tag', "<time datetime='2026-11-30'>Release</time>", 'Release'],
+        ['Input tag', 'A<input disabled>B', 'AB'],
+        ['Implicit list item end', '<ul><li>One<li hidden>Two</li></ul>', 'OneTwo'],
+        ['Implicit paragraph end', '<p>First<p hidden>Second</p>', 'FirstSecond'],
+        ['Entities', 'Stock &lt; 10 &amp; orders &gt; 20', 'Stock &lt; 10 &amp; orders &gt; 20'],
+        ['URL autolink', 'Alpha <https://example.com/path>Beta', 'Alpha Beta'],
+        ['Email autolink', 'Mail <alerts@example.com>.', 'Mail .'],
+        ['Line break tag', 'North<br>South', 'NorthSouth'],
+        ['Custom tag', '<x-note data-id="stock">Restock</x-note>', 'Restock'],
+        ['SVG tags', '<svg><title>Stock</title></svg>', 'Stock'],
+        ['SVG path', '<svg><title>Stock</title><path d="M0 0L1 1"/></svg>', 'Stock'],
+        ['Unmatched tag', 'Memo <x-note> pending', 'Memo <x-note> pending'],
+        ['Less than', 'Stock < 10', 'Stock < 10'],
+        ['Greater than', 'Orders > 20', 'Orders > 20'],
+        ['Blank', null, ''],
+        ['CSV quoting', quoted, quoted],
+    ];
+    const input = Object.freeze({
+        admission: Object.freeze({ cohort: 'portal-grid', allowed: true, borrowedRecords: false }),
+        columns: Object.freeze([
+            Object.freeze({ key: 'Case', title: 'Case' }),
+            Object.freeze({ key: 'Notes', title: 'Notes' }),
+        ]),
+        rows: Object.freeze(fixture.map(([label, value]) => Object.freeze({
+            status: 'loaded',
+            viewType: 'list',
+            fields: Object.freeze([
+                Object.freeze({ field: labelField, value: label }),
+                Object.freeze({ field, value }),
+            ]),
+        }))),
+    });
+    const ready = (request) => {
+        const result = api.projectCSVExport(request);
+        assert.equal(result.status, 'ready', 'Rich Text CSV projection');
+        return result.document;
+    };
+    const projectedNotes = (request) =>
+        ready(request).rows.map((row) => row[1].readableValue);
+    const comparisonOnly = { ...input, rows: input.rows.slice(0, 1) };
+    const linked = {
+        ...comparisonOnly,
+        admission: { ...input.admission, cohort: 'form-linked-grid' },
+    };
+    const generic = () => formulas.getReadableStringFromAirtableValue({
+        value: comparison,
+        airtableFieldConfig: field.config,
+        fieldName: field.name,
+        source: { type: 'airtableMock', linkedTableStates: {} },
+    });
+    const legacyComparison = 'Alert if stock  20';
+    assert.equal(generic(), legacyComparison);
+    assert.deepEqual(projectedNotes(linked), [legacyComparison]);
+    const document = ready(input);
+    const rows = document.rows.map((row) => row.map((cell) => cell.readableValue));
+    assert.deepEqual(rows, fixture.map(([label, , readable]) => [label, readable]));
+    const expectedCSV = [
+        'Case,Notes',
+        'Comparison,Alert if stock < 10 or orders > 20',
+        'Markup,Restock today',
+        'Quoted attribute,Ready',
+        'Compact,qty<limit && orders>target',
+        'Compact or,qty<limit or orders>target',
+        'Time comparison,elapsed<time or errors>limit',
+        'Inline comparison,elapsed<time or errors>limit',
+        'Inline tag,Use <strong> here',
+        'Spans with quoted backticks,Open and Close',
+        'Enclosed time comparison,elapsed<time or errors>limit',
+        'Nested time tags,StartMiddleEnd',
+        'Quoted tag in code,"Use <span title=""a > b"">Keep</span> here"',
+        'Time tag,Release',
+        'Input tag,AB',
+        'Implicit list item end,OneTwo',
+        'Implicit paragraph end,FirstSecond',
+        'Entities,Stock &lt; 10 &amp; orders &gt; 20',
+        'URL autolink,Alpha Beta',
+        'Email autolink,Mail .',
+        'Line break tag,NorthSouth',
+        'Custom tag,Restock',
+        'SVG tags,Stock',
+        'SVG path,Stock',
+        'Unmatched tag,Memo <x-note> pending',
+        'Less than,Stock < 10',
+        'Greater than,Orders > 20',
+        'Blank,',
+        'CSV quoting,"Orders < 10, status ""low"" > 5"',
+        '',
+    ].join('\n');
+    assert.equal(await api.serializeCSVExportDocument(document), expectedCSV);
+    const filename = 'Synthetic Rich Text.csv';
+    const downloaded = await clickMountedCSV(container, trigger, input, filename);
+    assert.deepEqual(downloaded, {
+        outcome: { status: 'delivered' },
+        blobs: 1,
+        createdUrls: ['blob:synthetic'],
+        filenames: [filename],
+        revoked: ['blob:synthetic'],
+        csv: [expectedCSV],
+        alert: null,
+    });
+
+    const formulaField = { ...field, config: { type: 'formula', options: {
+        isValid: true, formula: '{fldNotes}', referencedFieldIds: ['fldNotes'], result: field.config,
+    } } };
+    const [row] = comparisonOnly.rows;
+    const computed = {
+        ...comparisonOnly,
+        rows: [{ ...row, fields: [row.fields[0], { field: formulaField, value: comparison }] }],
+    };
+    const hostFormat = ({ field: current, value }) =>
+        current === field ? 'Host < ' + value + ' >' : value;
+    const custom = { ...comparisonOnly, formatField: hostFormat };
+    const borrowed = api.projectCSVExport({
+        ...custom,
+        admission: { ...input.admission, borrowedRecords: true },
+        formatField() { assert.fail('Borrowed CSV must be denied before formatting'); },
+    });
+    const controls = {
+        generic: generic(),
+        linked: projectedNotes(linked),
+        computed: projectedNotes(computed),
+        custom: projectedNotes(custom),
+        borrowed: borrowed.status === 'blocked' ? borrowed.failure.reason : borrowed.status,
+    };
+    assert.deepEqual(controls, {
+        generic: legacyComparison,
+        linked: [legacyComparison],
+        computed: [legacyComparison],
+        custom: ['Host < Alert if stock < 10 or orders > 20 >'],
+        borrowed: 'denied',
+    });
+    return { ...downloaded, rows, controls };
+}
+
 try{const container=window.document.createElement('div');window.document.body.append(container);container.innerHTML=markup;const{hydrateRoot}=await import('react-dom/client');await act(async()=>{root=hydrateRoot(container,element(),{onRecoverableError:error=>recoverable.push(error.name)});});const trigger=container.querySelector('button');assert.equal(trigger.type,'button');await act(async()=>trigger.click());const dialog=container.querySelector('dialog');assert(dialog.open);const cancel=[...dialog.querySelectorAll('button')].find(button=>button.textContent==='Cancel');assert.equal(window.document.activeElement,cancel);await act(async()=>cancel.click());assert.equal(resources,0);await act(async()=>trigger.click());props={...props,request:{...props.request,input:makeInput(1,'Current'),filename:'Current filename'}};await act(async()=>root.render(element()));const confirm=[...container.querySelectorAll('dialog button')].find(button=>button.textContent==='Continue');await act(async()=>{confirm.click();await clicked;});assert.deepEqual(texts,["'=Header\nCurrent\n"]);assert.deepEqual(filenames,['Current filename']);assert.deepEqual(revoked,['blob:synthetic']);assert.equal(container.querySelector('dialog'),null);
     confirmationResources = resources;
     rollupDownload = await checkMountedRollup(container, trigger);
     formulaLinksDownload = await checkMountedFormulaLinks(container, trigger);
+    richTextDownload = await checkMountedRichText(container, trigger);
     assert.deepEqual(recoverable,[]);
     assert.deepEqual(errors,[]);
 }finally{if(root)await act(async()=>root.unmount());console.error=oldError;for(const[key,value]of originals){if(value)Object.defineProperty(globalThis,key,value);else Reflect.deleteProperty(globalThis,key);}await window.happyDOM.close();}
-console.log(JSON.stringify({format,react:React.version,hydrationErrors:recoverable.length,resources:confirmationResources,rollupDownload,formulaLinksDownload,cleanup:'completed'}));
+console.log(JSON.stringify({format,react:React.version,hydrationErrors:recoverable.length,resources:confirmationResources,rollupDownload,formulaLinksDownload,richTextDownload,cleanup:'completed'}));
 `;
 
 export function assertCSVBrowserInputs(metafile) {

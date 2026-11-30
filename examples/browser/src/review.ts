@@ -355,7 +355,7 @@ export const prepareFormReviewRows = (
                     : `${symbol}${label}`;
             } else if (
                 options?.formatReadOnlyPercent &&
-                field.readOnly &&
+                (field.readOnly || page.payload.hasParentExtension === false) &&
                 config.type === AirtableFieldType.PERCENT
             ) {
                 text = formatAirtablePrimitive({

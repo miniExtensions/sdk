@@ -37,6 +37,7 @@ const starterFiles = [
     'src/linkedChildPanel.ts',
     'src/fields.ts',
     'src/portal.ts',
+    'src/portalDuplicate.ts',
     'src/dom.ts',
     'src/drafts.ts',
     'src/recovery.ts',

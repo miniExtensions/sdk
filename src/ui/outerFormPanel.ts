@@ -19,6 +19,11 @@ export type OuterFormPanelOptions = {
 export type OuterFormPanel = {
     mount(parent: HTMLElement): void;
     focusClose(): boolean;
+    requestDismissal(
+        trigger: HTMLButtonElement,
+        accept: (isDraftCurrent: () => boolean) => void,
+        signal?: AbortSignal
+    ): Promise<void>;
     dispose(): void;
 };
 
@@ -47,27 +52,45 @@ export function createOuterFormPanel(
         close.parentNode === panel &&
         card.parentNode === panel &&
         options.isCurrent();
-    const focusClose = () => {
-        if (!current() || close.disabled || close.closest('[hidden],[inert]'))
+    const focusTrigger = (trigger: HTMLButtonElement) => {
+        if (
+            !current() ||
+            !panel.contains(trigger) ||
+            trigger.disabled ||
+            trigger.closest('[hidden],[inert]')
+        )
             return false;
-        close.focus({ preventScroll: true });
-        return document.activeElement === close;
+        trigger.focus({ preventScroll: true });
+        return document.activeElement === trigger;
     };
     const sameDraft = (revision: number, rawRevision: number) => {
         if (!current()) return false;
         const live = options.readDraft();
         return live?.revision === revision && live.rawRevision === rawRevision;
     };
-    const dismiss = async () => {
-        if (pending != null || !current()) return;
+    const requestDismissal: OuterFormPanel['requestDismissal'] = async (
+        trigger,
+        accept,
+        signal
+    ) => {
+        if (
+            pending != null ||
+            signal?.aborted ||
+            !current() ||
+            !panel.contains(trigger)
+        )
+            return;
         const attempt = new AbortController();
         pending = attempt;
+        const abort = () => attempt.abort(signal?.reason);
+        signal?.addEventListener('abort', abort, { once: true });
         try {
             if (!options.canDismiss()) return;
             // Escape starts inside the card. Moving focus can commit an
             // input's native change, so snapshot only after that blur.
-            focusClose();
-            if (!current() || !options.canDismiss()) return;
+            focusTrigger(trigger);
+            if (attempt.signal.aborted || !current() || !options.canDismiss())
+                return;
             const draft = options.readDraft();
             if (draft == null || !current()) return;
             const { dirty, revision, rawRevision } = draft;
@@ -79,20 +102,26 @@ export function createOuterFormPanel(
                     if (current()) options.onConfirmationError?.();
                     return;
                 }
+                if (attempt.signal.aborted) return;
                 if (!accepted) {
-                    focusClose();
+                    focusTrigger(trigger);
                     return;
                 }
                 // A new invalid control value may trip the host's guard and
                 // focus correction even when its raw revision changed.
                 if (!current() || !options.canDismiss()) return;
             }
-            if (!sameDraft(revision, rawRevision)) return;
-            options.onClose();
+            const isDraftCurrent = () =>
+                !attempt.signal.aborted &&
+                !signal?.aborted &&
+                sameDraft(revision, rawRevision);
+            if (isDraftCurrent()) accept(isDraftCurrent);
         } finally {
+            signal?.removeEventListener('abort', abort);
             pending = null;
         }
     };
+    const dismiss = () => requestDismissal(close, options.onClose);
     close.addEventListener('click', () => void dismiss());
     panel.addEventListener('keydown', (event) => {
         if (
@@ -115,7 +144,8 @@ export function createOuterFormPanel(
         mount(parent) {
             if (!disposed && panel.parentNode !== parent) parent.append(panel);
         },
-        focusClose,
+        focusClose: () => focusTrigger(close),
+        requestDismissal,
         dispose() {
             if (disposed) return;
             disposed = true;

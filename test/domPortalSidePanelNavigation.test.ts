@@ -1,0 +1,233 @@
+import assert from 'node:assert/strict';
+import { it, type TestContext } from 'node:test';
+import { Window } from 'happy-dom';
+import { createDOMPortalSidePanelNavigation } from '../src/ui/domPortalSidePanelNavigation.js';
+import type {
+    PortalSidePanelNavigationFrame,
+    PortalSidePanelNavigationHost,
+    PortalSidePanelNavigationRequest,
+} from '../src/ui/portalSidePanelNavigationCore.js';
+
+const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+const frame = (
+    sourceRecordId: string,
+    previousRecordId: string | null,
+    nextRecordId: string | null
+): PortalSidePanelNavigationFrame => ({
+    ownerToken: {},
+    sourceExtensionSessionId: `Local session ${sourceRecordId}`,
+    sourceRecordId,
+    previousRecordId,
+    nextRecordId,
+});
+const defer = <T>() => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((settle) => {
+        resolve = settle;
+    });
+    return { resolve, promise };
+};
+
+function fixture(test: TestContext) {
+    const window = new Window();
+    const { document } = window;
+    const adapter = createDOMPortalSidePanelNavigation({
+        document: document as unknown as Document,
+        labels: {
+            previous: 'Previous record',
+            next: 'Next record',
+            group: 'Adjacent records',
+        },
+    });
+    const shell = document.createElement('main');
+    document.body.append(shell);
+    let parent = document.createElement('form');
+    shell.append(parent);
+    let submits = 0;
+    shell.addEventListener('submit', () => submits++);
+    test.after(async () => {
+        adapter.dispose();
+        await window.happyDOM.close();
+    });
+    const mount = (
+        offered: PortalSidePanelNavigationFrame,
+        host: PortalSidePanelNavigationHost,
+        replaceCard = false
+    ) => {
+        if (replaceCard) {
+            parent = document.createElement('form');
+            shell.replaceChildren(parent);
+        }
+        adapter.mount(parent as unknown as HTMLElement, offered, host);
+    };
+    const group = () =>
+        shell.querySelector('[data-portal-side-panel-navigation]');
+    const arrows = () => {
+        const [previous, next] = shell.querySelectorAll('button');
+        assert(previous instanceof window.HTMLButtonElement);
+        assert(next instanceof window.HTMLButtonElement);
+        return [previous, next] as const;
+    };
+    const activate = (
+        button: ReturnType<typeof arrows>[number],
+        keyboard = true
+    ) => {
+        if (keyboard)
+            button.dispatchEvent(
+                new window.KeyboardEvent('keydown', {
+                    key: 'Enter',
+                    bubbles: true,
+                })
+            );
+        button.dispatchEvent(
+            new window.MouseEvent('click', {
+                bubbles: true,
+                detail: keyboard ? 0 : 1,
+            })
+        );
+    };
+    return {
+        adapter,
+        document,
+        window,
+        shell,
+        mount,
+        group,
+        arrows,
+        activate,
+        submits: () => submits,
+    };
+}
+
+const refuse: PortalSidePanelNavigationHost = {
+    isCurrent: () => true,
+    confirmDismissal: () => false,
+    openAdjacent: () => assert.fail('Unexpected adjacent open.'),
+};
+
+it('omits singleton controls and mounts localized, non-submitting boundary buttons', (test) => {
+    const f = fixture(test);
+    f.mount(frame('A', null, null), refuse);
+    assert(f.group() === null);
+    f.mount(frame('A', null, 'B'), refuse);
+    assert.equal(f.group()?.getAttribute('role'), 'group');
+    assert.equal(f.group()?.getAttribute('aria-label'), 'Adjacent records');
+    const [previous, next] = f.arrows();
+    assert.deepEqual(
+        [previous.textContent, next.textContent],
+        ['Previous record', 'Next record']
+    );
+    assert(previous.disabled);
+    assert(!next.disabled);
+    assert.equal(previous.type, 'button');
+    assert.equal(next.type, 'button');
+    assert.equal(previous.dataset.portalNavigationDirection, 'previous');
+    assert.equal(next.dataset.portalNavigationDirection, 'next');
+    f.mount(frame('A', null, null), refuse, true);
+    assert(f.group() === null);
+    assert(!previous.isConnected);
+    assert.equal(f.submits(), 0);
+});
+
+for (const boundary of [false, true])
+    it(`keeps keyboard focus across accepted replacement, boundary=${boundary}`, async (test) => {
+        const f = fixture(test);
+        const confirmation = defer<boolean>();
+        const reading = defer<void>();
+        const requests: PortalSidePanelNavigationRequest[] = [];
+        const middle = frame('B', 'A', 'C');
+        const host: PortalSidePanelNavigationHost = {
+            isCurrent: (request) => request.ownerToken === middle.ownerToken,
+            confirmDismissal: () => confirmation.promise,
+            async openAdjacent(request) {
+                requests.push(request);
+                await reading.promise;
+                assert.equal(request.signal.aborted, false);
+                const target = frame('C', 'B', boundary ? null : 'D');
+                f.mount(target, refuse, true);
+                f.mount(target, { ...refuse });
+            },
+        };
+        f.mount(middle, host);
+        const [previous, next] = f.arrows();
+        next.focus();
+        f.activate(next);
+        f.activate(next);
+        confirmation.resolve(true);
+        await flush();
+        assert.deepEqual(
+            requests.map(({ type, recordId, sourceRecordId }) => ({
+                type,
+                recordId,
+                sourceRecordId,
+            })),
+            [{ type: 'next', recordId: 'C', sourceRecordId: 'B' }]
+        );
+        reading.resolve();
+        await flush();
+        assert(f.arrows()[0] === previous && f.arrows()[1] === next);
+        assert.equal(requests[0]?.signal.aborted, true);
+        assert(f.document.activeElement === (boundary ? previous : next));
+        assert.equal(f.submits(), 0);
+    });
+
+it('preserves a native Cancel focus and never redirects a pointer activation', async (test) => {
+    const f = fixture(test);
+    const reading = defer<void>();
+    let requests = 0;
+    const host: PortalSidePanelNavigationHost = {
+        isCurrent: () => true,
+        confirmDismissal: () => ++requests > 1,
+        async openAdjacent() {
+            await reading.promise;
+            f.mount(frame('C', 'B', null), refuse, true);
+        },
+    };
+    f.mount(frame('B', 'A', 'C'), host);
+    const [, next] = f.arrows();
+    next.focus();
+    f.activate(next);
+    await flush();
+    assert(f.document.activeElement === next);
+    f.activate(next, false);
+    await flush();
+    const outside = f.document.createElement('button');
+    f.document.body.append(outside);
+    outside.focus();
+    reading.resolve();
+    await flush();
+    assert(f.document.activeElement === outside);
+    assert.equal(requests, 2);
+});
+
+it('rejects a stale press at a replacement frame and retires a held confirmation on clear', async (test) => {
+    const f = fixture(test);
+    const confirmation = defer<boolean>();
+    const requests: PortalSidePanelNavigationRequest[] = [];
+    const host: PortalSidePanelNavigationHost = {
+        ...refuse,
+        confirmDismissal(request) {
+            requests.push(request);
+            return confirmation.promise;
+        },
+    };
+    f.mount(frame('B', 'A', 'C'), host);
+    const [, next] = f.arrows();
+    next.focus();
+    next.dispatchEvent(
+        new f.window.KeyboardEvent('keydown', { key: ' ', bubbles: true })
+    );
+    f.mount(frame('B', 'A', 'D'), host);
+    next.dispatchEvent(
+        new f.window.MouseEvent('click', { detail: 0, bubbles: true })
+    );
+    assert.equal(requests.length, 0);
+    f.activate(next);
+    assert.equal(requests[0]?.recordId, 'D');
+    assert.equal(requests[0]?.signal.aborted, false);
+    f.adapter.clear();
+    assert.equal(requests[0]?.signal.aborted, true);
+    confirmation.resolve(true);
+    await flush();
+    assert(f.group() === null);
+});

@@ -39,6 +39,8 @@ import {
     formatDateInputValue,
     getSelectFieldPolicy,
     isDateFieldNativeValue,
+    type PortalSidePanelNavigationFrame,
+    type PortalSidePanelNavigationRequest,
 } from '@miniextensions/sdk/ui';
 import { button, element, labeled } from './dom.js';
 import { createLinkedPickerPresentation } from './linkedPickerPresentation.js';
@@ -345,9 +347,28 @@ const detailFields = (
     });
 };
 
+type AdjacentLoad = {
+    owner: PortalCollection;
+    signal: AbortSignal;
+    isCurrent(): boolean;
+};
+
+export type PortalEditNavigation = {
+    frame(
+        sourceExtensionSessionId: string
+    ): PortalSidePanelNavigationFrame | null;
+    isCurrent(request: PortalSidePanelNavigationRequest): boolean;
+    open(
+        request: PortalSidePanelNavigationRequest,
+        sourceCurrent: () => boolean
+    ): Promise<void>;
+};
+
 export type PortalFormOpener = {
     button: HTMLButtonElement;
     canRestoreFocus?(): boolean;
+    navigation?: PortalEditNavigation;
+    arrivedFromAdjacent?: boolean;
 };
 
 export const createPortalView = (options: {
@@ -359,6 +380,7 @@ export const createPortalView = (options: {
     confirm(options: ConfirmationOptions): Promise<boolean>;
     /** Optional complete owned criteria; no implicit persistence or filter editor. */
     initialCriteria?: PortalCollectionCriteria;
+    onEditFrameChange?(): void;
     recovery?: { journal: RecoveryJournal; owner: string };
     openChild(
         page: FormLoadedResult,
@@ -514,6 +536,7 @@ export const createPortalView = (options: {
         cleanupRequired = false;
         cleanupPanel.replaceChildren();
     };
+    let rowOpeners = new Map<string, PortalFormOpener>();
     const retireCollection = (): void => {
         // Retire eligibility before abort callbacks can reenter.
         const previous = collection;
@@ -524,6 +547,7 @@ export const createPortalView = (options: {
         retireCriteriaEditors();
         clearCleanup();
         previous?.destroy();
+        options.onEditFrameChange?.();
     };
     const getCollection = (): PortalCollection => {
         if (destroyed) throw new Error('This Portal view has been replaced.');
@@ -862,10 +886,91 @@ export const createPortalView = (options: {
         );
     };
 
+    const editNavigation = (
+        recordId: string,
+        childId: string
+    ): PortalEditNavigation => {
+        const fieldId = fieldSelect.value;
+        const viewId = viewSelect.value;
+        const source = options.getScope();
+        const blocked = (id: string) => {
+            const scope = recoveryScope(childId);
+            return (
+                scope != null &&
+                options.recovery?.journal.blocking(scope, id) != null
+            );
+        };
+        const frame = (
+            sourceExtensionSessionId: string
+        ): PortalSidePanelNavigationFrame | null => {
+            const owner = options.getScope();
+            if (
+                destroyed ||
+                readRequired ||
+                needsRefresh ||
+                data == null ||
+                collection == null ||
+                !collection.isCurrent() ||
+                owner.ownerId !== source.ownerId ||
+                owner.revision !== source.revision ||
+                fieldSelect.value !== fieldId ||
+                viewSelect.value !== viewId ||
+                !selectionAvailable() ||
+                selectedView()?.config?.disableEditingForCustomView === true ||
+                configuredChildId(config(), false) !== childId ||
+                blocked(recordId)
+            )
+                return null;
+            const index = data.recordIds.indexOf(recordId);
+            if (index < 0 || !rowOpeners.has(recordId)) return null;
+            const available = (id: string | undefined) =>
+                id != null && rowOpeners.has(id) && !blocked(id) ? id : null;
+            return {
+                ownerToken: data,
+                sourceExtensionSessionId,
+                sourceRecordId: recordId,
+                previousRecordId: available(data.recordIds[index - 1]),
+                nextRecordId: available(data.recordIds[index + 1]),
+            };
+        };
+        const isCurrent = (request: PortalSidePanelNavigationRequest) => {
+            const current = frame(request.sourceExtensionSessionId);
+            return (
+                !request.signal.aborted &&
+                current != null &&
+                request.ownerToken === current.ownerToken &&
+                request.sourceRecordId === current.sourceRecordId &&
+                request.recordId ===
+                    (request.type === 'next'
+                        ? current.nextRecordId
+                        : current.previousRecordId)
+            );
+        };
+        return {
+            frame,
+            isCurrent,
+            async open(request, sourceCurrent) {
+                const owner = collection;
+                const opener = rowOpeners.get(request.recordId);
+                const accepted = () =>
+                    sourceCurrent() &&
+                    collection === owner &&
+                    isCurrent(request);
+                if (owner == null || opener == null || !accepted()) return;
+                await openChild(request.recordId, undefined, opener, {
+                    owner,
+                    signal: request.signal,
+                    isCurrent: accepted,
+                });
+            },
+        };
+    };
+
     const openChild = async (
         recordId: string | null,
         candidate?: RecoveryAttempt,
-        opener?: PortalFormOpener
+        opener?: PortalFormOpener,
+        adjacent?: AdjacentLoad
     ): Promise<void> => {
         if (!selectionAvailable()) {
             status(
@@ -891,8 +996,12 @@ export const createPortalView = (options: {
             status('No child Form is configured for this action.', true);
             return;
         }
-        if (destroyed || !card.isConnected) return;
-        const before = getCollection();
+        if (
+            destroyed ||
+            (adjacent == null ? !card.isConnected : !adjacent.isCurrent())
+        )
+            return;
+        const before = adjacent?.owner ?? getCollection();
         const prior = creating
             ? pendingForField().find((attempt) => attempt.recordId == null)
             : candidate;
@@ -930,12 +1039,14 @@ export const createPortalView = (options: {
             )
                 return;
         }
-        void run(
+        let opened = false;
+        await run(
             creating
                 ? 'Loading the create Form…'
                 : 'Loading the authorized record Form…',
             async ({ client, signal, current }) => {
-                const owner = getCollection();
+                const owner = adjacent?.owner ?? getCollection();
+                if (adjacent != null && !adjacent.isCurrent()) return;
                 retireCriteriaEditors();
                 clearCleanup();
                 const plan = owner.childFormRequest({
@@ -955,11 +1066,18 @@ export const createPortalView = (options: {
                     current() &&
                     selectionAvailable() &&
                     collection === owner &&
-                    plan.isCurrent();
+                    plan.isCurrent() &&
+                    (adjacent?.isCurrent() ?? true);
                 if (!accepted() || client !== options.client) return;
+                const fromOpening =
+                    adjacent == null
+                        ? signal
+                        : AbortSignal.any([signal, adjacent.signal]);
                 const loaded = creating
-                    ? await client.loadExtension(plan.input, { signal })
-                    : await loadPortalChildForm(plan, { signal });
+                    ? await client.loadExtension(plan.input, {
+                          signal: fromOpening,
+                      })
+                    : await loadPortalChildForm(plan, { signal: fromOpening });
                 if (!accepted()) return;
                 if (loaded.extensionScreen !== 'form_loaded')
                     throw new Error(
@@ -1007,6 +1125,7 @@ export const createPortalView = (options: {
                             0
                         );
                 }
+                opened = true;
                 options.openChild(
                     loaded,
                     structuredClone(plan.saveContext),
@@ -1021,6 +1140,11 @@ export const createPortalView = (options: {
                     prior == null && opener != null
                         ? {
                               button: opener.button,
+                              navigation:
+                                  recordId == null
+                                      ? undefined
+                                      : editNavigation(recordId, childId),
+                              arrivedFromAdjacent: adjacent != null,
                               canRestoreFocus: () =>
                                   plan.isCurrent() &&
                                   (opener.canRestoreFocus?.() ?? true),
@@ -1034,6 +1158,8 @@ export const createPortalView = (options: {
                 );
             }
         );
+        if (adjacent != null && !opened)
+            throw new Error('The adjacent Form was not accepted.');
     };
 
     const editCell = (
@@ -1433,6 +1559,8 @@ export const createPortalView = (options: {
     };
 
     const renderRecords = (): void => {
+        rowOpeners = new Map();
+        const openers = new Map<string, PortalFormOpener>();
         results.replaceChildren();
         if (!selectionAvailable()) return;
         const linkedTableId = tableId();
@@ -1709,12 +1837,14 @@ export const createPortalView = (options: {
                     opener.parentElement === controls;
                 const opener = button('Open Form', () => {
                     if (!ownsOpener()) return;
-                    void openChild(recordId, undefined, {
-                        button: opener,
-                        canRestoreFocus: () =>
-                            ownsOpener() && !readRequired && !needsRefresh,
-                    });
+                    void openChild(recordId, undefined, rowOpener);
                 });
+                const rowOpener = {
+                    button: opener,
+                    canRestoreFocus: () =>
+                        ownsOpener() && !readRequired && !needsRefresh,
+                };
+                openers.set(recordId, rowOpener);
                 controls.append(opener);
             }
             const pending = pendingForField().find(
@@ -1909,6 +2039,7 @@ export const createPortalView = (options: {
         // A later cell can retire the lease after earlier cells were formatted.
         // Publish the detached table only while the whole render is still owned.
         if (!summaryIsCurrent()) return;
+        rowOpeners = openers;
         results.append(
             element(
                 'p',
@@ -1971,6 +2102,7 @@ export const createPortalView = (options: {
                 const owner = getCollection();
                 criteriaReadRequired = true;
                 readRequired = true;
+                options.onEditFrameChange?.();
                 next.disabled = true;
                 create.disabled = true;
                 const accepted = () =>
@@ -2002,6 +2134,7 @@ export const createPortalView = (options: {
                         !selectionAvailable() || creatingChildId() == null;
                     closeEditor();
                     renderRecords();
+                    options.onEditFrameChange?.();
                     if (!accepted()) return;
                     mountCriteriaEditors();
                     status(

@@ -61,27 +61,14 @@ const emphasis =
 function stripPortalCSVMarkup(text: string): string {
     const tokens = Array.from(text.matchAll(portalCSVMarkup));
     const followingClosers = new Map<string, number>();
-    const pairedKnownOpeners = new Set<number>();
-    // Claim known closers from the nearest eligible opener of the same name.
-    for (let index = tokens.length - 1; index >= 0; index--) {
-        const token = tokens[index];
-        const [, closing, opening, , selfClosing] = token;
-        const name = (closing ?? opening)?.toLowerCase();
-        if (!name) continue;
-        const closers = followingClosers.get(name) ?? 0;
-        if (closing) {
-            followingClosers.set(name, closers + 1);
-        } else if (
-            !selfClosing &&
-            closers > 0 &&
-            portalCSVTagNames.has(name) &&
-            !portalCSVVoidTags.has(name)
-        ) {
-            pairedKnownOpeners.add(token.index);
-            followingClosers.set(name, closers - 1);
-        }
+    for (const [, closing] of tokens) {
+        if (!closing) continue;
+        const name = closing.toLowerCase();
+        followingClosers.set(name, (followingClosers.get(name) ?? 0) + 1);
     }
 
+    const knownOpeners = new Map<string, number>();
+    const possibleComparisons = new Map<string, number[]>();
     const pending: { name: string; index: number }[] = [];
     const removed = new Set<number>();
     for (const token of tokens) {
@@ -92,20 +79,38 @@ function stripPortalCSVMarkup(text: string): string {
             continue;
         }
         if (portalCSVTagNames.has(name)) {
+            const openers = knownOpeners.get(name) ?? 0;
+            if (closing && !portalCSVVoidTags.has(name)) {
+                // Give unambiguous opens first claim on a closer. A weak
+                // opener inside a real tag may be a literal comparison.
+                if (openers > 0) {
+                    knownOpeners.set(name, openers - 1);
+                } else {
+                    const opener = possibleComparisons.get(name)?.pop();
+                    if (opener !== undefined) removed.add(opener);
+                }
+            }
             const end = token.index + tag.length;
             // A known non-void name with only bare attributes can be prose
             // when it has no closer and abuts identifier characters.
             const ambiguous =
                 opening &&
                 !portalCSVVoidTags.has(name) &&
-                !pairedKnownOpeners.has(token.index) &&
                 attributes.trim() !== '' &&
                 !attributes.includes('=') &&
                 /[\p{L}\p{M}\p{N}_]$/u.test(
                     text.slice(Math.max(0, token.index - 2), token.index)
                 ) &&
                 /^[\p{L}\p{M}\p{N}_]/u.test(text.slice(end, end + 2));
-            if (!ambiguous) removed.add(token.index);
+            if (ambiguous) {
+                const indices = possibleComparisons.get(name) ?? [];
+                indices.push(token.index);
+                possibleComparisons.set(name, indices);
+            } else {
+                removed.add(token.index);
+                if (opening && !portalCSVVoidTags.has(name))
+                    knownOpeners.set(name, openers + 1);
+            }
             continue;
         }
         if (closing) {
@@ -130,16 +135,67 @@ function stripPortalCSVMarkup(text: string): string {
     );
 }
 
+const portalCSVLinkLabel = /\[(?:\\.|[^[\]\\\n])*\]\(/g;
+const portalCSVAngleDestination = /<(?:\\.|[^<>\\\n])*>/y;
+const portalCSVLinkTail =
+    /(?:[ \t]+(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:\\.|[^()\\\n])*\)))?[ \t]*\)/y;
+const portalCSVInlineEvents = new RegExp(
+    [portalCSVMarkup.source, String.raw`\]\(`, '`+'].join('|'),
+    'gi'
+);
+const csvEscapedAt = (line: string, index: number): number => {
+    let start = index;
+    while (line[start - 1] === '\\') start--;
+    return (index - start) % 2;
+};
+
+function portalCSVLinkEnd(line: string, offset: number): number | undefined {
+    while (line[offset] === ' ' || line[offset] === '\t') offset++;
+    if (line[offset] === '<') {
+        portalCSVAngleDestination.lastIndex = offset;
+        if (!portalCSVAngleDestination.test(line)) return undefined;
+        offset = portalCSVAngleDestination.lastIndex;
+    } else {
+        let depth = 0;
+        for (; offset < line.length; offset++) {
+            const character = line[offset];
+            if (/\s/.test(character)) break;
+            if (character === '\\') {
+                offset++;
+            } else if (character === '(') {
+                depth++;
+            } else if (character === ')') {
+                if (depth === 0) break;
+                depth--;
+            } else if (character === '<' || character === '>') {
+                return undefined;
+            }
+        }
+        if (depth !== 0) return undefined;
+    }
+    portalCSVLinkTail.lastIndex = offset;
+    return portalCSVLinkTail.test(line)
+        ? portalCSVLinkTail.lastIndex
+        : undefined;
+}
+
 // Escape input markers, then hide only angles so the existing Markdown
 // handling of the rest of the code span still applies.
 function protectPortalCSVCodeAngles(line: string): string {
     line = line.replace(/\uE000/g, '\uE000\uE000');
-    const runs = Array.from(line.matchAll(/`+/g), (run) => {
-        let start = run.index;
-        while (line[start - 1] === '\\') start--;
-        const escaped = (run.index - start) % 2;
-        return { start: run.index, length: run[0].length, escaped };
-    });
+    const runs = Array.from(line.matchAll(/`+/g), (run) => ({
+        start: run.index,
+        length: run[0].length,
+        escaped: csvEscapedAt(line, run.index),
+    }));
+    if (runs.length < 2) return line;
+    const linkEnds = new Map<number, number>();
+    for (const label of line.matchAll(portalCSVLinkLabel)) {
+        if (csvEscapedAt(line, label.index)) continue;
+        const destination = label.index + label[0].length;
+        const end = portalCSVLinkEnd(line, destination);
+        if (end !== undefined) linkEnds.set(destination - 2, end);
+    }
     const nextRunOfLength = new Map<number, number>();
     const closers: (number | undefined)[] = [];
     for (let index = runs.length - 1; index >= 0; index--) {
@@ -150,7 +206,16 @@ function protectPortalCSVCodeAngles(line: string): string {
 
     let offset = 0;
     let protectedLine = '';
-    for (let index = 0; index < runs.length; index++) {
+    let index = 0;
+    const events = new RegExp(portalCSVInlineEvents);
+    for (let event = events.exec(line); event; event = events.exec(line)) {
+        if (event[0] === '](') {
+            events.lastIndex = linkEnds.get(event.index) ?? events.lastIndex;
+            continue;
+        }
+        // Outside a code span, complete markup consumes its attribute ticks.
+        if (event[0][0] !== '`') continue;
+        while (runs[index].start < event.index) index++;
         const closer = closers[index];
         if (closer === undefined) continue;
         const { start, length, escaped } = runs[index];
@@ -162,7 +227,10 @@ function protectPortalCSVCodeAngles(line: string): string {
                 angle === '<' ? '\uE000\uE001' : '\uE000\uE002'
             );
         offset = end.start + end.length;
-        index = closer;
+        // Once in code, the next matching raw run closes it, even inside
+        // text that would otherwise resemble a tag or link.
+        events.lastIndex = offset;
+        index = closer + 1;
     }
     return protectedLine + line.slice(offset);
 }

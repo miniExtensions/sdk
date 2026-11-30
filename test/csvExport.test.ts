@@ -426,6 +426,11 @@ it('keeps literal comparisons in default physical Portal Grid Rich Text CSV cell
         [compactOr, compactOr],
         [elapsed, elapsed],
         ['`' + elapsed + '`', elapsed],
+        [
+            '<span title="`">Open</span> and <span title="`">Close</span>',
+            'Open and Close',
+        ],
+        ["<time datetime='2026-11-30'>" + elapsed + '</time>', elapsed],
         ["<time datetime='2026-11-30'>Release</time>", 'Release'],
         ['A<input disabled>B', 'AB'],
         ['Alpha <https://example.com/path>Beta', 'Alpha Beta'],
@@ -465,6 +470,8 @@ it('keeps literal comparisons in default physical Portal Grid Rich Text CSV cell
             compact,
             compactOr,
             elapsed,
+            elapsed,
+            'Open and Close',
             elapsed,
             'Release',
             'AB',
@@ -573,6 +580,12 @@ it('keeps only tight unpaired bare-attribute non-void openers as literal compari
         ['A<input disabled>B', 'AB'],
         ['A<time or errors>B</time>', 'AB'],
         [
+            "<time datetime='2026-11-30'>elapsed<time or errors>limit</time>",
+            'elapsed<time or errors>limit',
+        ],
+        ['<time>Start<time hidden>Middle</time>End</time>', 'StartMiddleEnd'],
+        ['A<time>beforeB<time hidden>C</time>D</time>', 'AbeforeBCD'],
+        [
             "elapsed<time or errors>limit then <time datetime='2026-11-30'>Release</time>",
             'elapsed<time or errors>limit then Release',
         ],
@@ -584,6 +597,22 @@ it('keeps only tight unpaired bare-attribute non-void openers as literal compari
 it('keeps inline code angles literal while preserving CSV Markdown handling around them', () => {
     for (const [stored, expected] of [
         ['Use `<strong>Keep</strong>` now', 'Use <strong>Keep</strong> now'],
+        [
+            '<span title="`">Open</span> and <span title="`">Close</span>',
+            'Open and Close',
+        ],
+        [
+            'Use ``<span title="`">Keep</span>`` now',
+            'Use <span title="`">Keep</span> now',
+        ],
+        [
+            '[Use `<strong>`](https://example.com/a(b(c)) "`") and `<em>`',
+            '[Use <strong>](https://example.com/a(b(c)) "`") and <em>',
+        ],
+        [
+            '[Open](https://example.com "`") and `<strong>`',
+            '[Open](https://example.com "`") and <strong>',
+        ],
         [
             'Use ``<strong>a`b</strong>`` and **ready**',
             'Use <strong>a`b</strong> and ready',

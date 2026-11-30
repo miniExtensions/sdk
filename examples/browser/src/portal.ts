@@ -54,6 +54,7 @@ import { createLinkedPickerPresentation } from './linkedPickerPresentation.js';
 import {
     displayValue,
     mountBoundFormField,
+    readOnlyBarcodeText,
     type FieldControl,
 } from './fields.js';
 import type { ParentFormDraftScope } from './drafts.js';
@@ -1927,6 +1928,12 @@ export const createPortalView = (options: {
                                         : undefined;
                                 return typeof name === 'string' ? name : '';
                             }
+                            if (
+                                config.type === AirtableFieldType.BARCODE &&
+                                !recordField.isComputed &&
+                                !canInlineEdit
+                            )
+                                return readOnlyBarcodeText(value);
                             return displayValue(value);
                         },
                         () => {

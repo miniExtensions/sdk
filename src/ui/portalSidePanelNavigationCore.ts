@@ -40,10 +40,12 @@ type AttemptPresentation = {
 export function createSidePanelNavigationCore() {
     let pending: AbortController | null = null;
     return {
-        retire() {
+        retire(expected?: AbortSignal, beforeAbort?: () => void) {
             const retired = pending;
+            if (!retired || (expected && retired.signal !== expected)) return;
             pending = null;
-            retired?.abort();
+            beforeAbort?.();
+            retired.abort();
         },
         async activate(
             input: Omit<PortalSidePanelNavigationRequest, 'signal'>,

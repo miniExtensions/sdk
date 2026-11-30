@@ -351,6 +351,7 @@ type AdjacentLoad = {
     owner: PortalCollection;
     signal: AbortSignal;
     isCurrent(): boolean;
+    cancel(): void;
 };
 
 export type PortalEditNavigation = {
@@ -360,7 +361,8 @@ export type PortalEditNavigation = {
     isCurrent(request: PortalSidePanelNavigationRequest): boolean;
     open(
         request: PortalSidePanelNavigationRequest,
-        sourceCurrent: () => boolean
+        sourceCurrent: () => boolean,
+        cancel: () => void
     ): Promise<void>;
 };
 
@@ -949,7 +951,7 @@ export const createPortalView = (options: {
         return {
             frame,
             isCurrent,
-            async open(request, sourceCurrent) {
+            async open(request, sourceCurrent, cancel) {
                 const owner = collection;
                 const opener = rowOpeners.get(request.recordId);
                 const accepted = () =>
@@ -961,6 +963,7 @@ export const createPortalView = (options: {
                     owner,
                     signal: request.signal,
                     isCurrent: accepted,
+                    cancel,
                 });
             },
         };
@@ -1073,11 +1076,26 @@ export const createPortalView = (options: {
                     adjacent == null
                         ? signal
                         : AbortSignal.any([signal, adjacent.signal]);
+                // The shell can release its request before the transport settles.
+                // Retire only this navigation so the same panel can move again.
+                const cancelAdjacent = adjacent?.cancel;
+                if (cancelAdjacent)
+                    signal.addEventListener('abort', cancelAdjacent, {
+                        once: true,
+                    });
                 const loaded = creating
                     ? await client.loadExtension(plan.input, {
                           signal: fromOpening,
                       })
-                    : await loadPortalChildForm(plan, { signal: fromOpening });
+                    : await loadPortalChildForm(plan, {
+                          signal: fromOpening,
+                      }).finally(() => {
+                          if (cancelAdjacent)
+                              signal.removeEventListener(
+                                  'abort',
+                                  cancelAdjacent
+                              );
+                      });
                 if (!accepted()) return;
                 if (loaded.extensionScreen !== 'form_loaded')
                     throw new Error(

@@ -1235,7 +1235,8 @@ const renderForm = (page: FormLoadedResult): void => {
                     );
                 await adjacentEdit.open(
                     intent,
-                    () => isCurrent(intent) && held.draftCurrent()
+                    () => isCurrent(intent) && held.draftCurrent(),
+                    () => controls.cancel(intent)
                 );
             },
         };

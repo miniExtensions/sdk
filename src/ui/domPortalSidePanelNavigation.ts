@@ -12,6 +12,7 @@ export type DOMPortalSidePanelNavigation = {
         frame: PortalSidePanelNavigationFrame,
         host: PortalSidePanelNavigationHost
     ): void;
+    cancel(request: PortalSidePanelNavigationRequest): void;
     clear(): void;
     dispose(): void;
 };
@@ -163,6 +164,9 @@ export function createDOMPortalSidePanelNavigation({
                     next,
                     true
                 );
+        },
+        cancel(request) {
+            gate.retire(request.signal, focus.clear);
         },
         clear,
         dispose() {

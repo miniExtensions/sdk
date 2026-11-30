@@ -200,6 +200,61 @@ it('preserves a native Cancel focus and never redirects a pointer activation', a
     assert.equal(requests, 2);
 });
 
+it('cancels the exact read without releasing a successor on the same frame', async (test) => {
+    const f = fixture(test);
+    const first = defer<void>();
+    const second = defer<void>();
+    const requests: PortalSidePanelNavigationRequest[] = [];
+    const host: PortalSidePanelNavigationHost = {
+        isCurrent: () => true,
+        confirmDismissal: () => true,
+        async openAdjacent(request) {
+            requests.push(request);
+            if (request.type === 'next') {
+                await first.promise;
+            } else {
+                await second.promise;
+                assert(!request.signal.aborted);
+                f.mount(frame('A', null, 'B'), refuse, true);
+            }
+        },
+    };
+    f.mount(frame('B', 'A', 'C'), host);
+    const [previous, next] = f.arrows();
+    next.focus();
+    f.activate(next);
+    await flush();
+    const cancelled = requests[0];
+    assert(cancelled);
+    f.adapter.cancel(cancelled);
+    assert(cancelled.signal.aborted);
+    assert.deepEqual(f.arrows(), [previous, next]);
+
+    previous.focus();
+    f.activate(previous);
+    await flush();
+    const successor = requests[1];
+    assert(successor);
+    assert.deepEqual(
+        requests.map(({ recordId }) => recordId),
+        ['C', 'A']
+    );
+    f.adapter.cancel(cancelled);
+    first.resolve();
+    await flush();
+    assert(!successor.signal.aborted);
+    assert(f.document.activeElement === previous);
+    f.activate(previous);
+    await flush();
+    assert.equal(requests.length, 2);
+
+    second.resolve();
+    await flush();
+    assert(previous.disabled);
+    assert(f.document.activeElement === next);
+    assert.equal(f.submits(), 0);
+});
+
 it('rejects a stale press at a replacement frame and retires a held confirmation on clear', async (test) => {
     const f = fixture(test);
     const confirmation = defer<boolean>();

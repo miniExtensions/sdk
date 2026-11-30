@@ -350,7 +350,7 @@ export function CompleteRecordCommentsDialog(
             if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopImmediatePropagation();
-                dismiss.current();
+                if (!event.repeat) dismiss.current();
             } else if (event.key === 'Tab') {
                 const items = controls();
                 const first = items[0];

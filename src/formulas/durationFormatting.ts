@@ -29,6 +29,18 @@ export const getFormattedDuration = (
     const milliseconds = duration.asMilliseconds();
     const sign = milliseconds < 0 ? '-' : '';
     if (durationFormat === 'h:mm:ss.S') {
+        const nativeSeconds = Number(unformattedString);
+        if (Number.isSafeInteger(nativeSeconds)) {
+            // A whole-second clock can be exact even when total tenths are not.
+            const seconds = Math.abs(nativeSeconds);
+            const hours = Math.floor(seconds / 3600);
+            const minutes = Math.floor((seconds % 3600) / 60);
+            const hoursAndMinutes = hours
+                ? `${hours}:${String(minutes).padStart(2, '0')}`
+                : String(minutes);
+            const clockSeconds = String(seconds % 60).padStart(2, '0');
+            return `${sign}${hoursAndMinutes}:${clockSeconds}.0`;
+        }
         const tenths = Math.round(Math.abs(milliseconds) / 100);
         const wholeSeconds = Math.floor(tenths / 10);
         const clock = moment

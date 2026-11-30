@@ -256,7 +256,7 @@ export async function checkReadonlyPortalGridReactMatrix({
     const profiles = [];
     const componentCases = 24;
     const multipleSelectCellCases = 2;
-    const textCellCases = 6;
+    const textCellCases = 8;
     const multilineCellCases = 5;
     const emailCellCases = 6;
     const phoneCellCases = 2;

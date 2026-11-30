@@ -26,6 +26,7 @@ import {
     getPortalLinkedRecordFieldConfig,
     loadPortalChildForm,
     evaluatePortalViewAvailability,
+    formatPortalCSVExportCollaborator,
     type PortalCollection,
     type PortalCollectionSnapshot,
     type PortalCollectionCriteria,
@@ -34,6 +35,7 @@ import {
 import {
     formatAirtablePrimitive,
     getFormattedDuration,
+    getReadableStringFromAirtableValue,
 } from '@miniextensions/sdk/formulas';
 import {
     formatDateInputValue,
@@ -102,6 +104,24 @@ type DetailField = {
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value != null && !Array.isArray(value);
+
+const portalCollaboratorDisplayValue = (
+    value: AirtableValue
+): AirtableValue => {
+    if (!Array.isArray(value)) return value;
+    return value.map((person) => {
+        if (
+            isObject(person) &&
+            typeof person.id === 'string' &&
+            person.id !== '' &&
+            typeof person.name === 'string' &&
+            person.name !== '' &&
+            !('email' in person)
+        )
+            return { id: person.id, name: person.name, email: '' };
+        return person;
+    });
+};
 
 // Row display uses returned Detail policy; child settings only govern editing.
 // Keep native value access lazy so a concealed value is never formatted first.
@@ -1531,6 +1551,12 @@ export const createPortalView = (options: {
             };
             for (const column of columns) {
                 const recordField = column.airtableField;
+                const canInlineEdit =
+                    (layoutSetting('layout') ?? 'grid') === 'grid' &&
+                    allowEditing &&
+                    column.inlineEditable &&
+                    !recordField.isComputed &&
+                    layoutSetting('disableInlineEdit') !== true;
                 const cell = element(
                     'td',
                     portalCellSummary(
@@ -1634,6 +1660,33 @@ export const createPortalView = (options: {
                             }
                             if (
                                 config.type ===
+                                    AirtableFieldType.MULTIPLE_COLLABORATORS &&
+                                !recordField.isComputed &&
+                                !canInlineEdit
+                            ) {
+                                const team =
+                                    portalCollaboratorDisplayValue(value);
+                                // The Grid only shows collaborator labels for a nonblank native summary.
+                                const summary =
+                                    getReadableStringFromAirtableValue({
+                                        value: team,
+                                        airtableFieldConfig: config,
+                                        fieldName: recordField.name,
+                                        source: {
+                                            type: 'airtableMock',
+                                            linkedTableStates: {},
+                                        },
+                                    });
+                                if (summary === '') return '';
+                                return (
+                                    formatPortalCSVExportCollaborator({
+                                        field: { ...recordField, config },
+                                        value: team,
+                                    }) ?? ''
+                                );
+                            }
+                            if (
+                                config.type ===
                                     AirtableFieldType.SINGLE_COLLABORATOR &&
                                 !recordField.isComputed
                             ) {
@@ -1658,14 +1711,7 @@ export const createPortalView = (options: {
                         }
                     )
                 );
-                const gridMode = (layoutSetting('layout') ?? 'grid') === 'grid';
-                if (
-                    gridMode &&
-                    allowEditing &&
-                    column.inlineEditable &&
-                    !recordField.isComputed &&
-                    layoutSetting('disableInlineEdit') !== true
-                ) {
+                if (canInlineEdit) {
                     cell.append(
                         button('Edit cell', () => {
                             // Attachment entry carries a captured display policy.

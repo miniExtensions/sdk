@@ -399,12 +399,36 @@ export const prepareFormReviewRows = (
                     airtableFieldConfig: config,
                     fieldName: field.title,
                 });
-            } else {
+            } else if (
+                type === AirtableFieldType.NUMBER &&
+                hasMaskedValuePolicy(field.schema.miniExtConfig)
+            ) {
+                text = '••••••••';
+            } else if (
+                type === AirtableFieldType.NUMBER &&
+                config.type === AirtableFieldType.NUMBER &&
+                page.payload.hasParentExtension === false
+            ) {
+                const display = field.schema.miniExtConfig;
+                const separator =
+                    display != null && 'numberSeparator' in display
+                        ? display.numberSeparator
+                        : undefined;
+                const grouping =
+                    display != null && 'showThousandsSeparator' in display
+                        ? display.showThousandsSeparator
+                        : undefined;
                 text =
-                    type === AirtableFieldType.NUMBER &&
-                    hasMaskedValuePolicy(field.schema.miniExtConfig)
-                        ? '••••••••'
+                    separator != null || typeof grouping === 'boolean'
+                        ? formatNumberInputCompatibility(
+                              value,
+                              config,
+                              separator,
+                              grouping === true
+                          )
                         : String(value);
+            } else {
+                text = String(value);
             }
         } else if (type === AirtableFieldType.CHECKBOX) {
             if (typeof value !== 'boolean') unavailable();

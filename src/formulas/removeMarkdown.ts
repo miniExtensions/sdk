@@ -67,7 +67,7 @@ function stripPortalCSVMarkup(text: string): string {
     for (const token of tokens) {
         const [, closing, opening, selfClosing] = token;
         const name = (closing ?? opening)?.toLowerCase();
-        if (!name || portalCSVTagNames.has(name)) {
+        if (!name || selfClosing || portalCSVTagNames.has(name)) {
             removed.add(token.index);
             continue;
         }
@@ -81,7 +81,7 @@ function stripPortalCSVMarkup(text: string): string {
                 // Leave crossed or mismatched tags in the text.
                 pending.length = 0;
             }
-        } else if (!selfClosing && (followingClosers.get(name) ?? 0) > 0) {
+        } else if ((followingClosers.get(name) ?? 0) > 0) {
             // An unmatched operand cannot block a real enclosing pair.
             pending.push({ name, index: token.index });
         }

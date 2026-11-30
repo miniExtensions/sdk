@@ -4,6 +4,11 @@ import {
 } from './portalFilter.js';
 import { mountPortalSortEditor, type PortalSortEditor } from './portalSort.js';
 import {
+    portalDuplicateOpeningFields,
+    portalDuplicatePrefill,
+    type PortalDuplicatePrefill,
+} from './portalDuplicate.js';
+import {
     childQuerySnapshots,
     type ChildQuerySnapshots,
 } from './childQueries.js';
@@ -374,6 +379,13 @@ type AdjacentLoad = {
     cancel(): void;
 };
 
+type DuplicateLoad = {
+    owner: PortalCollection;
+    sourceRecordId: string;
+    prefill: PortalDuplicatePrefill;
+    isCurrent(): boolean;
+};
+
 export type PortalEditNavigation = {
     frame(
         sourceExtensionSessionId: string
@@ -391,6 +403,11 @@ export type PortalFormOpener = {
     canRestoreFocus?(): boolean;
     navigation?: PortalEditNavigation;
     arrivedFromAdjacent?: boolean;
+    duplicate?: {
+        sourceRecordId: string;
+        copiedFieldIds: readonly string[];
+        retainedFieldIds: readonly string[];
+    };
 };
 
 export const createPortalView = (options: {
@@ -620,6 +637,18 @@ export const createPortalView = (options: {
                           sameRecoveryRelationship(attempt.scope, scope) &&
                           attempt.acknowledgment === 'none'
                   );
+    };
+    const canDuplicate = (): boolean => {
+        const settings = config();
+        return (
+            (layoutSetting('layout') ?? 'grid') === 'grid' &&
+            selectedView()?.config?.disableEditingForCustomView !== true &&
+            settings?.hideViewButton !== true &&
+            settings?.allowDuplicatingRecords === true &&
+            configuredChildId(settings, false) != null &&
+            creatingChildId() != null &&
+            !pendingForField().some((attempt) => attempt.recordId == null)
+        );
     };
     const renderRecovery = (): void => {
         recoveryPanel.replaceChildren();
@@ -993,7 +1022,8 @@ export const createPortalView = (options: {
         recordId: string | null,
         candidate?: RecoveryAttempt,
         opener?: PortalFormOpener,
-        adjacent?: AdjacentLoad
+        adjacent?: AdjacentLoad,
+        duplicate?: DuplicateLoad
     ): Promise<void> => {
         if (!selectionAvailable()) {
             status(
@@ -1024,10 +1054,12 @@ export const createPortalView = (options: {
             (adjacent == null ? !card.isConnected : !adjacent.isCurrent())
         )
             return;
-        const before = adjacent?.owner ?? getCollection();
-        const prior = creating
-            ? pendingForField().find((attempt) => attempt.recordId == null)
-            : candidate;
+        if (duplicate && (!creating || !duplicate.isCurrent())) return;
+        const before = adjacent?.owner ?? duplicate?.owner ?? getCollection();
+        const prior =
+            creating && duplicate == null
+                ? pendingForField().find((attempt) => attempt.recordId == null)
+                : candidate;
         if (
             candidate != null &&
             (!data?.recordIds.includes(recordId!) ||
@@ -1068,8 +1100,13 @@ export const createPortalView = (options: {
                 ? 'Loading the create Form…'
                 : 'Loading the authorized record Form…',
             async ({ client, signal, current }) => {
-                const owner = adjacent?.owner ?? getCollection();
-                if (adjacent != null && !adjacent.isCurrent()) return;
+                const owner =
+                    adjacent?.owner ?? duplicate?.owner ?? getCollection();
+                if (
+                    (adjacent && !adjacent.isCurrent()) ||
+                    (duplicate && !duplicate.isCurrent())
+                )
+                    return;
                 retireCriteriaEditors();
                 clearCleanup();
                 const plan = owner.childFormRequest({
@@ -1082,15 +1119,42 @@ export const createPortalView = (options: {
                     clientTimeZone:
                         Intl.DateTimeFormat().resolvedOptions().timeZone,
                 });
+                const originalPrefill =
+                    plan.input.context.prefillDataForLinkedRecordsForm;
+                if (
+                    duplicate &&
+                    (!originalPrefill ||
+                        (originalPrefill.toLinkToParent
+                            ?.reversedFieldIdToPrefill ?? null) !==
+                            duplicate.prefill.reverseFieldId)
+                )
+                    return;
+                const prefill =
+                    duplicate && originalPrefill
+                        ? {
+                              ...originalPrefill,
+                              prefillQueryForChildExtension:
+                                  duplicate.prefill.query,
+                          }
+                        : originalPrefill;
+                const input = duplicate
+                    ? {
+                          ...plan.input,
+                          context: {
+                              ...plan.input.context,
+                              prefillDataForLinkedRecordsForm: prefill,
+                          },
+                      }
+                    : plan.input;
                 const dispatchedDynamic =
-                    plan.input.context.prefillDataForLinkedRecordsForm
-                        ?.prefillQueryForChildExtension;
+                    prefill?.prefillQueryForChildExtension;
                 const accepted = () =>
                     current() &&
                     selectionAvailable() &&
                     collection === owner &&
                     plan.isCurrent() &&
-                    (adjacent?.isCurrent() ?? true);
+                    (adjacent?.isCurrent() ?? true) &&
+                    (duplicate?.isCurrent() ?? true);
                 if (!accepted() || client !== options.client) return;
                 const fromOpening =
                     adjacent == null
@@ -1104,7 +1168,7 @@ export const createPortalView = (options: {
                         once: true,
                     });
                 const loaded = creating
-                    ? await client.loadExtension(plan.input, {
+                    ? await client.loadExtension(input, {
                           signal: fromOpening,
                       })
                     : await loadPortalChildForm(plan, {
@@ -1130,7 +1194,14 @@ export const createPortalView = (options: {
                           record.recordId !== recordId ||
                           record.tableId !==
                               plan.input.context
-                                  .linkedTableIdOfLinkedRecordField)
+                                  .linkedTableIdOfLinkedRecordField) ||
+                    (duplicate != null &&
+                        (loaded.workspaceId !== page.workspaceId ||
+                            loaded.payload.baseId !== page.payload.baseId ||
+                            loaded.payload.hasParentExtension !== true ||
+                            loaded.payload.publicFields.state.tableId !==
+                                plan.input.context
+                                    .linkedTableIdOfLinkedRecordField))
                 )
                     throw new Error(
                         'The child Form does not match this request.'
@@ -1166,7 +1237,11 @@ export const createPortalView = (options: {
                 opened = true;
                 options.openChild(
                     loaded,
-                    structuredClone(plan.saveContext),
+                    structuredClone(
+                        duplicate
+                            ? { ...plan.saveContext, prefillData: prefill }
+                            : plan.saveContext
+                    ),
                     structuredClone(plan.parent),
                     {
                         candidate,
@@ -1183,6 +1258,13 @@ export const createPortalView = (options: {
                                       ? undefined
                                       : editNavigation(recordId, childId),
                               arrivedFromAdjacent: adjacent != null,
+                              duplicate: duplicate && {
+                                  sourceRecordId: duplicate.sourceRecordId,
+                                  ...portalDuplicateOpeningFields(
+                                      duplicate.prefill,
+                                      loaded
+                                  ),
+                              },
                               canRestoreFocus: () =>
                                   plan.isCurrent() &&
                                   (opener.canRestoreFocus?.() ?? true),
@@ -1649,7 +1731,9 @@ export const createPortalView = (options: {
         const renderedSession = JSON.stringify(options.client.getSession());
         // Initial rows are detached while formatting, so their display lease
         // checks the accepted owner rather than row.isConnected.
-        const summaryIsCurrent = (): boolean => {
+        const summaryIsCurrent = (
+            includeCriteriaEditorEpoch = true
+        ): boolean => {
             const owner = options.getScope();
             return (
                 !destroyed &&
@@ -1662,7 +1746,8 @@ export const createPortalView = (options: {
                 (renderedCollection === null ||
                     renderedCollection.isCurrent()) &&
                 criteriaEpoch === renderedCriteriaEpoch &&
-                mountEpoch === renderedMountEpoch &&
+                (!includeCriteriaEditorEpoch ||
+                    mountEpoch === renderedMountEpoch) &&
                 JSON.stringify(options.client.getSession()) ===
                     renderedSession &&
                 fieldSelect.value === renderedFieldId &&
@@ -1910,6 +1995,61 @@ export const createPortalView = (options: {
                 };
                 openers.set(recordId, rowOpener);
                 controls.append(opener);
+            }
+            if (
+                canDuplicate() &&
+                renderedCollection &&
+                record.id === recordId
+            ) {
+                const prefill = portalDuplicatePrefill({
+                    columns,
+                    fields: state.airtableFields,
+                    record,
+                    reverseFieldId:
+                        getPortalLinkedRecordFieldConfig(field())?.options
+                            .inverseLinkFieldId ?? null,
+                });
+                if (prefill) {
+                    const ownsDuplicate = () =>
+                        rowIsCurrent() &&
+                        // Opening the child retires the criteria editors, while
+                        // this exact accepted row still owns the copy.
+                        summaryIsCurrent(false) &&
+                        !readRequired &&
+                        !needsRefresh &&
+                        canDuplicate() &&
+                        row.dataset.recordId === recordId &&
+                        card.contains(row) &&
+                        controls.parentElement === row &&
+                        duplicateButton.parentElement === controls;
+                    const customTitle =
+                        config()?.duplicateRecordButtonCustomTitle;
+                    const duplicateButton = button(
+                        typeof customTitle === 'string' &&
+                            customTitle.length > 0
+                            ? customTitle
+                            : 'Duplicate',
+                        () => {
+                            if (!ownsDuplicate()) return;
+                            void openChild(
+                                null,
+                                undefined,
+                                {
+                                    button: duplicateButton,
+                                    canRestoreFocus: ownsDuplicate,
+                                },
+                                undefined,
+                                {
+                                    owner: renderedCollection,
+                                    sourceRecordId: recordId,
+                                    prefill,
+                                    isCurrent: ownsDuplicate,
+                                }
+                            );
+                        }
+                    );
+                    controls.append(duplicateButton);
+                }
             }
             const pending = pendingForField().find(
                 (attempt) =>

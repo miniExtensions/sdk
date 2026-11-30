@@ -309,10 +309,22 @@ export class GeneralPasteHandlerExtension extends Extension {
                                         return true;
                                     }
                                 }
-                                toggleMark(link, { href: text })(
-                                    state,
-                                    dispatch
-                                );
+                                if (state.doc.rangeHasMark(from, to, link)) {
+                                    dispatch(
+                                        state.tr
+                                            .addMark(
+                                                from,
+                                                to,
+                                                link.create({ href: text })
+                                            )
+                                            .scrollIntoView()
+                                    );
+                                } else {
+                                    toggleMark(link, { href: text })(
+                                        state,
+                                        dispatch
+                                    );
+                                }
                                 return true;
                             }
 

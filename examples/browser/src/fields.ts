@@ -610,7 +610,8 @@ export function mountBoundFormField(
     address?: AddressFieldContext,
     beforeChange?: () => void,
     onError?: (error: unknown) => void,
-    directRootForm = false
+    directRootForm = false,
+    retainExpiredInput?: () => boolean
 ): FieldControl {
     const initial = binding.getSnapshot();
     if (binding.scalar || binding.date) {
@@ -683,11 +684,17 @@ export function mountBoundFormField(
             state.scalar?.valid === false || state.date?.valid === false;
         const render = () => {
             const state = binding.getSnapshot();
+            // The old wire snapshot no longer describes the mounted Edit.
+            // Keep the last visible input and its validity until dismissal.
+            const retainInput =
+                !state.canEdit && retainExpiredInput?.() === true;
+            node.inert = !state.canEdit;
+            input.disabled = !state.canEdit || state.date?.canEdit === false;
+            node.setAttribute('aria-busy', String(state.pending));
+            if (retainInput) return;
             if (state.scalar?.kind === 'number')
                 input.type = boundNumberInputType(state.field?.schema);
             node.hidden = state.visibility.type !== 'visible';
-            node.inert = !state.canEdit;
-            input.disabled = !state.canEdit || state.date?.canEdit === false;
             input.checked = state.scalar?.checked ?? false;
             const nextInput = state.date?.input ?? state.scalar?.input ?? '';
             // The binding can publish canonical text before restoring the draft.
@@ -697,7 +704,6 @@ export function mountBoundFormField(
             )
                 input.value = nextInput;
             input.setAttribute('aria-invalid', String(invalid(state)));
-            node.setAttribute('aria-busy', String(state.pending));
             status.textContent = fieldValidationText(state);
         };
         const stop = binding.subscribe(render);

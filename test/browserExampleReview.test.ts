@@ -8,6 +8,7 @@ import { createOwnedCompiler } from './ownedCompiler.js';
 import { Window } from 'happy-dom';
 import {
     AirtableFieldType,
+    type AirtableValue,
     type FormLoadedResult,
     type LoadExtensionInput,
     type PortalLoadedResult,
@@ -1665,6 +1666,176 @@ describe('actual browser starter prepared review', () => {
             form.payload.formRecord.data
         );
     });
+
+    const reviewBarcodeCases: {
+        label: string;
+        barcode: unknown;
+        outcome: 'omit' | 'show' | 'reject';
+    }[] = [
+        { label: 'empty object', barcode: {}, outcome: 'omit' },
+        { label: 'type only', barcode: { type: 'pdf417' }, outcome: 'omit' },
+        {
+            label: 'populated leading zeroes',
+            barcode: { text: '00001234', type: 'code128' },
+            outcome: 'show',
+        },
+        { label: 'null', barcode: null, outcome: 'omit' },
+        { label: 'empty string', barcode: '', outcome: 'omit' },
+        {
+            label: 'whitespace text',
+            barcode: { text: ' \t\n ', type: 'code128' },
+            outcome: 'omit',
+        },
+        {
+            label: 'numeric text',
+            barcode: { text: 1234, type: 'code128' },
+            outcome: 'reject',
+        },
+        {
+            label: 'numeric type with text',
+            barcode: { text: '00001234', type: 1234 },
+            outcome: 'reject',
+        },
+        {
+            label: 'numeric type only',
+            barcode: { type: 1234 },
+            outcome: 'reject',
+        },
+        { label: 'null type only', barcode: { type: null }, outcome: 'reject' },
+        {
+            label: 'unrelated key',
+            barcode: { type: 'pdf417', unexpected: '' },
+            outcome: 'reject',
+        },
+        { label: 'array', barcode: [], outcome: 'reject' },
+    ];
+    for (const { label, barcode, outcome } of reviewBarcodeCases) {
+        it(`reviews optional Barcode in a root Edit Form: ${label}`, async (test) => {
+            const form = reviewForm();
+            const urlId = 'fld_review_url';
+            const barcodeId = 'fld_review_barcode';
+            const editedUrl = 'https://visitor.example/order';
+            const url = scalarReviewSchema(urlId, 'URL', {
+                type: AirtableFieldType.URL,
+                options: null,
+            });
+            url.miniExtConfig = { readOnly: false };
+            form.payload.fieldIdsToSchemas[urlId] = url;
+            const barcodeSchema = scalarReviewSchema(barcodeId, 'Barcode', {
+                type: AirtableFieldType.BARCODE,
+                options: null,
+            });
+            barcodeSchema.miniExtConfig = {
+                readOnly: true,
+                hideFieldIfEmpty: false,
+            };
+            form.payload.fieldIdsToSchemas[barcodeId] = barcodeSchema;
+            form.payload.fieldIdsInForm = ['fld_title', urlId, barcodeId];
+            form.payload.formRecord = {
+                type: 'edit',
+                recordId: 'record_review_barcode',
+                tableId: 'table_review_barcode',
+                data: {
+                    fld_title: null,
+                    [urlId]: 'https://original.example/order',
+                    // The synthetic transport also exercises malformed native data.
+                    [barcodeId]: barcode as AirtableValue,
+                    fld_hidden_native: ['record_retained'],
+                },
+            };
+            const fixture = await mount(test, form);
+            const document = fixture.window.document;
+            const barcodeControl = document.querySelector(
+                `[data-field-id="${barcodeId}"]`
+            );
+            assert.ok(
+                barcodeControl instanceof fixture.window.HTMLTextAreaElement
+            );
+            assert.equal(barcodeControl.readOnly, true);
+            const originalBarcodeDisplay = barcodeControl.value;
+            fixture.edit(urlId, editedUrl);
+            const status = document.getElementById('status');
+            assert.ok(status);
+            const submit = async () => {
+                fixture.submit();
+                await waitFor(
+                    () =>
+                        document.querySelector('dialog[open]') !== null ||
+                        status.classList.contains('error')
+                );
+                return document.querySelector('dialog[open]');
+            };
+
+            if (outcome === 'reject') {
+                assert.equal(await submit(), null);
+                assert.match(
+                    status.textContent ?? '',
+                    /^Review is unavailable/
+                );
+                assert.equal(fixture.field(urlId).value, editedUrl);
+                assert.equal(fixture.saves.length, 0);
+                assert.equal(fixture.loads(), 1);
+                return;
+            }
+
+            const openReview = async () => {
+                const dialog = await submit();
+                assert.ok(
+                    dialog instanceof fixture.window.HTMLDialogElement,
+                    status.textContent ?? undefined
+                );
+                return dialog;
+            };
+            const assertRows = (
+                dialog: Awaited<ReturnType<typeof openReview>>
+            ) => {
+                assert.deepEqual(
+                    Array.from(
+                        dialog.querySelectorAll('[data-review-field-id]'),
+                        (row) => [
+                            row.getAttribute('data-review-field-id'),
+                            row.nextElementSibling?.textContent,
+                        ]
+                    ),
+                    outcome === 'show'
+                        ? [
+                              [urlId, editedUrl],
+                              [barcodeId, '00001234'],
+                          ]
+                        : [[urlId, editedUrl]]
+                );
+                assert.equal(fixture.saves.length, 0);
+            };
+            const firstReview = await openReview();
+            assertRows(firstReview);
+            fixture.button('Edit', firstReview).click();
+            await waitFor(() => document.querySelector('dialog[open]') == null);
+            assert.equal(fixture.saves.length, 0);
+            assert.equal(fixture.field(urlId).value, editedUrl);
+            assert.equal(barcodeControl.value, originalBarcodeDisplay);
+
+            const secondReview = await openReview();
+            assertRows(secondReview);
+            fixture.button('Confirm', secondReview).click();
+            await waitFor(
+                () =>
+                    fixture.saves.length === 1 &&
+                    document
+                        .getElementById('screen')
+                        ?.getAttribute('aria-busy') === 'false'
+            );
+            assert.deepEqual(fixture.saves[0]?.formRecord, {
+                ...form.payload.formRecord,
+                data: { ...form.payload.formRecord.data, [urlId]: editedUrl },
+            });
+            assert.deepEqual(fixture.saves[0]?.formFieldIdsWithUnsavedChanges, [
+                urlId,
+            ]);
+            assert.equal(fixture.saves[0]?.context.type, 'direct-url');
+            assert.equal(fixture.saves.length, 1);
+            assert.equal(fixture.loads(), 1);
+        });
+    }
 
     it('reviews canonical whitespace across every bounded scalar family without changing native edit Save data', async (test) => {
         const form = reviewForm();

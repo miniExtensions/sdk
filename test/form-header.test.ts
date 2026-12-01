@@ -41,6 +41,23 @@ const formulaField: AirtableField = {
         options: { isValid: true, result: textField.config },
     },
 };
+const multipleSelectConfig = {
+    type: AirtableFieldType.MULTIPLE_SELECTS,
+    options: {
+        choices: [
+            { id: 'optA', name: 'West' },
+            { id: 'optB', name: 'East' },
+        ],
+    },
+} satisfies AirtableField['config'];
+const choiceFormula: AirtableField = {
+    ...formulaField,
+    name: 'Service regions',
+    config: {
+        type: AirtableFieldType.FORMULA,
+        options: { isValid: true, result: multipleSelectConfig },
+    },
+};
 const richTextField: AirtableField = {
     id: 'fld_rich_text_header',
     name: 'Rich Text title',
@@ -209,6 +226,71 @@ describe('complete Form display source selection', () => {
                 'Extension'
             ),
             '#123 alert'
+        );
+    });
+
+    it('formats a Multiple Select Formula title as a full collection', () => {
+        for (const [value, expected] of [
+            [['West', 'East', 'West'], 'West, East, West'],
+            [['East', 'West'], 'East, West'],
+            [[], ''],
+            [['#ERROR!', '**Remote**', 'West'], '#ERROR!, Remote, West'],
+        ] as const) {
+            assert.equal(
+                resolveFormHeaderTitle(
+                    fieldSource([...value], choiceFormula),
+                    'Requests'
+                ),
+                expected
+            );
+        }
+        assert.equal(
+            resolveFormHeaderTitle(
+                fieldSource(['West', 'East', 'West'], {
+                    ...choiceFormula,
+                    config: multipleSelectConfig,
+                }),
+                'Requests'
+            ),
+            'West, East, West'
+        );
+    });
+
+    it('preserves validation and native faults for a Multiple Select Formula title', () => {
+        const fault = { error: '#ERROR!' };
+        for (const value of [fault, [fault]]) {
+            assert.equal(
+                resolveFormHeaderTitle(
+                    fieldSource(value, choiceFormula),
+                    'Requests'
+                ),
+                '#ERROR!'
+            );
+        }
+        const invalid: AirtableField = {
+            ...choiceFormula,
+            config: {
+                type: AirtableFieldType.FORMULA,
+                options: { isValid: false },
+            },
+        };
+        assert.equal(
+            resolveFormHeaderTitle(fieldSource(['West'], invalid), 'Requests'),
+            ''
+        );
+        assert.throws(
+            () =>
+                resolveFormHeaderTitle(
+                    fieldSource(
+                        [{ name: 'West' }] as unknown as AirtableValue,
+                        choiceFormula
+                    ),
+                    'Requests'
+                ),
+            {
+                message:
+                    'Expected Service regions to be a array, but found object.',
+            }
         );
     });
 

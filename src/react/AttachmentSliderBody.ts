@@ -16,7 +16,10 @@ import {
     type AttachmentPreviewLabels,
 } from './AttachmentPreview.js';
 import { AttachmentSliderNavigation } from './AttachmentSliderNavigation.js';
-import { AttachmentSliderThumbnailRail } from './AttachmentSliderThumbnailRail.js';
+import {
+    AttachmentSliderThumbnailRail,
+    type AttachmentSliderThumbnailRailProps,
+} from './AttachmentSliderThumbnailRail.js';
 
 export type AttachmentSliderBodyRow = AttachmentPreviewSource & {
     readonly id?: string | null;
@@ -27,7 +30,11 @@ export type AttachmentSliderBodyProps = {
     rows: readonly AttachmentSliderBodyRow[];
     currentIndex: number;
     setCurrentIndex: Dispatch<SetStateAction<number>>;
-    labels: AttachmentPreviewLabels & { previous: string; next: string };
+    labels: AttachmentPreviewLabels &
+        Pick<AttachmentSliderThumbnailRailProps, 'formatThumbnailLabel'> & {
+            previous: string;
+            next: string;
+        };
     presentationOwner?: { isCurrent(): boolean };
     navigationOwner?: string;
     covered?: boolean;
@@ -379,6 +386,7 @@ export function AttachmentSliderBody({
                 })),
                 selectedIndex: currentIndex,
                 onSelect: selectAttachment,
+                formatThumbnailLabel: labels.formatThumbnailLabel,
             })
         ),
     });

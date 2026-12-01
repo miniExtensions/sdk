@@ -30,6 +30,7 @@ import {
     hasMaskedValuePolicy,
     numericInputType,
 } from './privacy.js';
+import { ratingColors, ratingPaths } from './ratingPresentation.js';
 
 /** Raw backend text is presentation data only for a current, public field. */
 export const canPresentFieldValidation = (
@@ -824,6 +825,134 @@ const readOnlyCurrencyText = (
         : `${symbol}${amount}`;
 };
 
+const readOnlyRatingOptions = (schema: RuntimeFieldSchema) => {
+    const { airtableField, fieldType, miniExtConfig } = schema;
+    if (
+        fieldType !== AirtableFieldType.RATING ||
+        airtableField.config.type !== AirtableFieldType.RATING ||
+        airtableField.isComputed !== false ||
+        miniExtConfig == null ||
+        !('readOnly' in miniExtConfig) ||
+        miniExtConfig.readOnly !== true ||
+        hasMaskedValuePolicy(miniExtConfig)
+    )
+        return;
+    const options = airtableField.config.options;
+    if (
+        Number.isInteger(options.max) &&
+        options.max >= 1 &&
+        options.max <= 10 &&
+        Object.hasOwn(ratingPaths, options.icon)
+    )
+        return options;
+};
+
+const mountReadOnlyRating = (
+    binding: FormFieldBinding,
+    fieldId: string
+): FieldControl => {
+    const node = element('div');
+    const title = element('div', '', 'starter-readonly-rating-title');
+    const scale = element('div', '', 'starter-readonly-rating');
+    scale.dataset.fieldId = fieldId;
+    const status = element('p', '', 'field-hint');
+    status.setAttribute('role', 'status');
+    node.append(title, scale, status);
+    let lastScale: string | undefined;
+    let destroyed = false;
+    const clear = () => {
+        node.hidden = true;
+        title.textContent = '';
+        scale.removeAttribute('role');
+        scale.removeAttribute('aria-label');
+        scale.replaceChildren();
+        status.textContent = '';
+        lastScale = undefined;
+    };
+    const render = (state: FormFieldSnapshot) => {
+        if (destroyed) return;
+        const field = state.field;
+        const options =
+            !state.retired &&
+            state.readOnly &&
+            !state.canEdit &&
+            state.visibility.type === 'visible' &&
+            field?.fieldId === fieldId &&
+            field.fieldType === AirtableFieldType.RATING &&
+            field.schema.airtableField.id === fieldId
+                ? readOnlyRatingOptions(field.schema)
+                : undefined;
+        node.setAttribute('aria-busy', String(state.pending));
+        if (!options || !field) {
+            clear();
+            return;
+        }
+        node.hidden = false;
+        title.textContent = field.title;
+        status.textContent = fieldValidationText(state);
+        const { value } = state;
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+            scale.removeAttribute('role');
+            scale.removeAttribute('aria-label');
+            title.removeAttribute('aria-hidden');
+            scale.textContent = 'No Value';
+            lastScale = undefined;
+            return;
+        }
+        const { icon, color, max } = options;
+        title.setAttribute('aria-hidden', 'true');
+        scale.setAttribute('role', 'img');
+        scale.setAttribute(
+            'aria-label',
+            `${field.title}: ${value} out of ${max}`
+        );
+        const key = `${icon}/${color}/${max}/${value}`;
+        if (key === lastScale) return;
+        lastScale = key;
+        const fill = Object.hasOwn(ratingColors, color)
+            ? ratingColors[color]!
+            : 'gray';
+        const svgNamespace = 'http://www.w3.org/2000/svg';
+        scale.replaceChildren(
+            ...Array.from({ length: max }, (_, index) => {
+                const svg = document.createElementNS(svgNamespace, 'svg');
+                svg.setAttribute('viewBox', '0 0 18 18');
+                svg.setAttribute('aria-hidden', 'true');
+                svg.setAttribute('focusable', 'false');
+                const path = document.createElementNS(svgNamespace, 'path');
+                path.setAttribute('fill-rule', 'evenodd');
+                path.setAttribute(
+                    'fill',
+                    index + 1 <= value ? fill : '#e5e7eb'
+                );
+                path.setAttribute('d', ratingPaths[icon]);
+                svg.append(path);
+                return svg;
+            })
+        );
+    };
+    const stop = binding.subscribe(render);
+    return {
+        node,
+        editable: false,
+        read() {
+            const state = binding.getSnapshot();
+            if (state.scalar?.valid === false)
+                throw new Error(
+                    'This field needs a valid value before saving.'
+                );
+            return state.value ?? null;
+        },
+        write: () => render(binding.getSnapshot()),
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            clear();
+        },
+    };
+};
+
 /** Stock renderer for a caller-owned binding; unmount leaves draft/model ownership intact. */
 export function mountBoundFormField(
     binding: FormFieldBinding,
@@ -834,10 +963,18 @@ export function mountBoundFormField(
     onError?: (error: unknown) => void,
     directRootForm = false,
     retainExpiredInput?: () => boolean,
-    formLanguage?: FormLoadedResult['language']
+    formLanguage?: FormLoadedResult['language'],
+    existingRecord = false
 ): FieldControl {
     const initial = binding.getSnapshot();
     if (binding.scalar || binding.date) {
+        if (
+            directRootForm &&
+            existingRecord &&
+            initial.readOnly &&
+            readOnlyRatingOptions(schema)
+        )
+            return mountReadOnlyRating(binding, schema.airtableField.id);
         const node = element('div');
         const input = element('input');
         const status = element('p', '', 'field-hint');

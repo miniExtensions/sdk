@@ -209,6 +209,45 @@ function addCurrencyAnswer(form, { id, name, value, options, config }) {
     form.payload.formRecord.data[id] = value;
 }
 
+const rootRating = {
+    id: 'fld_review_readonly_rating',
+    name: 'Rating',
+    value: 3,
+    icon: 'heart',
+    color: 'redBright',
+    max: 5,
+};
+const alternateRating = {
+    id: 'fld_review_rating_flag',
+    name: 'Other rating',
+    value: 2,
+    icon: 'flag',
+    color: 'blueBright',
+    max: 3,
+};
+const editableRatingId = 'fld_review_rating_editable';
+const maskedRatingId = 'fld_review_rating_masked';
+const hiddenRatingId = 'fld_review_rating_hidden';
+
+function addRatingAnswer(form, { id, name, value, icon, color, max, config }) {
+    const schema = {
+        fieldType: 'rating',
+        airtableField: {
+            id,
+            name,
+            description: null,
+            isComputed: false,
+            isPrimaryField: false,
+            config: { type: 'rating', options: { icon, color, max } },
+        },
+        miniExtConfig: { readOnly: true, ...config },
+    };
+    form.payload.fieldIdsInForm.push(id);
+    form.payload.fieldIdsToSchemas[id] = schema;
+    form.payload.fieldNamesToSchemas[name] = schema;
+    form.payload.formRecord.data[id] = value;
+}
+
 /** Exact installed package + copied complete starter, with synthetic transport. */
 export async function checkBrowserReviewExample({
     consumerDirectory,
@@ -228,6 +267,14 @@ export async function checkBrowserReviewExample({
         );
     const require = createRequire(import.meta.url);
     const { Window } = require(happyDomModulePath);
+    const { ratingPaths } = await import(
+        pathToFileURL(
+            join(
+                consumer,
+                'node_modules/@miniextensions/sdk/dist/esm/react/ratingPresentation.js'
+            )
+        ).href
+    );
     const outfile = join(consumer, '.generated/review-main-checks.mjs');
     const bundled = await build({
         absWorkingDir: consumer,
@@ -414,6 +461,11 @@ export async function checkBrowserReviewExample({
             for (const id of linkedFixture.ids)
                 form.payload.fieldIdsToSchemas[id].miniExtConfig.required =
                     false;
+            if (scenario === 'linked-create-null')
+                addRatingAnswer(form, {
+                    ...rootRating,
+                    config: { allowPrefillingDisabledField: true },
+                });
         }
         if (scenario === 'empty-multi-selection')
             form.payload.formRecord.data.fld_review_multi = [];
@@ -586,6 +638,31 @@ export async function checkBrowserReviewExample({
                         ...answer.config,
                     },
                 });
+            addRatingAnswer(form, rootRating);
+            addRatingAnswer(form, alternateRating);
+            addRatingAnswer(form, {
+                ...rootRating,
+                id: editableRatingId,
+                name: 'Editable rating',
+                config: { readOnly: false },
+            });
+            addRatingAnswer(form, {
+                ...rootRating,
+                id: maskedRatingId,
+                name: 'Masked rating',
+                config: { obscurePassword: true },
+            });
+            const condition = structuredClone(
+                form.payload.fieldIdsToSchemas.fld_review_conditional
+                    .miniExtConfig.conditionalFields
+            );
+            condition.conditions[0].setting.value = false;
+            addRatingAnswer(form, {
+                ...rootRating,
+                id: hiddenRatingId,
+                name: 'Hidden rating',
+                config: { conditionalFields: condition },
+            });
         }
         if (durationMode) setDurationReviewAnswers(form, durationMode);
         const initial = structuredClone(form.payload.formRecord.data);
@@ -964,6 +1041,12 @@ export async function checkBrowserReviewExample({
                 );
                 assert.equal(linkedCalls.length, 0);
             } else if (scenario.startsWith('linked-create-')) {
+                if (scenario === 'linked-create-null') {
+                    const createRating = field(rootRating.id);
+                    assert.ok(createRating instanceof window.HTMLInputElement);
+                    assert.equal(createRating.disabled, true);
+                    assert.equal(createRating.value, '3');
+                }
                 let dialog = await open();
                 for (const id of linkedFixture.ids)
                     assert.equal(
@@ -1623,11 +1706,73 @@ export async function checkBrowserReviewExample({
                 const originalCurrencyInputs = rootCurrency
                     ? rootCurrencyAnswers.map(({ id }) => field(id))
                     : [];
-                if (rootCurrency)
+                const readRating = ({ id, name, value, icon, max }, color) => {
+                    const rating = field(id);
+                    const label = `${name}: ${value} out of ${max}`;
+                    assert.equal(rating.getAttribute('role'), 'img');
+                    assert.equal(rating.getAttribute('aria-label'), label);
+                    assert.equal(rating.closest('[hidden], [inert]'), null);
+                    assert.equal(rating.hasAttribute('tabindex'), false);
+                    assert.equal(rating.querySelector('input, button'), null);
+                    const glyphs = [...rating.querySelectorAll('svg')];
+                    assert.equal(glyphs.length, max);
+                    const fills = glyphs.map((glyph) => {
+                        const path = glyph.querySelector('path');
+                        assert.equal(glyph.getAttribute('aria-hidden'), 'true');
+                        assert.equal(path.getAttribute('d'), ratingPaths[icon]);
+                        return path.getAttribute('fill')?.toUpperCase();
+                    });
+                    assert.deepEqual(
+                        fills,
+                        Array.from({ length: max }, (_, index) =>
+                            index < value ? color : '#E5E7EB'
+                        )
+                    );
+                    return { label, fills };
+                };
+                const readRatings = () => [
+                    readRating(rootRating, '#DC043B'),
+                    readRating(alternateRating, '#166EE1'),
+                ];
+                let mountedRatings;
+                let retiredRatings = [];
+                if (rootCurrency) {
+                    mountedRatings = readRatings();
+                    retiredRatings = [
+                        field(rootRating.id),
+                        field(alternateRating.id),
+                    ];
+                    const editable = field(editableRatingId);
+                    assert.ok(editable instanceof window.HTMLInputElement);
+                    assert.equal(editable.disabled, false);
+                    assert.equal(editable.value, '3');
+                    const masked = field(maskedRatingId);
+                    assert.ok(masked instanceof window.HTMLInputElement);
+                    assert.equal(masked.disabled, true);
+                    const hidden = field(hiddenRatingId);
+                    assert.ok(hidden.closest('[hidden]'));
+                    assert.equal(hidden.hasAttribute('aria-label'), false);
+                    assert.equal(hidden.querySelector('svg'), null);
+                    const [rating] = retiredRatings;
+                    const before = document.activeElement;
+                    let submits = 0;
+                    const countSubmit = () => submits++;
+                    const form = rating.closest('form');
+                    form.addEventListener('submit', countSubmit);
+                    const target = rating.querySelectorAll('svg')[4];
+                    for (const type of ['mouseover', 'click'])
+                        target.dispatchEvent(
+                            new window.MouseEvent(type, { bubbles: true })
+                        );
+                    form.removeEventListener('submit', countSubmit);
+                    assert.equal(submits, 0);
+                    assert.equal(document.activeElement, before);
+                    assert.deepEqual(readRatings(), mountedRatings);
                     assert.deepEqual(
                         fixture.state.calls.map(({ route }) => route),
                         ['fetchExtensionForEndUser']
                     );
+                }
                 const dialog = await open();
                 // Resolve the decision first, then change the actual starter
                 // in the same turn before its await continuation dispatches.
@@ -1695,6 +1840,12 @@ export async function checkBrowserReviewExample({
                         )
                     );
                     assert.deepEqual(readCurrencyInputs(), initialCurrency);
+                    for (const retired of retiredRatings) {
+                        assert.equal(retired.isConnected, false);
+                        assert.equal(retired.hasAttribute('aria-label'), false);
+                        assert.equal(retired.querySelector('svg'), null);
+                    }
+                    assert.deepEqual(readRatings(), mountedRatings);
                     edit('fld_review_title', currencyTitleEdit);
                     assert.equal(
                         field('fld_review_title').value,
@@ -1770,6 +1921,19 @@ export async function checkBrowserReviewExample({
                                         saved.formRecord.data[id],
                                     ])
                                 ),
+                                dirty: saved.formFieldIdsWithUnsavedChanges,
+                                routes,
+                            })
+                    );
+                    console.log(
+                        '[packed root form rating] ' +
+                            JSON.stringify({
+                                mounted: mountedRatings,
+                                staleGlyphsCleared: true,
+                                savedRating:
+                                    saved.formRecord.data[rootRating.id],
+                                savedAlternate:
+                                    saved.formRecord.data[alternateRating.id],
                                 dirty: saved.formFieldIdsWithUnsavedChanges,
                                 routes,
                             })

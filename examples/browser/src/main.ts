@@ -1875,7 +1875,8 @@ const renderForm = (page: FormLoadedResult): void => {
                             ownsRetainedPanelDraft() &&
                             !ownsForm() &&
                             editedFields.has(fieldId),
-                        page.language
+                        page.language,
+                        page.payload.formRecord.type === 'edit'
                     );
         controls.set(fieldId, control);
         if (manualPages) {

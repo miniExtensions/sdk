@@ -85,6 +85,22 @@ label {
     margin: 0.2em 0 0;
     padding: 0;
 }
+.starter-readonly-rating-title {
+    margin-bottom: 6px;
+    font-size: 14px;
+    font-weight: 600;
+}
+.starter-readonly-rating {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+}
+.starter-readonly-rating svg {
+    display: block;
+    flex: none;
+    width: 24px;
+    height: 24px;
+}
 .starter-readonly-url-title {
     font-size: 14px;
     font-weight: 600;

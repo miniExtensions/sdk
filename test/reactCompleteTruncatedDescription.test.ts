@@ -256,8 +256,11 @@ it('removes only clipped interactive content from focus until expansion', async 
         h(CompleteTruncatedDescription, {
             html: [
                 '<p><a href="https://example.com/visible">Visible link</a></p>',
+                '<iframe title="Visible" src="https://example.com/visible-frame"></iframe>',
+                '<iframe title="Intersecting" src="https://example.com/intersecting-frame"></iframe>',
                 '<p>Middle content</p>',
                 '<p><a href="https://example.com/clipped">Clipped link</a></p>',
+                '<iframe title="Clipped" src="https://example.com/clipped-frame"></iframe>',
             ].join(''),
         })
     );
@@ -271,20 +274,39 @@ it('removes only clipped interactive content from focus until expansion', async 
     );
     assert.ok(visibleLink);
     assert.ok(clippedLink);
+    const frames = [...content.querySelectorAll('iframe')];
+    assert.equal(frames.length, 3);
+    const [visibleFrame, intersectingFrame, clippedFrame] = frames;
+    assert.ok(visibleFrame && intersectingFrame && clippedFrame);
     defineRect(content, { bottom: 72, height: 72 });
     defineRect(visibleLink, { bottom: 24, height: 16 });
     defineRect(clippedLink, { bottom: 120, height: 16 });
+    defineRect(visibleFrame, { bottom: 48, height: 24 });
+    defineRect(intersectingFrame, { bottom: 88, height: 40 });
+    defineRect(clippedFrame, { bottom: 104, height: 32 });
+    const attributes = () =>
+        [
+            visibleLink,
+            visibleFrame,
+            intersectingFrame,
+            clippedLink,
+            clippedFrame,
+        ].map((node) => [
+            node.getAttribute('tabindex'),
+            node.getAttribute('aria-hidden'),
+        ]);
+    const original = [null, null];
+    const clipped = ['-1', 'true'];
+    const collapsed = [original, original, original, clipped, clipped];
     await f.resize();
-    assert.equal(visibleLink.getAttribute('tabindex'), null);
-    assert.equal(visibleLink.getAttribute('aria-hidden'), null);
-    assert.equal(clippedLink.getAttribute('tabindex'), '-1');
-    assert.equal(clippedLink.getAttribute('aria-hidden'), 'true');
+    assert.deepEqual(attributes(), collapsed);
     await f.click(readMore);
-    assert.equal(clippedLink.getAttribute('tabindex'), null);
-    assert.equal(clippedLink.getAttribute('aria-hidden'), null);
+    assert.deepEqual(
+        attributes(),
+        Array.from({ length: 5 }, () => original)
+    );
     await f.click(toggle(f, 'Show less'));
-    assert.equal(clippedLink.getAttribute('tabindex'), '-1');
-    assert.equal(clippedLink.getAttribute('aria-hidden'), 'true');
+    assert.deepEqual(attributes(), collapsed);
 });
 
 it('recomputes disclosure availability after layout changes without trapping expanded content', async (t) => {

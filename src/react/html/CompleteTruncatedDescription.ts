@@ -100,7 +100,7 @@ type InteractiveAttributes = {
 };
 
 const interactiveSelector =
-    'a[href], button, input, select, textarea, [tabindex]';
+    'a[href], button, input, select, textarea, iframe, [tabindex]';
 
 export function CompleteTruncatedDescription({
     html,
@@ -186,7 +186,11 @@ export function CompleteTruncatedDescription({
 
         for (const element of interactiveElements) {
             const elementBounds = element.getBoundingClientRect();
-            const isClipped = elementBounds.bottom > viewportBounds.bottom;
+            // A partially visible frame may still expose an inner control.
+            const isClipped =
+                element.localName === 'iframe'
+                    ? elementBounds.top >= viewportBounds.bottom
+                    : elementBounds.bottom > viewportBounds.bottom;
             if (!isClipped) {
                 restoreInteractiveElement(element);
                 continue;

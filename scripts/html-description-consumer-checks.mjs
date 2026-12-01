@@ -388,6 +388,8 @@ export function checkHTMLDescriptionReactMatrix({
 }
 
 export const htmlDescriptionBrowserImagePath = '/html-description-owned.svg';
+export const htmlDescriptionFrameOrigin =
+    'https://description-frame.example.invalid';
 export const htmlDescriptionBrowserImageSource =
     '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="160"><rect width="80" height="160" fill="#93c5fd"/></svg>';
 
@@ -535,6 +537,9 @@ body {font-family:Arial,sans-serif;font-size:16px;line-height:24px;margin:16px;c
 .description-host[data-text-spacing="normal"] .mx-sdk-quill__editor > p {line-height:24px}
 .description-host[data-text-spacing="increased"] .mx-sdk-quill__editor > p {line-height:32px}
 .fixture-controls {display:flex;gap:12px;margin:12px 0}
+#visible-frame, #intersecting-frame, #clipped-frame, #authored-frame {display:block;width:180px;height:30px;border:0}
+#visible-frame {height:23px}
+#intersecting-frame {height:56px}
 #unrelated {padding:13px;font-size:17px;line-height:25px;white-space:normal}
 `;
 
@@ -652,6 +657,269 @@ window.__htmlFixture = {
 root = createRoot(document.getElementById('root'));
 void publish();
 `;
+
+export async function checkClippedDescriptionFrames({ page, evidence }) {
+    const ids = [
+        'visible-frame',
+        'intersecting-frame',
+        'clipped-frame',
+        'authored-frame',
+    ];
+    const urls = new Map(
+        ids.map((id) => [htmlDescriptionFrameOrigin + '/' + id, id])
+    );
+    const matchesFrame = (url) => urls.has(url.href);
+    const fulfilled = [];
+    const serveFrame = async (route) => {
+        const request = route.request();
+        assert.equal(request.method(), 'GET');
+        const id = urls.get(request.url());
+        fulfilled.push(id);
+        await route.fulfill({
+            contentType: 'text/html',
+            body: `<!doctype html><html lang="en"><body style="margin:0"><button style="display:block;height:18px">${id} control</button></body></html>`,
+        });
+    };
+    const frame = (id, attributes = '') =>
+        `<iframe id="${id}" title="${id}" src="${htmlDescriptionFrameOrigin}/${id}" ${attributes}></iframe>`;
+    const markup =
+        '<p><a id="above-frame-link" href="#owned">Visible link</a></p>' +
+        frame(ids[0]) +
+        frame(ids[1]) +
+        '<p>Spacer</p>'.repeat(8) +
+        '<p><a id="below-frame-link" href="#owned">Clipped link</a></p>' +
+        frame(ids[2]) +
+        frame(ids[3], 'tabindex="-2" aria-hidden="false"');
+    const toggle = page.locator('.mx-sdk-description__toggle');
+    const adjacent = page.locator('#adjacent');
+    const control = (id) =>
+        page
+            .frameLocator('#' + id)
+            .getByRole('button', { name: id + ' control' });
+    const trace = [];
+    let detached;
+    const cdp = await page.context().newCDPSession(page);
+    await page.route(matchesFrame, serveFrame);
+    try {
+        await page.evaluate(
+            (html) => window.__htmlFixture.reset({ html }),
+            markup
+        );
+        for (const id of ids) await control(id).waitFor({ state: 'attached' });
+        await adjacent.fill('Keep unsaved frame draft');
+        const frameHandles = await page
+            .locator('.mx-sdk-description iframe')
+            .elementHandles();
+        assert.equal(frameHandles.length, ids.length);
+        const readFrame = (node) => ({
+            id: node.id,
+            title: node.title,
+            connected: node.isConnected,
+            attributes: [
+                'tabindex',
+                'aria-hidden',
+                'src',
+                'sandbox',
+                'loading',
+                'referrerpolicy',
+            ].map((attribute) => node.getAttribute(attribute)),
+            top: node.getBoundingClientRect().top,
+            bottom: node.getBoundingClientRect().bottom,
+        });
+        const accessibility = async () => {
+            const { root } = await cdp.send('DOM.getDocument');
+            const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+            return Object.fromEntries(
+                await Promise.all(
+                    ids.map(async (id) => {
+                        const { nodeId } = await cdp.send('DOM.querySelector', {
+                            nodeId: root.nodeId,
+                            selector: '#' + id,
+                        });
+                        const { node } = await cdp.send('DOM.describeNode', {
+                            nodeId,
+                        });
+                        const exposed = nodes.find(
+                            (entry) =>
+                                entry.backendDOMNodeId === node.backendNodeId &&
+                                !entry.ignored
+                        );
+                        return [
+                            id,
+                            exposed
+                                ? {
+                                      role: exposed.role?.value,
+                                      name: exposed.name?.value,
+                                  }
+                                : null,
+                        ];
+                    })
+                )
+            );
+        };
+        const traverse = async (from, key, to) => {
+            await page.locator('#' + from).focus();
+            const visited = [];
+            for (let count = 0; count < 9; count++) {
+                await page.keyboard.press(key);
+                const target = await page.evaluate(() => {
+                    const active = document.activeElement;
+                    return active?.matches('.mx-sdk-description__toggle')
+                        ? 'toggle'
+                        : active?.id || active?.tagName;
+                });
+                const inner = ids.includes(target)
+                    ? await control(target).evaluate(
+                          (node) => node.ownerDocument.activeElement === node
+                      )
+                    : null;
+                visited.push({ target, inner });
+                if (target === to) break;
+            }
+            return visited;
+        };
+        for (const state of ['collapsed', 'expanded', 'recollapsed']) {
+            if (state !== 'collapsed') await toggle.click();
+            const expanded = state === 'expanded';
+            await page.waitForFunction(
+                (value) =>
+                    document
+                        .querySelector('.mx-sdk-description__toggle')
+                        ?.getAttribute('aria-expanded') === value,
+                String(expanded)
+            );
+            const cutoff = await page
+                .locator('.mx-sdk-description__viewport')
+                .evaluate((node) => node.getBoundingClientRect().bottom);
+            const frames = await Promise.all(
+                frameHandles.map((handle) => handle.evaluate(readFrame))
+            );
+            const innerBottom = await control(ids[1]).evaluate(
+                (node) => node.getBoundingClientRect().bottom
+            );
+            const ax = await accessibility();
+            const forward = await traverse('before', 'Tab', 'after');
+            const reverse = await traverse('after', 'Shift+Tab', 'before');
+            const outcome = await page.evaluate(() =>
+                window.__nativeProbe.snapshot()
+            );
+            trace.push({
+                state,
+                cutoff,
+                frames,
+                innerBottom,
+                ax,
+                forward,
+                reverse,
+                adjacent: outcome.adjacent,
+                requests: outcome.requests,
+                submits: outcome.submits,
+                errors: outcome.errors,
+            });
+        }
+        await page.evaluate(() =>
+            window.__htmlFixture.update({ visible: false })
+        );
+        detached = await Promise.all(
+            frameHandles.map((handle) => handle.evaluate(readFrame))
+        );
+        assert.equal(
+            await page.locator('.mx-sdk-description iframe').count(),
+            0
+        );
+    } finally {
+        try {
+            await page.evaluate(() =>
+                window.__htmlFixture.update({ visible: false })
+            );
+            await adjacent.fill('Keep draft');
+        } finally {
+            await page.unroute(matchesFrame, serveFrame);
+            await cdp.detach();
+            Object.assign(evidence, { trace, detached, fulfilled });
+        }
+    }
+
+    const originals = [
+        [null, null],
+        [null, null],
+        [null, null],
+        ['-2', 'false'],
+    ];
+    const collapsed = [
+        originals[0],
+        originals[1],
+        ['-1', 'true'],
+        ['-1', 'true'],
+    ];
+    const sandbox =
+        'allow-downloads allow-forms allow-popups allow-presentation allow-same-origin allow-scripts';
+    for (const phase of trace) {
+        const open = phase.state === 'expanded';
+        assert.deepEqual(
+            phase.frames.map((item) => item.attributes.slice(0, 2)),
+            open ? originals : collapsed
+        );
+        for (const [index, item] of phase.frames.entries()) {
+            const id = ids[index];
+            assert.equal(item.connected, true);
+            assert.equal(item.title, id);
+            assert.deepEqual(item.attributes.slice(2), [
+                htmlDescriptionFrameOrigin + '/' + id,
+                sandbox,
+                'lazy',
+                'no-referrer',
+            ]);
+            assert.equal(
+                phase.ax[id] != null,
+                open || index < 2,
+                id + ' ' + phase.state
+            );
+        }
+        if (!open) {
+            assert(phase.frames[0].bottom <= phase.cutoff);
+            assert(phase.frames[1].top + phase.innerBottom <= phase.cutoff);
+            assert(phase.frames[1].bottom > phase.cutoff);
+            assert(phase.frames[2].top >= phase.cutoff);
+        }
+        const order = [
+            'above-frame-link',
+            ids[0],
+            ids[1],
+            ...(open ? ['below-frame-link', ids[2]] : []),
+            'toggle',
+        ];
+        const visits = (targets) =>
+            targets.map((target) => ({
+                target,
+                inner: ids.includes(target) ? true : null,
+            }));
+        assert.deepEqual(
+            phase.forward,
+            visits([...order, 'after']),
+            phase.state
+        );
+        assert.deepEqual(
+            phase.reverse,
+            visits([...order].reverse().concat('before')),
+            phase.state
+        );
+        assert.equal(phase.adjacent, 'Keep unsaved frame draft');
+        assert.deepEqual(
+            [phase.requests, phase.submits, phase.errors],
+            [0, 0, []]
+        );
+    }
+    assert.deepEqual(
+        detached.map((item) => item.connected),
+        ids.map(() => false)
+    );
+    assert.deepEqual(
+        detached.map((item) => item.attributes.slice(0, 2)),
+        originals
+    );
+    assert.deepEqual([...fulfilled].sort(), [...ids].sort());
+}
 
 export async function checkHTMLDescriptionBrowser({ page, evidence }) {
     await page.waitForFunction(
@@ -959,6 +1227,12 @@ export async function checkHTMLDescriptionBrowser({ page, evidence }) {
     ]);
     await check(
         'real Tab clipping and exact original attributes restore on expand and cleanup'
+    );
+
+    evidence.frames = {};
+    await checkClippedDescriptionFrames({ page, evidence: evidence.frames });
+    await check(
+        'real frame Tab traversal and Chromium accessibility on disclosure'
     );
 
     for (const html of ['<p>Everything fits.</p>', '<p><br></p>', '<p> </p>']) {
@@ -1319,7 +1593,7 @@ export async function checkHTMLDescriptionBrowser({ page, evidence }) {
     );
     assert.equal(final.htmlRef, null);
     assert.equal(final.quillRef, null);
-    assert.equal(groups.length, 13);
+    assert.equal(groups.length, 14);
     Object.assign(evidence, {
         groups,
         containment,
@@ -1330,7 +1604,7 @@ export async function checkHTMLDescriptionBrowser({ page, evidence }) {
         restored,
         imageLayout,
         ownedImage: htmlDescriptionBrowserImagePath,
-        scope: 'Actual candidate public HTML components/CSS and private browser purifier in ordinary Chromium. One fixed owned image request; no provider/Form persistence or editor-runtime coexistence claim.',
+        scope: 'Candidate public HTML components, CSS and private browser purifier in Chromium. The fixture serves an owned image and fulfills four exact synthetic frame documents locally.',
         cleanup:
             'Existing shared harness owns page/context/browser/server. No foreign purifier hooks are removed.',
     });

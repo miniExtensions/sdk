@@ -254,6 +254,26 @@ const hasInlineBlockingConfig = (
                 config.filterLinkedRecordsToggle !== false) &&
             config.filterLinkedRecordsConditionFields != null));
 
+const canShowCheckboxButtonCaption = (
+    displayConfig: Record<string, unknown>,
+    checked: boolean
+): boolean => {
+    const conditions = displayConfig.conditionalFields;
+    const optionConditions = displayConfig.conditionsForOptions;
+    return (
+        !displayConfig.enableCalendlyIntegration &&
+        !displayConfig.readOnly &&
+        // Native treats an unset or unchecked Checkbox as empty.
+        (displayConfig.hideFieldIfEmpty !== true || checked) &&
+        (conditions == null ||
+            (isObject(conditions) && Array.isArray(conditions.conditions))) &&
+        (optionConditions == null || Array.isArray(optionConditions)) &&
+        !hasInlineBlockingConfig(
+            displayConfig as RuntimeFieldSchema['miniExtConfig']
+        )
+    );
+};
+
 const customViews = (
     page: PortalLoadedResult,
     fieldId: string
@@ -1927,6 +1947,29 @@ export const createPortalView = (options: {
                                         ? value.name
                                         : undefined;
                                 return typeof name === 'string' ? name : '';
+                            }
+                            const displayConfig = column.displayConfig;
+                            if (
+                                config.type === AirtableFieldType.CHECKBOX &&
+                                canInlineEdit &&
+                                directRelationship() &&
+                                (value == null || typeof value === 'boolean') &&
+                                isObject(displayConfig) &&
+                                displayConfig.checkboxStyle === 'button' &&
+                                canShowCheckboxButtonCaption(
+                                    displayConfig,
+                                    value === true
+                                )
+                            ) {
+                                const checked = value === true;
+                                const label = checked
+                                    ? displayConfig.checkedStateLabel
+                                    : displayConfig.uncheckedStateLabel;
+                                return (
+                                    (typeof label === 'string' &&
+                                        label.trim()) ||
+                                    String(checked)
+                                );
                             }
                             if (
                                 config.type === AirtableFieldType.BARCODE &&

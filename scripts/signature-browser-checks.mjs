@@ -9,21 +9,31 @@ import { build } from 'esbuild';
 import { assertBrowserInputs } from './package-checks.mjs';
 
 const fixture = String.raw`
-const stats={stores:[],rasters:[],writes:[],releases:[],recoveries:[],submits:0};
-const hiddenDraw=new URLSearchParams(location.search).has('hiddenDraw');
+const stats={stores:[],rasters:[],writes:[],releases:[],recoveries:[],submits:0,appendAttempts:0,tabClicks:[]};
+const params=new URLSearchParams(location.search);
+const hiddenDraw=params.has('hiddenDraw');
+const methodTabs=params.has('methodTabs');
 let patch,resolveReceipt,referenceRef,adapterRef,capturedRaster,adapterEmpty=true;let canonical={owner:'A',value:hiddenDraw?[]:[{id:'old',url:'https://example.invalid/old'}]};
 const all={allowTypedSignature:true,allowDrawnSignature:true,allowUploadedSignature:true};
+const withoutDraw={allowTypedSignature:true,allowDrawnSignature:false,allowUploadedSignature:true};
 const attachment={id:null,url:'https://example.invalid/signature.png',filename:'signature.png',type:'image/png'};
 function App(){referenceRef=React.useRef();adapterRef=React.useRef();const [state,setState]=React.useState({owner:'A',config:hiddenDraw?{allowDrawnSignature:true}:all,value:canonical.value,mounted:true});
 patch=next=>{Object.assign(canonical,next);flushSync(()=>setState(old=>({...old,...next})));};
 const storage={async store(file,authority){stats.stores.push({name:file.name,type:file.type,size:file.size,authority});
 const image=await createImageBitmap(file);const c=document.createElement('canvas');c.width=image.width;c.height=image.height;const ctx=c.getContext('2d');ctx.drawImage(image,0,0);image.close();capturedRaster=c;const pixels=ctx.getImageData(0,0,c.width,c.height).data;let painted=0,transparent=0;for(let i=0;i<pixels.length;i+=4){if(pixels[i+3]===0)transparent++;if(pixels[i]<128&&pixels[i+3]>0)painted++;}stats.rasters.push({width:c.width,height:c.height,corner:[...pixels.slice(0,4)],painted,transparent});
 return new Promise(resolve=>{resolveReceipt=()=>resolve({attachment,release:async()=>{stats.releases.push(authority.operationId);return 'released';}});});}};
-return h('form',{onSubmit:e=>{e.preventDefault();stats.submits++;throw Error('Signature submitted form');}},
-h('section',{id:'first',hidden:hiddenDraw},state.mounted&&h(SignatureField,{id:'first-canvas',ownerIdentity:state.owner,value:state.value,config:state.config,storage,onRecovery:r=>stats.recoveries.push(r.phase),appendCurrent(request){if(canonical.owner!==request.ownerIdentity)return 'retired';canonical.value=canonical.value.concat(request.attachment);stats.writes.push([...canonical.value]);flushSync(()=>setState(old=>({...old,value:canonical.value})));return 'appended';}})),
+return h('form',{onSubmit:e=>{e.preventDefault();stats.submits++;throw Error('Signature submitted form');},onClick:methodTabs?e=>{
+const tab=e.target.closest('[role=tab]');
+if(tab)stats.tabClicks.push({field:tab.closest('section').id,method:tab.textContent,detail:e.detail,trusted:e.isTrusted});
+}:undefined},
+h('section',{id:'first',hidden:hiddenDraw},
+methodTabs&&h('button',{type:'button'},'Before first signature'),
+state.mounted&&h(SignatureField,{id:'first-canvas',ownerIdentity:state.owner,value:state.value,config:state.config,storage,onRecovery:r=>stats.recoveries.push(r.phase),appendCurrent(request){stats.appendAttempts++;if(canonical.owner!==request.ownerIdentity)return 'retired';canonical.value=canonical.value.concat(request.attachment);stats.writes.push([...canonical.value]);flushSync(()=>setState(old=>({...old,value:canonical.value})));return 'appended';}})),
 withReference&&h('section',{id:'adapter-reference'},h(SignatureCanvas,{ref:adapterRef,id:'adapter-canvas',label:'Adapter reference',onDraft:empty=>{adapterEmpty=empty;}})),
 withReference&&h('section',{id:'wrapper-reference'},h(ReferencePad,{ref:referenceRef,canvasProps:{className:'mx-sdk-signature-canvas'}})),
-h('section',{id:'second'},h(SignatureField,{id:'second-canvas',ownerIdentity:'independent',value:[],storage,onRecovery:r=>stats.recoveries.push(r.phase),appendCurrent(){throw Error('Second canvas unexpectedly appended');}})));
+h('section',{id:'second'},
+methodTabs&&h('button',{type:'button'},'Before second signature'),
+h(SignatureField,{id:'second-canvas',ownerIdentity:'independent',value:[],config:methodTabs?withoutDraw:undefined,storage,onRecovery:r=>stats.recoveries.push(r.phase),appendCurrent(){stats.appendAttempts++;throw Error('Second canvas unexpectedly appended');}})));
 }
 const root=createRoot(document.querySelector('main'));root.render(h(React.StrictMode,null,h(App)));
 window.signatureProof={snapshot:()=>JSON.parse(JSON.stringify(stats)),raster:()=>capturedRaster,patch:next=>patch(next),resolve:()=>resolveReceipt(),destroy:()=>root.unmount(),parity:()=>({adapter:adapterRef.current.toDataURL(),wrapper:referenceRef.current.toDataURL(),adapterEmpty,wrapperEmpty:referenceRef.current.isEmpty()})};
@@ -327,6 +337,179 @@ async function checkSignatureTabs(page, field, width) {
     );
 }
 
+async function checkSignatureKeyboard(page) {
+    const first = page.locator('#first');
+    const second = page.locator('#second');
+    const tab = (field, name) => field.getByRole('tab', { name, exact: true });
+    const before = (field, position) =>
+        field.getByRole('button', { name: `Before ${position} signature` });
+    const press = async (key, target) => {
+        await page.keyboard.press(key);
+        assert.equal(
+            await target.evaluate((node) => node === document.activeElement),
+            true,
+            `${key} must focus ${target}`
+        );
+    };
+    const assertMethod = async (field, method, tabStop = method) => {
+        const selected = field.getByRole('tab', { selected: true });
+        assert.equal(await selected.count(), 1);
+        assert.equal(await selected.textContent(), method);
+        assert.deepEqual(
+            await field
+                .getByRole('tab')
+                .evaluateAll((tabs) =>
+                    tabs
+                        .filter((tab) => tab.tabIndex === 0)
+                        .map((tab) => tab.textContent)
+                ),
+            [tabStop]
+        );
+        assert.equal(await field.getByRole('tabpanel').count(), 1);
+        const panel = field.getByRole('tabpanel', {
+            name: method,
+            exact: true,
+        });
+        assert.equal(await panel.isVisible(), true);
+        assert.equal(
+            await panel.getAttribute('id'),
+            await selected.getAttribute('aria-controls')
+        );
+        return panel;
+    };
+    const assertLinks = async (field, methods) => {
+        const tabs = field
+            .getByRole('tablist', {
+                name: 'Signature method',
+                exact: true,
+            })
+            .getByRole('tab');
+        assert.deepEqual(await tabs.allTextContents(), methods);
+        const links = await tabs.evaluateAll((buttons) =>
+            buttons.map((button) => {
+                const field = button.closest('section');
+                const panelId = button.getAttribute('aria-controls');
+                const panel = document.getElementById(panelId);
+                return {
+                    tabId: button.id,
+                    panelId,
+                    button:
+                        button.tagName === 'BUTTON' &&
+                        button.type === 'button' &&
+                        !button.disabled,
+                    linked:
+                        button.id !== '' &&
+                        field.contains(panel) &&
+                        panel.getAttribute('role') === 'tabpanel' &&
+                        panel.getAttribute('aria-labelledby') === button.id,
+                };
+            })
+        );
+        for (const link of links) {
+            assert.equal(link.button, true);
+            assert.equal(link.linked, true);
+        }
+        return links.flatMap(({ tabId, panelId }) => [tabId, panelId]);
+    };
+
+    const type = tab(first, 'Type');
+    const draw = tab(first, 'Draw');
+    const upload = tab(first, 'Upload');
+    const typed = first.getByRole('textbox', { name: 'Type your name here' });
+    const picker = first.locator('input[type="file"]');
+    await before(first, 'first').click();
+    await press('Tab', type);
+    await typed.fill('Kept while exploring');
+    await press('Shift+Tab', type);
+    await press('ArrowLeft', upload);
+    await assertMethod(first, 'Type', 'Upload');
+    await press('ArrowRight', type);
+    await press('ArrowRight', draw);
+    await assertMethod(first, 'Type', 'Draw');
+    await press('Tab', typed);
+    assert.equal(await typed.inputValue(), 'Kept while exploring');
+    await assertMethod(first, 'Type');
+
+    const ids = [
+        ...(await assertLinks(first, ['Type', 'Draw', 'Upload'])),
+        ...(await assertLinks(second, ['Type', 'Upload'])),
+    ];
+    assert.equal(new Set(ids).size, ids.length);
+
+    await press('Shift+Tab', type);
+    await press('ArrowLeft', upload);
+    await press('Enter', upload);
+    await assertMethod(first, 'Upload');
+    await press('ArrowRight', type);
+    await assertMethod(first, 'Upload', 'Type');
+    await press('Tab', picker);
+    await assertMethod(first, 'Upload');
+    await press('Shift+Tab', upload);
+
+    await press('ArrowLeft', draw);
+    await press('Space', draw);
+    const drawPanel = await assertMethod(first, 'Draw');
+    assert.equal(await drawPanel.locator('canvas').isVisible(), true);
+    await press('ArrowLeft', type);
+    await assertMethod(first, 'Draw', 'Type');
+    await press('Tab', drawPanel);
+    await assertMethod(first, 'Draw');
+    await press('Shift+Tab', draw);
+
+    await type.click();
+    await assertMethod(first, 'Type');
+    const secondType = tab(second, 'Type');
+    const secondUpload = tab(second, 'Upload');
+    await before(second, 'second').click();
+    await press('Tab', secondType);
+    await press('ArrowRight', secondUpload);
+    await assertMethod(second, 'Type', 'Upload');
+    await press('ArrowRight', secondType);
+    await press('ArrowLeft', secondUpload);
+    await press('Enter', secondUpload);
+    await assertMethod(second, 'Upload');
+    await assertMethod(first, 'Type');
+
+    await page.evaluate(() =>
+        window.signatureProof.patch({
+            config: {
+                allowDrawnSignature: false,
+                allowUploadedSignature: true,
+            },
+        })
+    );
+    assert.equal(await first.getByRole('tablist').count(), 0);
+    assert.equal(await first.getByRole('tabpanel').count(), 0);
+    await before(first, 'first').click();
+    await press('Tab', picker);
+    await assertMethod(second, 'Upload');
+
+    const stats = await page.evaluate(() => window.signatureProof.snapshot());
+    const { tabClicks } = stats;
+    assert.deepEqual(tabClicks, [
+        { field: 'first', method: 'Upload', detail: 0, trusted: true },
+        { field: 'first', method: 'Draw', detail: 0, trusted: true },
+        { field: 'first', method: 'Type', detail: 1, trusted: true },
+        { field: 'second', method: 'Upload', detail: 0, trusted: true },
+    ]);
+    const operations = {
+        stores: stats.stores.length,
+        appendAttempts: stats.appendAttempts,
+        appends: stats.writes.length,
+        recoveries: stats.recoveries.length,
+        submits: stats.submits,
+    };
+    assert.deepEqual(operations, {
+        stores: 0,
+        appendAttempts: 0,
+        appends: 0,
+        recoveries: 0,
+        submits: 0,
+    });
+    await page.evaluate(() => window.signatureProof.destroy());
+    return { tabClicks, ...operations };
+}
+
 /** Real raster, pointer, DPR, resize, and retired-engine isolation on packed bytes. */
 export async function checkSignatureBrowser({
     browser,
@@ -484,10 +667,12 @@ export async function checkSignatureBrowser({
                         tabPage.locator('#first'),
                         tabWidth
                     );
+                    await tabPage.goto(`${origin}/?methodTabs`);
                     evidence.results.push({
                         ratio,
                         tabWidth,
                         methodTabs: 'passed',
+                        keyboard: await checkSignatureKeyboard(tabPage),
                     });
                 } finally {
                     await tabPage.close();

@@ -59,6 +59,32 @@ label {
     font-size: 14px;
     font-weight: 600;
 }
+.starter-single-select-list {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+.starter-single-select-list > legend {
+    margin-bottom: 6px;
+    padding: 0;
+    font-size: 14px;
+    font-weight: 600;
+}
+.starter-single-select-list > label {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: 8px;
+    font-weight: 400;
+    overflow-wrap: anywhere;
+}
+.starter-single-select-list input[type='radio'] {
+    width: auto;
+    margin: 0.2em 0 0;
+    padding: 0;
+}
 .starter-readonly-url-title {
     font-size: 14px;
     font-weight: 600;

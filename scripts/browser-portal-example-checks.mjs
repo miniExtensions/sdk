@@ -1885,8 +1885,15 @@ export async function checkBrowserPortalExample({
         );
 
         await check(
-            'installed starter row summaries use both mask flags across native types and refuse malformed display flags without writes',
+            'installed starter row summaries preserve masks and allow only admitted read-only Website links without writes',
             async () => {
+                const address = 'https://example.com/project-website';
+                const caption = 'Open project website';
+                const websiteButton = {
+                    readOnly: true,
+                    displayAsButton: true,
+                    validUrlButtonLabel: caption,
+                };
                 const cases = [
                     {
                         config: { obscurePassword: true },
@@ -1949,35 +1956,107 @@ export async function checkBrowserPortalExample({
                         numeric: true,
                         expected: '42',
                     },
+                    {
+                        config: {
+                            ...websiteButton,
+                            validUrlButtonLabel: `  ${caption}  `,
+                        },
+                        value: address,
+                        website: true,
+                        href: address,
+                        expected: caption,
+                        refresh: true,
+                    },
+                    {
+                        config: { ...websiteButton, validUrlButtonLabel: ' ' },
+                        value: address,
+                        website: true,
+                        href: address,
+                        expected: 'Open link',
+                    },
+                    {
+                        config: { readOnly: true, displayAsButton: true },
+                        language: 'fr',
+                        value: address,
+                        website: true,
+                        href: address,
+                        expected: 'Ouvrir le lien',
+                    },
+                    {
+                        config: { readOnly: true },
+                        value: address,
+                        website: true,
+                        expected: address,
+                    },
+                    {
+                        config: { ...websiteButton, obscurePassword: true },
+                        value: address,
+                        website: true,
+                        expected: '••••••••',
+                    },
+                    {
+                        config: websiteButton,
+                        value: 'not a website',
+                        website: true,
+                        expected: 'Value unavailable',
+                    },
                 ];
                 for (const example of cases) {
                     const portal = editablePortal();
+                    if (example.language !== undefined)
+                        portal.language = example.language;
                     const detail =
                         portal.payload.linkedRecordFieldIdToDetailFields
                             .fld_children[0];
                     detail.miniExtConfig = example.config;
+                    const fieldType = example.website
+                        ? 'url'
+                        : example.numeric
+                          ? 'number'
+                          : 'singleLineText';
                     detail.childFormField = {
                         idOrName: { type: 'id', id: 'fld_title' },
                         config: {
-                            type: example.numeric ? 'number' : 'singleLineText',
-                            config: {},
+                            type: fieldType,
+                            config: example.website ? { readOnly: true } : {},
                         },
                     };
                     const loaded = page([record('rec_one', example.value, 0)]);
                     if (example.numeric)
                         loaded.tableIdsToLinkedTableStates.tbl_children.airtableFields[0].config =
                             { type: 'number', options: { precision: 0 } };
+                    if (example.website)
+                        loaded.tableIdsToLinkedTableStates.tbl_children.airtableFields[0].config =
+                            { type: 'url', options: null };
                     const untouched = structuredClone({ portal, loaded });
+                    let listReads = 0;
                     const h = await mount({
                         portal,
-                        handlers: { list: () => loaded },
+                        handlers: {
+                            list: () => {
+                                if (++listReads === 2 && example.refresh)
+                                    throw new Error(
+                                        'Synthetic failed Portal refresh'
+                                    );
+                                return loaded;
+                            },
+                        },
                     });
                     await h.click('Load records');
                     const cell = h.view.node.querySelector('tbody td');
                     assert.equal(
                         cell.textContent,
-                        `${example.expected}Edit cell`
+                        example.website
+                            ? example.expected
+                            : `${example.expected}Edit cell`
                     );
+                    const link = cell.querySelector('a[href]');
+                    if (example.href) {
+                        assert.equal(link.getAttribute('href'), example.href);
+                        assert.equal(link.target, '_blank');
+                        assert.equal(link.rel, 'noopener noreferrer');
+                        assert.equal(link.tabIndex, 0);
+                    } else assert.equal(link, null);
                     assert.equal(cell.title, '');
                     if (example.value === 'Private text')
                         assert.equal(
@@ -1994,6 +2073,37 @@ export async function checkBrowserPortalExample({
                         'Display must preserve native values and child configuration.'
                     );
                     assert.deepEqual(h.failures, []);
+                    if (example.refresh) {
+                        await h.click('Load records');
+                        assert.equal(h.failures.length, 1);
+                        assert.equal(
+                            h.failures[0].message,
+                            'Synthetic failed Portal refresh'
+                        );
+                        assert.equal(link.isConnected, true);
+                        assert.equal(link.getAttribute('href'), null);
+                        assert.equal(link.getAttribute('tabindex'), null);
+                        assert.equal(link.inert, true);
+                        assert.equal(cell.querySelector('a[href]'), null);
+                        await h.click('Load records');
+                        const fresh =
+                            h.view.node.querySelector('tbody td a[href]');
+                        assert.ok(fresh && fresh !== link);
+                        assert.equal(fresh.textContent, example.expected);
+                        assert.equal(fresh.getAttribute('href'), example.href);
+                        assert.equal(fresh.inert, false);
+                        assert.equal(fresh.tabIndex, 0);
+                        assert.equal(link.isConnected, false);
+                        assert.equal(link.getAttribute('href'), null);
+                        assert.equal(h.failures.length, 1);
+                        assert.deepEqual(
+                            h.calls.map(({ operation }) => operation),
+                            ['list', 'list', 'list']
+                        );
+                        assert.deepEqual(h.handoffs, []);
+                        assert.deepEqual(h.networkAttempts, []);
+                        assert.deepEqual({ portal, loaded }, untouched);
+                    }
                     await h.dispose();
                 }
             }

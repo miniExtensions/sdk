@@ -1887,3 +1887,270 @@ describe('raw hidden duplicate Portal detail identities', () => {
         });
     }
 });
+
+describe('read-only Portal Grid Website buttons', () => {
+    const address = 'https://example.com/project-website';
+    const caption = 'Open project website';
+    const website = { type: AirtableFieldType.URL, options: null } as const;
+    const buttonConfig = {
+        readOnly: true,
+        displayAsButton: true,
+        validUrlButtonLabel: caption,
+    };
+    const websiteList = () => {
+        const returned = listPage();
+        const detail = details(returned)[0]!;
+        detail.fieldName = 'Website';
+        detail.childFormField = null;
+        detail.miniExtConfig = buttonConfig;
+        const state = returned.tableIdsToLinkedTableStates[tableId]!;
+        state.airtableFields[0] = {
+            ...physicalField(),
+            name: 'Website',
+            config: website,
+        };
+        state.recordIdsToAirtableRecords[recordId]!.fields[fieldId] = address;
+        return returned;
+    };
+    const observeSummaryRead =
+        (
+            onRead: (snapshot: PortalCollectionSnapshot) => void
+        ): SnapshotObserver =>
+        (snapshot, { view }) => {
+            const record =
+                snapshot.tableIdsToLinkedTableStates[tableId]!
+                    .recordIdsToAirtableRecords[recordId]!;
+            Object.defineProperty(record.fields, fieldId, {
+                configurable: true,
+                enumerable: true,
+                get() {
+                    if (view.node.querySelector('tbody') === null)
+                        onRead(snapshot);
+                    return address;
+                },
+            });
+        };
+
+    it('contains only the Website link click and keeps default activation and the cell surface', async (test) => {
+        const returned = websiteList();
+        const before = structuredClone(returned);
+        const fixture = await mount(
+            test,
+            returned,
+            portalPage({ disableInlineEdit: true })
+        );
+        const cell = fixture.view.node.querySelector('tbody td');
+        assert.ok(cell);
+        assert.equal(cell.textContent, caption);
+        assert.equal(cell.children.length, 1);
+        const link = cell.querySelector('a[href]');
+        assert.ok(link);
+        assert.equal(link.getAttribute('href'), address);
+        assert.equal(link.getAttribute('target'), '_blank');
+        assert.equal(link.getAttribute('rel'), 'noopener noreferrer');
+        assert.equal(link.tabIndex, 0);
+        let cellClicks = 0;
+        cell.addEventListener('click', () => cellClicks++);
+        const click = new fixture.window.Event('click', {
+            bubbles: true,
+            cancelable: true,
+        });
+        assert.equal(link.dispatchEvent(click), true);
+        assert.equal(click.defaultPrevented, false);
+        assert.equal(cellClicks, 0);
+        const focused = fixture.window.document.activeElement;
+        const markup = cell.outerHTML;
+        cell.dispatchEvent(
+            new fixture.window.Event('click', { bubbles: true })
+        );
+        assert.equal(cellClicks, 1);
+        assert.equal(fixture.window.document.activeElement, focused);
+        assert.equal(cell.outerHTML, markup);
+        assert.deepEqual(fixture.routes, [
+            'fetchRecordsForLinkedTableOnPortal',
+        ]);
+        assert.deepEqual(fixture.saves, []);
+        assert.deepEqual(fixture.failures, []);
+        assert.deepEqual(returned, before);
+    });
+
+    for (const example of [
+        {
+            language: 'fr',
+            configured: '  Open project website \t',
+            expected: caption,
+        },
+        { language: 'en', configured: '  ', expected: 'Open link' },
+        { language: 'fr', configured: undefined, expected: 'Ouvrir le lien' },
+    ] as const) {
+        it(`uses the ${example.configured?.trim() ? 'trimmed' : example.language + ' fallback'} Website caption`, async (test) => {
+            const returned = websiteList();
+            const { validUrlButtonLabel: _caption, ...config } = buttonConfig;
+            details(returned)[0]!.miniExtConfig =
+                example.configured === undefined
+                    ? config
+                    : { ...config, validUrlButtonLabel: example.configured };
+            const before = structuredClone(returned);
+            const page = portalPage({ disableInlineEdit: true });
+            page.language = example.language;
+            const fixture = await mount(test, returned, page);
+            const link = fixture.view.node.querySelector('tbody td a[href]');
+            assert.equal(link?.textContent, example.expected);
+            assert.equal(link?.getAttribute('href'), address);
+            assert.deepEqual(fixture.routes, [
+                'fetchRecordsForLinkedTableOnPortal',
+            ]);
+            assert.deepEqual(fixture.saves, []);
+            assert.deepEqual(returned, before);
+        });
+    }
+
+    const fallbacks: readonly {
+        name: string;
+        expected: string | null;
+        config?: RuntimeLinkedRecordDetailField['miniExtConfig'];
+        value?: AirtableValue;
+        physicalConfig?: RuntimeAirtableField['config'];
+        computed?: boolean;
+        hidden?: boolean;
+        list?: boolean;
+        noSummaryRead?: boolean;
+    }[] = [
+        {
+            name: 'plain Website',
+            config: { readOnly: true },
+            expected: address,
+        },
+        {
+            name: 'display mask',
+            config: { ...buttonConfig, obscurePassword: true },
+            expected: '••••••••',
+            noSummaryRead: true,
+        },
+        {
+            name: 'login mask',
+            config: { ...buttonConfig, maskPasswordOnLoginScreen: true },
+            expected: '••••••••',
+            noSummaryRead: true,
+        },
+        { name: 'hidden Website', hidden: true, expected: null },
+        { name: 'blank address', value: '', expected: 'Value unavailable' },
+        { name: 'null address', value: null, expected: 'Value unavailable' },
+        {
+            name: 'invalid address',
+            value: 'not a website',
+            expected: 'Value unavailable',
+        },
+        {
+            name: 'editable Website',
+            config: { ...buttonConfig, readOnly: false },
+            expected: 'Value unavailableEdit cell',
+        },
+        {
+            name: 'computed Website metadata',
+            computed: true,
+            expected: 'Value unavailable',
+        },
+        {
+            name: 'other scalar',
+            physicalConfig: physicalField().config,
+            expected: 'Value unavailable',
+        },
+        {
+            name: 'List configuration',
+            list: true,
+            expected: 'Value unavailable',
+        },
+        {
+            name: 'attachment mode takes precedence',
+            config: { ...buttonConfig, displayAsAttachments: true },
+            expected: 'Value unavailable',
+            noSummaryRead: true,
+        },
+        {
+            name: 'ordinary physical attachment summary',
+            config: { readOnly: true, hideAttachmentName: false },
+            physicalConfig: {
+                type: AirtableFieldType.MULTIPLE_ATTACHMENTS,
+                options: { isReversed: false },
+            },
+            value: [{ url: address, filename: 'project.pdf' }],
+            expected: 'project.pdf',
+        },
+    ];
+    for (const example of fallbacks) {
+        it(`preserves the ${example.name} presentation`, async (test) => {
+            const returned = websiteList();
+            const state = returned.tableIdsToLinkedTableStates[tableId]!;
+            const detail = details(returned)[0]!;
+            detail.miniExtConfig = example.config ?? buttonConfig;
+            detail.isHidden = example.hidden === true;
+            state.airtableFields[0]!.config = example.physicalConfig ?? website;
+            state.airtableFields[0]!.isComputed = example.computed === true;
+            if (example.value !== undefined)
+                state.recordIdsToAirtableRecords[recordId]!.fields[fieldId] =
+                    example.value;
+            const before = structuredClone(returned);
+            const page = portalPage({
+                disableInlineEdit: false,
+                ...(example.list ? { layout: 'list' } : {}),
+            });
+            let reads = 0;
+            const fixture = await mount(
+                test,
+                returned,
+                page,
+                example.noSummaryRead
+                    ? observeSummaryRead(() => reads++)
+                    : undefined
+            );
+            if (example.noSummaryRead) assert.equal(reads, 0);
+            const table: HTMLTableElement | null =
+                fixture.view.node.querySelector('table');
+            assert.ok(table);
+            assert.equal(table.querySelector('tbody a[href]'), null);
+            if (example.expected === null)
+                assert.deepEqual(
+                    Array.from(
+                        table.querySelectorAll('th'),
+                        (header) => header.textContent
+                    ),
+                    ['Actions']
+                );
+            else
+                assert.equal(
+                    table.querySelector('tbody td')?.textContent,
+                    example.expected
+                );
+            assert.deepEqual(fixture.routes, [
+                'fetchRecordsForLinkedTableOnPortal',
+            ]);
+            assert.deepEqual(fixture.saves, []);
+            assert.deepEqual(returned, before);
+        });
+    }
+
+    it('rechecks the returned button caption before publishing the link', async (test) => {
+        const returned = websiteList();
+        let reads = 0;
+        const fixture = await mount(
+            test,
+            returned,
+            portalPage({ disableInlineEdit: true }),
+            observeSummaryRead((snapshot) => {
+                reads++;
+                Object.assign(snapshot.detailFields[0]!.miniExtConfig!, {
+                    validUrlButtonLabel: 'Replacement caption',
+                });
+            })
+        );
+        assert.equal(reads, 1);
+        const cell = fixture.view.node.querySelector('tbody td');
+        assert.equal(cell?.textContent, 'Value unavailable');
+        assert.equal(cell?.querySelector('a[href]'), null);
+        assert.deepEqual(fixture.routes, [
+            'fetchRecordsForLinkedTableOnPortal',
+        ]);
+        assert.deepEqual(fixture.saves, []);
+    });
+});

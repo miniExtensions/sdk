@@ -835,6 +835,25 @@ const isAiTextSchema = (
     schema.fieldType === AirtableFieldType.AI_TEXT &&
     schema.airtableField.config.type === AirtableFieldType.AI_TEXT;
 
+const isCreatedBySchema = (schema: RuntimeFieldSchema): boolean =>
+    schema.fieldType === AirtableFieldType.CREATED_BY &&
+    schema.airtableField.config.type === AirtableFieldType.CREATED_BY;
+
+const createdByLabel = (value: AirtableValue | undefined): string => {
+    if (value == null) return '';
+    if (
+        typeof value !== 'object' ||
+        Array.isArray(value) ||
+        !('id' in value) ||
+        typeof value.id !== 'string' ||
+        !('email' in value) ||
+        typeof value.email !== 'string'
+    )
+        return 'Value unavailable';
+    const name = 'name' in value ? value.name : undefined;
+    return typeof name === 'string' && name !== '' ? name : value.email;
+};
+
 const readOnlyAiText = (
     state: FormFieldSnapshot,
     fieldId: string
@@ -891,6 +910,60 @@ export function mountBoundFormField(
     existingRecord = false
 ): FieldControl {
     const initial = binding.getSnapshot();
+    if (directRootForm && existingRecord && isCreatedBySchema(schema)) {
+        const node = element('div');
+        const fieldId = schema.airtableField.id;
+        const title = element('div', schema.airtableField.name);
+        const answer = element('p');
+        answer.dataset.fieldId = fieldId;
+        const status = element('p', '', 'field-hint');
+        status.setAttribute('role', 'status');
+        node.append(title, answer, status);
+        let destroyed = false;
+        const render = (state: FormFieldSnapshot) => {
+            if (destroyed) return;
+            const field = state.field;
+            const visible =
+                !state.retired &&
+                state.visibility.type === 'visible' &&
+                state.readOnly &&
+                !state.canEdit &&
+                field?.fieldId === fieldId &&
+                field.fieldType === AirtableFieldType.CREATED_BY &&
+                field.schema.airtableField.id === fieldId &&
+                isCreatedBySchema(field.schema);
+            node.hidden = !visible;
+            node.inert = !visible;
+            node.setAttribute('aria-busy', String(state.pending));
+            if (visible) title.textContent = field.title;
+            answer.textContent = !visible
+                ? ''
+                : hasMaskedValuePolicy(field.schema.miniExtConfig)
+                  ? '••••••••'
+                  : createdByLabel(state.value);
+            status.textContent = visible
+                ? fieldValidationText(state, false)
+                : '';
+        };
+        const stop = binding.subscribe(render);
+        return {
+            node,
+            editable: false,
+            read: () => null,
+            write: () => render(binding.getSnapshot()),
+            canPresentValidationDetails: () => false,
+            destroy() {
+                if (destroyed) return;
+                destroyed = true;
+                stop();
+                node.hidden = true;
+                node.inert = true;
+                node.setAttribute('aria-busy', 'false');
+                answer.textContent = '';
+                status.textContent = '';
+            },
+        };
+    }
     if (directRootForm && existingRecord && isAiTextSchema(schema)) {
         const node = element('div');
         const fieldId = schema.airtableField.id;

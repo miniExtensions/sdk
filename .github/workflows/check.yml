@@ -71,6 +71,15 @@ jobs:
                   SDK_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
             - name: Verify runner-provided Chrome
               run: google-chrome --version
+            - name: Qualify installed root Form Created By in Chromium
+              timeout-minutes: 3
+              run: node scripts/check-starter-created-by-browser.mjs
+              env:
+                  SDK_NATIVE_PACKAGE_DIR: ${{ runner.temp }}/sdk-tested-customer-kit
+                  SDK_NATIVE_PROOF_DIR: ${{ runner.temp }}/sdk-synthetic-browser-proof
+                  SDK_NATIVE_RESULT_DIR: ${{ runner.temp }}/sdk-native-browser-results/starter-created-by
+                  SDK_NATIVE_CHROMIUM: /usr/bin/google-chrome
+                  SDK_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
             - name: Execute packed Formula Chromium proof with React 19
               timeout-minutes: 5
               run: node scripts/check-formula-browser.mjs "${{ runner.temp }}"/sdk-tested-customer-kit/*.tgz "${{ runner.temp }}/sdk-formula-browser-results/react19"

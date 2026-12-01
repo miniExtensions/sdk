@@ -181,6 +181,7 @@ export async function checkNumberInputMaskBrowser({
             'fields.ts',
             'dom.ts',
             'privacy.ts',
+            'ratingPresentation.ts',
             'customFieldRenderer.ts',
         ].map((name) => {
             const installed = join(

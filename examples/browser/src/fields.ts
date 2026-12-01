@@ -1,6 +1,7 @@
 import {
     AirtableFieldType,
     type AirtableValue,
+    type FormLoadedResult,
     type RuntimeAirtableField,
     type RuntimeFieldSchema,
     type SelectFieldChoice,
@@ -12,6 +13,7 @@ import {
     type SelectionModel,
     createAddressAutocompleteControl,
     AddressAutocompleteConfigurationError,
+    formatNumberInputCompatibility,
     type SelectFieldAvailability,
 } from '@miniextensions/sdk/ui';
 import { element, labeled } from './dom.js';
@@ -602,6 +604,48 @@ const isUnmaskedReadOnlyText = (schema: RuntimeFieldSchema): boolean => {
     );
 };
 
+const readOnlyCurrencyText = (
+    state: FormFieldSnapshot,
+    fieldId: string
+): string | undefined => {
+    const field = state.field;
+    if (
+        state.retired ||
+        !state.readOnly ||
+        state.canEdit ||
+        state.visibility.type !== 'visible' ||
+        field?.fieldId !== fieldId ||
+        field.schema.fieldType !== AirtableFieldType.CURRENCY
+    )
+        return;
+    const physical = field.schema.airtableField;
+    const display = field.schema.miniExtConfig;
+    if (
+        physical.id !== fieldId ||
+        physical.isComputed !== false ||
+        physical.config.type !== AirtableFieldType.CURRENCY ||
+        display == null ||
+        hasMaskedValuePolicy(display) ||
+        !('readOnly' in display) ||
+        display.readOnly !== true
+    )
+        return;
+    if (state.value === null) return 'No Value';
+    if (typeof state.value !== 'number' || !Number.isFinite(state.value))
+        return;
+    const amount = formatNumberInputCompatibility(
+        state.value,
+        physical.config,
+        'numberSeparator' in display ? display.numberSeparator : undefined,
+        'showThousandsSeparator' in display &&
+            display.showThousandsSeparator === true
+    );
+    const { symbol } = physical.config.options;
+    return amount.startsWith('-')
+        ? `-${symbol}${amount.slice(1)}`
+        : `${symbol}${amount}`;
+};
+
 /** Stock renderer for a caller-owned binding; unmount leaves draft/model ownership intact. */
 export function mountBoundFormField(
     binding: FormFieldBinding,
@@ -611,7 +655,8 @@ export function mountBoundFormField(
     beforeChange?: () => void,
     onError?: (error: unknown) => void,
     directRootForm = false,
-    retainExpiredInput?: () => boolean
+    retainExpiredInput?: () => boolean,
+    formLanguage?: FormLoadedResult['language']
 ): FieldControl {
     const initial = binding.getSnapshot();
     if (binding.scalar || binding.date) {
@@ -688,7 +733,11 @@ export function mountBoundFormField(
             // Keep the last visible input and its validity until dismissal.
             const retainInput =
                 !state.canEdit && retainExpiredInput?.() === true;
-            node.inert = !state.canEdit;
+            const currencyText =
+                directRootForm && formLanguage === 'en' && !retainInput
+                    ? readOnlyCurrencyText(state, schema.airtableField.id)
+                    : undefined;
+            node.inert = !state.canEdit && currencyText === undefined;
             input.disabled = !state.canEdit || state.date?.canEdit === false;
             node.setAttribute('aria-busy', String(state.pending));
             if (retainInput) return;
@@ -696,7 +745,8 @@ export function mountBoundFormField(
                 input.type = boundNumberInputType(state.field?.schema);
             node.hidden = state.visibility.type !== 'visible';
             input.checked = state.scalar?.checked ?? false;
-            const nextInput = state.date?.input ?? state.scalar?.input ?? '';
+            const nextInput =
+                currencyText ?? state.date?.input ?? state.scalar?.input ?? '';
             // The binding can publish canonical text before restoring the draft.
             if (
                 !stockNumber ||

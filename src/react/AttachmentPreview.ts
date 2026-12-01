@@ -50,7 +50,10 @@ export function AttachmentPreview(
 }
 
 export function AttachmentSliderPreview(
-    props: Pick<AttachmentPreviewProps, 'attachment' | 'labels'>
+    props: Pick<AttachmentPreviewProps, 'attachment' | 'labels'> & {
+        imageIdentity: string;
+        imageOwner?: ReadonlyResourceOwner;
+    }
 ): React.ReactElement {
     return h(AttachmentPreviewContent, {
         ...props,
@@ -63,8 +66,12 @@ function AttachmentPreviewContent({
     labels,
     owner,
     identity,
+    imageIdentity = identity,
+    imageOwner = owner,
     cancelRetiredWordResponse = false,
 }: AttachmentPreviewProps & {
+    imageIdentity?: unknown;
+    imageOwner?: ReadonlyResourceOwner;
     cancelRetiredWordResponse?: boolean;
 }): React.ReactElement {
     const docContainerRef = useRef<HTMLDivElement>(null);
@@ -158,6 +165,14 @@ function AttachmentPreviewContent({
             className: 'mx-sdk-attachment-preview__image',
         });
     }
+    if (isImage && !isHEIC) {
+        return h(OrdinaryImagePreview, {
+            url: attachment.url,
+            identity: imageIdentity,
+            owner: imageOwner,
+            unavailable,
+        });
+    }
     if (isImage) {
         return h('img', {
             src: attachment.url,
@@ -214,6 +229,68 @@ function AttachmentPreviewContent({
             unavailable
         )
     );
+}
+
+function OrdinaryImagePreview({
+    url,
+    identity,
+    owner,
+    unavailable,
+}: {
+    url: string;
+    identity: unknown;
+    owner?: ReadonlyResourceOwner;
+    unavailable: string;
+}) {
+    const image = useRef<HTMLImageElement>(null);
+    const generation = resourceOwnerGeneration(owner);
+    const [selection, setSelection] = useState(() => ({
+        url,
+        identity,
+        generation,
+        revision: 0,
+        failed: false,
+    }));
+    if (
+        selection.url !== url ||
+        !Object.is(selection.identity, identity) ||
+        !Object.is(selection.generation, generation)
+    ) {
+        // Retire the actual image node so an old load cannot fail its successor.
+        setSelection({
+            url,
+            identity,
+            generation,
+            revision: selection.revision + 1,
+            failed: false,
+        });
+    }
+    if (selection.failed)
+        return h(
+            'p',
+            {
+                role: 'status',
+                className: 'mx-sdk-attachment-preview__unsupported-message',
+            },
+            unavailable
+        );
+    return h('img', {
+        key: selection.revision,
+        ref: image,
+        src: url,
+        alt: '',
+        className: 'mx-sdk-attachment-preview__image',
+        onError(event: React.SyntheticEvent<HTMLImageElement>) {
+            if (event.currentTarget !== image.current) return;
+            setSelection((current) =>
+                current === selection &&
+                resourceOwnerCurrent(owner) &&
+                Object.is(resourceOwnerGeneration(owner), generation)
+                    ? { ...current, failed: true }
+                    : current
+            );
+        },
+    });
 }
 
 function PreviewVideo({ src }: { src: string }) {

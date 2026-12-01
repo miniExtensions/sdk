@@ -24,6 +24,7 @@ import {
     type RuntimeFieldSchema,
     type SaveFormInput,
 } from '@miniextensions/sdk';
+import { getValidFormUrlHref } from '@miniextensions/sdk/forms';
 import {
     createPortalCollection,
     createPortalCellBinding,
@@ -135,11 +136,21 @@ const portalCollaboratorDisplayValue = (
 // Keep native value access lazy so a concealed value is never formatted first.
 const portalCellSummary = (
     displayConfig: unknown,
-    format: () => string,
-    isCurrent: () => boolean
-): string => {
+    format: (websiteCaption?: string) => string | HTMLAnchorElement,
+    isCurrent: () => boolean,
+    allowWebsiteButton: boolean
+): string | HTMLAnchorElement => {
     const unavailable = 'Value unavailable';
     const mask = '••••••••';
+    const readFlags = (config: Record<string, unknown>) => [
+        config.obscurePassword,
+        config.maskPasswordOnLoginScreen,
+        config.hideAttachmentName,
+        config.displayAsButton,
+        config.displayAsAttachments,
+    ];
+    const sameFlags = (before: unknown[], after: unknown[]) =>
+        before.every((flag, index) => Object.is(flag, after[index]));
     try {
         const policy = () => {
             if (!isCurrent()) return null;
@@ -149,13 +160,7 @@ const portalCellSummary = (
                     flags: Array(5).fill(undefined),
                 };
             if (!isObject(displayConfig)) return null;
-            const flags = [
-                displayConfig.obscurePassword,
-                displayConfig.maskPasswordOnLoginScreen,
-                displayConfig.hideAttachmentName,
-                displayConfig.displayAsButton,
-                displayConfig.displayAsAttachments,
-            ];
+            const flags = readFlags(displayConfig);
             if (
                 flags
                     .slice(0, 2)
@@ -166,18 +171,29 @@ const portalCellSummary = (
                 !isCurrent()
             )
                 return null;
+            if (flags[0] === true || flags[1] === true)
+                return { type: 'masked', flags };
+            if (
+                allowWebsiteButton &&
+                flags[3] === true &&
+                (flags[4] === undefined || flags[4] === false)
+            ) {
+                const caption = displayConfig.validUrlButtonLabel;
+                if (
+                    typeof caption !== 'string' ||
+                    caption.trim() === '' ||
+                    !sameFlags(flags, readFlags(displayConfig)) ||
+                    !isCurrent()
+                )
+                    return null;
+                return { type: 'website-button', flags, caption };
+            }
             return {
-                type:
-                    flags[0] === true || flags[1] === true
-                        ? 'masked'
-                        : flags
-                                .slice(3)
-                                .some(
-                                    (flag) =>
-                                        flag !== undefined && flag !== false
-                                )
-                          ? 'unavailable'
-                          : 'plain',
+                type: flags
+                    .slice(3)
+                    .some((flag) => flag !== undefined && flag !== false)
+                    ? 'unavailable'
+                    : 'plain',
                 flags,
             };
         };
@@ -185,20 +201,31 @@ const portalCellSummary = (
         if (before === null || before.type === 'unavailable')
             return unavailable;
         if (before.type === 'masked') return mask;
-        const text = format();
+        const content = format(before.caption);
         const after = policy();
         if (after === null || after.type === 'unavailable') return unavailable;
         if (after.type === 'masked') return mask;
         if (
-            !before.flags.every((flag, index) =>
-                Object.is(flag, after.flags[index])
-            )
+            before.type !== after.type ||
+            before.caption !== after.caption ||
+            !sameFlags(before.flags, after.flags)
         )
             return unavailable;
-        return text;
+        return content;
     } catch {
         return unavailable;
     }
+};
+
+const portalSummaryCell = (
+    summary: string | HTMLAnchorElement
+): HTMLTableCellElement => {
+    const cell = element(
+        'td',
+        typeof summary === 'string' ? summary : undefined
+    );
+    if (typeof summary !== 'string') cell.append(summary);
+    return cell;
 };
 
 // A deliberately plain Portal presentation, not a Form policy or an uploader.
@@ -1783,19 +1810,34 @@ export const createPortalView = (options: {
             };
             for (const column of columns) {
                 const recordField = column.airtableField;
+                const isGrid = (layoutSetting('layout') ?? 'grid') === 'grid';
                 const canInlineEdit =
-                    (layoutSetting('layout') ?? 'grid') === 'grid' &&
+                    isGrid &&
                     allowEditing &&
                     column.inlineEditable &&
                     !recordField.isComputed &&
                     layoutSetting('disableInlineEdit') !== true;
-                const cell = element(
-                    'td',
+                const cell = portalSummaryCell(
                     portalCellSummary(
                         column.displayConfig,
-                        () => {
+                        (websiteCaption) => {
                             const value = record.fields[column.fieldId];
                             const config = recordField.config;
+                            if (websiteCaption !== undefined) {
+                                const href =
+                                    typeof value === 'string'
+                                        ? getValidFormUrlHref(value)
+                                        : null;
+                                if (href === null) return 'Value unavailable';
+                                const link = element('a', websiteCaption);
+                                link.setAttribute('href', href);
+                                link.target = '_blank';
+                                link.rel = 'noopener noreferrer';
+                                link.addEventListener('click', (event) =>
+                                    event.stopPropagation()
+                                );
+                                return link;
+                            }
                             if (
                                 config.type ===
                                 AirtableFieldType.MULTIPLE_ATTACHMENTS
@@ -1946,7 +1988,11 @@ export const createPortalView = (options: {
                                 current[0]?.miniExtConfig ===
                                     column.displayConfig
                             );
-                        }
+                        },
+                        isGrid &&
+                            !canInlineEdit &&
+                            !recordField.isComputed &&
+                            recordField.config.type === AirtableFieldType.URL
                     )
                 );
                 if (canInlineEdit) {

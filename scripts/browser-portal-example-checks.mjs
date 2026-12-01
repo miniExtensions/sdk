@@ -1885,8 +1885,15 @@ export async function checkBrowserPortalExample({
         );
 
         await check(
-            'installed starter row summaries use both mask flags across native types and refuse malformed display flags without writes',
+            'installed starter row summaries preserve masks and allow only admitted read-only Website links without writes',
             async () => {
+                const address = 'https://example.com/project-website';
+                const caption = 'Open project website';
+                const websiteButton = {
+                    readOnly: true,
+                    displayAsButton: true,
+                    validUrlButtonLabel: caption,
+                };
                 const cases = [
                     {
                         config: { obscurePassword: true },
@@ -1949,6 +1956,31 @@ export async function checkBrowserPortalExample({
                         numeric: true,
                         expected: '42',
                     },
+                    {
+                        config: websiteButton,
+                        value: address,
+                        website: true,
+                        href: address,
+                        expected: caption,
+                    },
+                    {
+                        config: { readOnly: true },
+                        value: address,
+                        website: true,
+                        expected: address,
+                    },
+                    {
+                        config: { ...websiteButton, obscurePassword: true },
+                        value: address,
+                        website: true,
+                        expected: '••••••••',
+                    },
+                    {
+                        config: websiteButton,
+                        value: 'not a website',
+                        website: true,
+                        expected: 'Value unavailable',
+                    },
                 ];
                 for (const example of cases) {
                     const portal = editablePortal();
@@ -1956,17 +1988,25 @@ export async function checkBrowserPortalExample({
                         portal.payload.linkedRecordFieldIdToDetailFields
                             .fld_children[0];
                     detail.miniExtConfig = example.config;
+                    const fieldType = example.website
+                        ? 'url'
+                        : example.numeric
+                          ? 'number'
+                          : 'singleLineText';
                     detail.childFormField = {
                         idOrName: { type: 'id', id: 'fld_title' },
                         config: {
-                            type: example.numeric ? 'number' : 'singleLineText',
-                            config: {},
+                            type: fieldType,
+                            config: example.website ? { readOnly: true } : {},
                         },
                     };
                     const loaded = page([record('rec_one', example.value, 0)]);
                     if (example.numeric)
                         loaded.tableIdsToLinkedTableStates.tbl_children.airtableFields[0].config =
                             { type: 'number', options: { precision: 0 } };
+                    if (example.website)
+                        loaded.tableIdsToLinkedTableStates.tbl_children.airtableFields[0].config =
+                            { type: 'url', options: null };
                     const untouched = structuredClone({ portal, loaded });
                     const h = await mount({
                         portal,
@@ -1976,8 +2016,17 @@ export async function checkBrowserPortalExample({
                     const cell = h.view.node.querySelector('tbody td');
                     assert.equal(
                         cell.textContent,
-                        `${example.expected}Edit cell`
+                        example.website
+                            ? example.expected
+                            : `${example.expected}Edit cell`
                     );
+                    const link = cell.querySelector('a[href]');
+                    if (example.href) {
+                        assert.equal(link.getAttribute('href'), example.href);
+                        assert.equal(link.target, '_blank');
+                        assert.equal(link.rel, 'noopener noreferrer');
+                        assert.equal(link.tabIndex, 0);
+                    } else assert.equal(link, null);
                     assert.equal(cell.title, '');
                     if (example.value === 'Private text')
                         assert.equal(

@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import {
+    closeSync,
+    lstatSync,
+    openSync,
+    readFileSync,
+    readSync,
+    realpathSync,
+} from 'node:fs';
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -123,6 +130,7 @@ export function createArchiveMemberReader({ archivePath, expectedSha256 }) {
     const archive = resolve(archivePath);
     const members = new Map();
     let admittedSnapshot;
+    let scratch;
     let indexedMembers;
     let requests = 0;
     let captures = 0;
@@ -148,8 +156,9 @@ export function createArchiveMemberReader({ archivePath, expectedSha256 }) {
             archive,
             'Archive must not be redirected'
         );
-        const snapshot = readFileSync(archive);
+        let snapshot;
         if (admittedSnapshot === undefined) {
+            snapshot = readFileSync(archive);
             assert.equal(
                 createHash('sha256').update(snapshot).digest('hex'),
                 expectedSha256,
@@ -157,7 +166,27 @@ export function createArchiveMemberReader({ archivePath, expectedSha256 }) {
             );
             admittedSnapshot = snapshot;
             indexedMembers = indexPackedUstarMembers(snapshot);
+            // One extra byte detects a file that grew past the admitted EOF.
+            scratch = Buffer.allocUnsafe(snapshot.length + 1);
         } else {
+            const descriptor = openSync(archive, 'r');
+            let bytesRead = 0;
+            try {
+                while (bytesRead < scratch.length) {
+                    const count = readSync(
+                        descriptor,
+                        scratch,
+                        bytesRead,
+                        scratch.length - bytesRead,
+                        null
+                    );
+                    if (count === 0) break;
+                    bytesRead += count;
+                }
+            } finally {
+                closeSync(descriptor);
+            }
+            snapshot = scratch.subarray(0, bytesRead);
             assert(
                 snapshot.equals(admittedSnapshot),
                 'Admitted archive bytes changed'

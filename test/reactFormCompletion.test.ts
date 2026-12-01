@@ -593,15 +593,72 @@ it('first eligible duration is retained while current config, values and callbac
     await f.tick(100000);
     assert.deepEqual(calls.slice(), ['current:close']);
 });
-for (const change of [
-    'cleared',
-    'changed',
-    'restored',
-    'stay',
-    'readonly',
-    'initially blank',
-] as const) {
-    it(`uses the original completion deadline when a redirect is ${change}`, async (t) => {
+type CompletionView = readonly [
+    mode: FormCompletionConfiguration['afterFormSubmission'],
+    destination: string | null,
+];
+const startingRedirect = ['redirect', '/first'] as const;
+const completionURL =
+    'https://synthetic.invalid/s/current/rec_original?prefill_Name=Kept&screen=detail#retained';
+const completionRoot =
+    'https://synthetic.invalid/s/current?prefill_Name=Kept#retained';
+const deadlineCases: ReadonlyArray<{
+    name: string;
+    initial: CompletionView;
+    updates?: ReadonlyArray<readonly [at: number, ...CompletionView]>;
+    destinationAtExpiry?: string;
+}> = [
+    {
+        name: 'cleared redirect destination',
+        initial: startingRedirect,
+        updates: [[1000, 'redirect', null]],
+    },
+    {
+        name: 'changed redirect destination',
+        initial: startingRedirect,
+        updates: [[1000, 'redirect', '/second']],
+        destinationAtExpiry: '/second',
+    },
+    {
+        name: 'restored redirect destination',
+        initial: startingRedirect,
+        updates: [
+            [1000, 'redirect', null],
+            [2000, 'redirect', '/second'],
+        ],
+        destinationAtExpiry: '/second',
+    },
+    {
+        name: 'redirect switched to Stay',
+        initial: startingRedirect,
+        updates: [[1000, 'stay', '/first']],
+        destinationAtExpiry: completionRoot,
+    },
+    {
+        name: 'redirect switched to Read-only',
+        initial: startingRedirect,
+        updates: [[1000, 'readonly', '/first']],
+        destinationAtExpiry: completionRoot,
+    },
+    {
+        name: 'redirect switched to an unspecified mode',
+        initial: startingRedirect,
+        updates: [[1000, null, '/first']],
+    },
+    { name: 'initially blank redirect', initial: ['redirect', null] },
+    { name: 'initial Stay', initial: ['stay', '/first'] },
+    { name: 'initial Read-only', initial: ['readonly', '/first'] },
+    {
+        name: 'close-started countdown switched through redirect to Stay',
+        initial: ['close', null],
+        updates: [
+            [1000, 'redirect', '/first'],
+            [2000, 'stay', '/first'],
+        ],
+    },
+];
+for (const { name, initial, updates, destinationAtExpiry } of deadlineCases) {
+    it(`keeps the original completion deadline for ${name}`, async (t) => {
         const f = await fixture(t);
         // Keep the monotonic clock in step with this test's fake timers.
         const originalNow = performance.now;
@@ -626,8 +683,6 @@ for (const change of [
                     .querySelector('[role=alert]')
                     ?.textContent.includes('Saved confirmation')
             );
-        const currentURL =
-            'https://synthetic.invalid/form/rec_original?keep=one&screen=detail#confirmation';
         const configuration = {
             afterFormSubmission: 'redirect',
             redirectURLType: 'airtableField',
@@ -646,11 +701,13 @@ for (const change of [
                 },
             },
         };
-        const render = async (
-            mode: 'redirect' | 'stay' | 'readonly',
-            destination: string | null
-        ) => {
-            const current = { ...configuration, afterFormSubmission: mode };
+        const render = async (...[mode, destination]: CompletionView) => {
+            const current = {
+                ...configuration,
+                afterFormSubmission: mode,
+                // Changing to an inactive mode must retain the original deadline.
+                closeDelay: mode === 'close' ? 3 : 90,
+            };
             const projection = projectFormCompletion({
                 configuration: current,
                 language: 'en',
@@ -659,6 +716,18 @@ for (const change of [
                 unfilteredValues: { fld_destination: destination },
                 linkedTableStates: {},
             });
+            assert.equal(
+                projection.redirectURL,
+                mode === 'redirect' ? destination : null
+            );
+            assert.equal(
+                projection.action,
+                mode === 'close'
+                    ? 'close'
+                    : projection.redirectURL
+                      ? 'redirect'
+                      : 'none'
+            );
             await f.render(
                 h(
                     StrictMode,
@@ -671,7 +740,7 @@ for (const change of [
                             invocations.push(command);
                             commands.push(
                                 ...projectFormCompletionNavigation({
-                                    currentURL,
+                                    currentURL: completionURL,
                                     inIframe: false,
                                     redirectURL: projection.redirectURL,
                                 })
@@ -682,39 +751,12 @@ for (const change of [
             );
             return projection;
         };
-        const initiallyBlank = change === 'initially blank';
-        const initial = await render(
-            'redirect',
-            initiallyBlank ? null : '/first'
-        );
-        assert.equal(initial.action, initiallyBlank ? 'none' : 'redirect');
+        const started = (await render(...initial)).action !== 'none';
         expectConfirmation();
-        await advanceTo(1000);
-
-        const mode =
-            change === 'stay' || change === 'readonly' ? change : 'redirect';
-        const destination =
-            mode !== 'redirect'
-                ? '/first'
-                : change === 'changed'
-                  ? '/second'
-                  : null;
-        const current = await render(mode, destination);
-        assert.equal(
-            current.action,
-            change === 'changed' ? 'redirect' : 'none'
-        );
-        assert.equal(
-            current.redirectURL,
-            change === 'changed' ? '/second' : null
-        );
-        expectConfirmation();
-        if (change === 'restored') {
-            await advanceTo(2000);
-            assert.equal(
-                (await render('redirect', '/second')).action,
-                'redirect'
-            );
+        for (const [at, ...view] of updates ?? []) {
+            await advanceTo(at);
+            await render(...view);
+            expectConfirmation();
         }
         await advanceTo(2999);
         assert.deepEqual(readDispatch(), { commands: [], invocations: [] });
@@ -725,15 +767,14 @@ for (const change of [
         const tenSecondsLater = readDispatch();
         expectConfirmation();
 
-        if (!initiallyBlank) await render('redirect', '/after-expiry');
+        if (started) await render('redirect', '/after-expiry');
         await advanceTo(23000);
         const afterLateRestoration = readDispatch();
         expectConfirmation();
 
-        const expected: FormCompletionCommand[] =
-            change === 'changed' || change === 'restored'
-                ? [{ type: 'navigate', route: 'self', url: '/second' }]
-                : [];
+        const expected: FormCompletionCommand[] = destinationAtExpiry
+            ? [{ type: 'navigate', route: 'self', url: destinationAtExpiry }]
+            : [];
         const expectedDispatch = {
             commands: expected,
             invocations: expected.map(() => 'navigate'),

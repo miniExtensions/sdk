@@ -152,7 +152,8 @@ export function CompleteFormCompletion(
 ): ReactElement {
     const { projection, configuration, canSubmit } = props;
     const [didAttemptClose, setDidAttemptClose] = useState(false);
-    const didStart = useRef(false);
+    const startedAction =
+        useRef<Exclude<FormCompletionProjection['action'], 'none'>>();
     const mounted = useRef(false);
     useEffect(() => {
         mounted.current = true;
@@ -192,7 +193,13 @@ export function CompleteFormCompletion(
         start: projection.duration,
         onComplete: () => {
             const action = projection.action;
-            if (action === 'none') return;
+            const mode = configuration.afterFormSubmission;
+            // Native falls back to the current Form when a pending redirect
+            // becomes Stay or Read-only. A cleared redirect remains inert.
+            const useCurrentForm =
+                startedAction.current === 'redirect' &&
+                (mode === 'stay' || mode === 'readonly');
+            if (action === 'none' && !useCurrentForm) return;
             void dispatch(
                 action === 'close'
                     ? 'close'
@@ -203,8 +210,12 @@ export function CompleteFormCompletion(
         },
     });
     useEffect(() => {
-        if (canSubmit && projection.action !== 'none' && !didStart.current) {
-            didStart.current = true;
+        if (
+            canSubmit &&
+            projection.action !== 'none' &&
+            startedAction.current === undefined
+        ) {
+            startedAction.current = projection.action;
             countdown.start();
         }
     }, [canSubmit, projection.action, countdown.start]);

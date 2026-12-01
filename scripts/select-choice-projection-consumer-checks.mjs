@@ -187,6 +187,7 @@ export async function checkSelectChoiceProjectionConsumer({
             assert.deepEqual(selectedValues, selection);
         }
         checkBareFormulaArguments(api, formulas);
+        checkCompactFieldEquality(api, formulas);
         checks++;
     }
     return checks;
@@ -392,4 +393,147 @@ function checkBareFormulaArguments(api, formulas) {
     assert.equal(malformed.status, 'retained-selected');
     assert.equal(malformed.reason, 'evaluation-error');
     assert.deepEqual(malformed.choices, [choices[0]]);
+}
+
+function checkCompactFieldEquality(api, formulas) {
+    const field = (id, name) => ({
+        id,
+        name,
+        isPrimaryField: false,
+        config: { type: 'number', options: { precision: 0 } },
+    });
+    const fields = [field('p', 'Packed'), field('o', 'Ordered')];
+    const choices = [
+        { id: 'stay', name: 'Keep packing' },
+        { id: 'ship', name: 'Ready to ship' },
+    ];
+    const rule = 'Packed=Ordered';
+    const context = (airtableFields, p, o, extra = {}) => ({
+        record: { id: 'order', fields: { p, o, ...extra } },
+        airtableFields,
+        linkedTableLoadingStates: {},
+    });
+    const project = (source, current, selectedValues = []) =>
+        api.projectSelectChoices({
+            choices,
+            selectedValues,
+            getValue: (choice) => choice.name,
+            allowedOptionIds: null,
+            retainSelected: true,
+            evaluation: api.createSelectFormulaEvaluation({
+                enabled: true,
+                context: current,
+                formulaForChoice: (choice) =>
+                    choice.id === 'ship' ? source : '1',
+            }),
+        });
+
+    for (const spelling of [rule, 'Packed = Ordered', '{Packed}={Ordered}']) {
+        const runner = new formulas.FormulaRunner(spelling);
+        for (const [p, o] of [
+            [4, 4],
+            [3, 4],
+            [3, 3],
+            [4, 3],
+        ]) {
+            const current = context(fields, p, o);
+            runner.context = current;
+            const value = Number(p === o);
+            assert.equal(runner.run(), value, spelling);
+            assert.deepEqual(
+                runner.runWithOutcome(),
+                { type: 'value', value },
+                spelling
+            );
+            assert.deepEqual(
+                formulas.extractIdentifiersFromExpr(runner.expr),
+                ['Packed', 'Ordered'],
+                spelling
+            );
+            assert.deepEqual(
+                formulas.extractIdentifiersFromFormula(spelling, fields),
+                ['Packed', 'Ordered'],
+                spelling
+            );
+            assert.deepEqual(
+                project(spelling, current),
+                {
+                    status: 'ready',
+                    choices: value ? choices : [choices[0]],
+                },
+                spelling
+            );
+        }
+    }
+
+    const runner = new formulas.FormulaRunner(rule);
+    for (const [current, value, dependencies] of [
+        [context(fields, 4, 4), 1, ['Packed', 'Ordered']],
+        [
+            context([...fields, field('saved', rule)], 3, 4, { saved: 73 }),
+            73,
+            [rule],
+        ],
+        [
+            context([...fields, field(rule, 'Saved equality')], 3, 4, {
+                [rule]: 17,
+            }),
+            17,
+            [rule],
+        ],
+        [context(fields, 3, 4), 0, ['Packed', 'Ordered']],
+    ]) {
+        runner.context = current;
+        assert.equal(runner.run(), value);
+        assert.deepEqual(
+            formulas.extractIdentifiersFromExpr(runner.expr),
+            dependencies
+        );
+        assert.deepEqual(
+            formulas.extractIdentifiersFromFormula(
+                rule,
+                current.airtableFields
+            ),
+            dependencies
+        );
+        assert.deepEqual(project(rule, current), {
+            status: 'ready',
+            choices: value ? choices : [choices[0]],
+        });
+    }
+    assert.deepEqual([rule].map(formulas.extractIdentifiersFromFormula), [
+        [rule],
+    ]);
+    const literal = new formulas.FormulaRunner('Packed*Ordered=Rate');
+    literal.context = context(
+        [...fields, field('saved', 'Ordered=Rate')],
+        4,
+        4,
+        { saved: 9 }
+    );
+    assert.equal(literal.run(), 36);
+    assert.deepEqual(formulas.extractIdentifiersFromExpr(literal.expr), [
+        'Packed',
+        'Ordered=Rate',
+    ]);
+
+    const invalid = 'Packed=Missing';
+    const current = context(fields, 4, 4);
+    const missing = new formulas.FormulaRunner(invalid);
+    missing.context = current;
+    assert.throws(() => missing.run(), {
+        message: 'Field Missing does not exist.',
+    });
+    for (const selected of [[], ['Keep packing']]) {
+        const result = project(invalid, current, selected);
+        assert.equal(result.status, 'retained-selected');
+        assert.equal(result.reason, 'evaluation-error');
+        assert.deepEqual(result.choices, selected.length ? [choices[0]] : []);
+    }
+
+    for (const gap of ['', ' ', '\n', '\r\n']) {
+        const legacyCall = new formulas.FormulaRunner(`Packed=TRUE${gap}()`);
+        legacyCall.context = current;
+        assert.throws(() => legacyCall.run(), /Unexpected: Packed=TRUE/);
+    }
 }

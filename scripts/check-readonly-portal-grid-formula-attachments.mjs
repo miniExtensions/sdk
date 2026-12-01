@@ -82,6 +82,32 @@ const imageAssets = Object.entries(images).map(([path, { type }]) => [
     },
 ]);
 
+// A 16-second black VP8 clip (16x16 at 1 fps) made with FFmpeg's color source.
+const timelineVideo = Buffer.from(
+    'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAANFEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggETTbuMU6uEHFO7a1OsggMv7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiEDPQAAAAAAAFlSua8iuAQAAAAAAAD/XgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhDuaygDgkLCBELqBEJqBAlWwhFW5gQESVMNn0HNzzWPAi2PFiAAAAAAAAAABZ8iYRaOHRU5DT0RFUkSHi0xhdmMgbGlidnB4Z8ihRaOIRFVSQVRJT05Eh5MwMDowMDoxNi4wMDAwMDAwMDAAH0O2dUCq54EAo6OBAACAEAIAnQEqEAAQAABHCIWFiJmEiAICAAwNYAD+/6tQgKOYgQPoALEBAAUQrAAYADA/9AwAAAD+9rkAo5iBB9AAsQEABRCsABgAMD/0DAAAAP72uQCjmIELuACxAQAFEKwAGAAwP/QMAAAA/va5AKOYgQ+gALEBAAUQrAAYADA/9AwAAAD+9rkAo5iBE4gAsQEABRCsABgAMD/0DAAAAP72uQAfQ7Z1QKDnghdwo5iBAAAAsQEABRCsABgAMD/0DAAAAP72uQCjmIED6ACRAQAFEBAUYADA/9AwAAD+/6tQgKOYgQfQALEBAAUQrAAYADA/9AwAAAD+9rkAo5iBC7gAsQEABRCsABgAMD/0DAAAAP72uQCjmIEPoACxAQAFEKwAGAAwP/QMAAAA/va5AKOYgROIALEBAAUQrAAYADA/9AwAAAD+9rkAH0O2dezngi7go5iBAAAAsQEABRCsABgAMD/0DAAAAP72uQCjmIED6ACxAQAFEKwAGAAwP/QMAAAA/va5AKOYgQfQAJEBAAUQEBRgAMD/0DAAAP7/q1CAo5iBC7gAsQEABRCsABgAMD/0DAAAAP72uQAcU7trkbuPs4EAt4r3gQHxggFo8IED',
+    'base64'
+);
+const sampleRate = 8000;
+const audioBytes = 16 * sampleRate;
+const timelineAudio = Buffer.alloc(44 + audioBytes);
+timelineAudio.write('RIFF', 0);
+timelineAudio.writeUInt32LE(36 + audioBytes, 4);
+timelineAudio.write('WAVEfmt ', 8);
+timelineAudio.writeUInt32LE(16, 16);
+timelineAudio.writeUInt16LE(1, 20); // PCM
+timelineAudio.writeUInt16LE(1, 22); // Mono
+timelineAudio.writeUInt32LE(sampleRate, 24);
+timelineAudio.writeUInt32LE(sampleRate, 28);
+timelineAudio.writeUInt16LE(1, 32);
+timelineAudio.writeUInt16LE(8, 34);
+timelineAudio.write('data', 36);
+timelineAudio.writeUInt32LE(audioBytes, 40);
+timelineAudio.fill(128, 44); // 8-bit PCM silence.
+const timelineMedia = [
+    { filename: 'Timeline video', type: 'video/webm', bytes: timelineVideo },
+    { filename: 'Timeline audio', type: 'audio/wav', bytes: timelineAudio },
+];
+
 async function buildProfile(directory, format) {
     const file = format === 'esm' ? 'fixture.mjs' : 'fixture.cjs';
     writeFileSync(
@@ -456,6 +482,285 @@ async function exercise(browser, origin, assets, mode, screenshotPath) {
     }
 }
 
+async function exerciseMediaArrows(browser, origin, assets) {
+    const context = await browser.newContext({
+        viewport: { width: 1000, height: 700 },
+        serviceWorkers: 'block',
+    });
+    const unexpected = [];
+    const errors = [];
+    const navigations = [];
+    let mounted = false;
+    try {
+        await context.route('**/*', (route) => {
+            const request = route.request();
+            const url = new URL(request.url());
+            if (
+                url.origin === origin &&
+                request.method() === 'GET' &&
+                (url.protocol === 'blob:' ||
+                    (!mounted && assets.has(url.pathname)))
+            )
+                return route.continue();
+            unexpected.push(request.url());
+            return route.abort();
+        });
+        const page = await context.newPage();
+        page.setDefaultTimeout(8000);
+        page.on('pageerror', (error) => errors.push(error.message));
+        await page.addInitScript(
+            (media) => {
+                window.formulaTimelineMedia = media;
+            },
+            timelineMedia.map(({ bytes, ...entry }) => ({
+                ...entry,
+                base64: bytes.toString('base64'),
+            }))
+        );
+        await page.goto(origin + '/?media');
+        page.on('framenavigated', (frame) => navigations.push(frame.url()));
+        page.on('popup', (popup) => navigations.push(popup.url()));
+        mounted = true;
+
+        const reference = page.locator('#native-timeline-reference');
+        const keys = () =>
+            page.evaluate(() => window.readFormulaGalleryMedia.keys());
+        const arrow = async (chord, target, defaultPrevented = false) => {
+            const count = (await keys()).length;
+            await page.keyboard.press(chord);
+            const observed = await keys();
+            assert.equal(observed.length, count + 1);
+            assert.deepEqual(observed.at(-1), {
+                key: chord.split('+').at(-1),
+                target,
+                firstTarget: target,
+                label: target === 'button' ? 'Close' : '',
+                focused: true,
+                trusted: true,
+                defaultPrevented,
+                altKey: chord.startsWith('Alt+'),
+                shiftKey: chord.startsWith('Shift+'),
+            });
+        };
+        const read = (player) =>
+            player.evaluate((node) => {
+                const dialog = node.closest('[role="dialog"]');
+                return {
+                    connected: node.isConnected,
+                    focused: node.ownerDocument.activeElement === node,
+                    kind: node.localName,
+                    controls: node.controls,
+                    paused: node.paused,
+                    source: node.getAttribute('src'),
+                    currentSource: node.currentSrc,
+                    position:
+                        dialog?.querySelector('.mx-sdk-url-gallery__position')
+                            .textContent ?? null,
+                    selection: dialog
+                        ? [
+                              ...dialog.querySelectorAll(
+                                  '.mx-sdk-url-gallery__select'
+                              ),
+                          ].findIndex(
+                              (control) =>
+                                  control.getAttribute('aria-pressed') ===
+                                  'true'
+                          ) + 1
+                        : null,
+                    time: node.currentTime,
+                    calls: window.readFormulaGalleryMedia.calls(node),
+                };
+            });
+        const ready = (player) =>
+            page.waitForFunction(
+                (node) =>
+                    node.readyState >= node.HAVE_CURRENT_DATA &&
+                    node.duration > 12,
+                player
+            );
+        const keepPlayer = async (
+            locator,
+            kind,
+            position = null,
+            selection = null
+        ) => {
+            const player = await locator.elementHandle();
+            assert.ok(player);
+            await ready(player);
+            const deltas = {};
+            for (const key of ['ArrowLeft', 'ArrowRight']) {
+                await player.evaluate((node) => {
+                    node.currentTime = 8;
+                });
+                await page.waitForFunction(
+                    (node) =>
+                        !node.seeking && Math.abs(node.currentTime - 8) < 0.05,
+                    player
+                );
+                await locator.focus();
+                const { time, ...before } = await read(player);
+                assert.deepEqual(
+                    [
+                        before.connected,
+                        before.focused,
+                        before.controls,
+                        before.paused,
+                        before.kind,
+                        before.position,
+                        before.selection,
+                    ],
+                    [true, true, true, true, kind, position, selection]
+                );
+                assert.equal(before.currentSource, before.source);
+                await arrow(key, kind);
+                const { time: _afterKey, ...after } = await read(player);
+                assert.deepEqual(
+                    after,
+                    before,
+                    `${kind} ${key} must keep the exact player and selection`
+                );
+                await page.waitForFunction(
+                    ({ node, start }) =>
+                        !node.seeking &&
+                        Math.abs(node.currentTime - start) > 0.05,
+                    { node: player, start: time }
+                );
+                const { time: settledTime, ...retained } = await read(player);
+                assert.deepEqual(retained, before);
+                deltas[key] = settledTime - time;
+            }
+            return { player, deltas, state: await read(player) };
+        };
+        const retired = async ({ player, state }) => {
+            const after = await read(player);
+            assert.equal(after.connected, false);
+            const calls = after.calls.slice(state.calls.length);
+            if (state.kind === 'video') {
+                assert.equal(after.source, null);
+                assert.deepEqual(calls, ['pause', 'load']);
+            }
+            return { detached: true, calls };
+        };
+        const native = {};
+        for (const kind of ['video', 'audio']) {
+            const { deltas, state } = await keepPlayer(
+                reference.locator(kind),
+                kind
+            );
+            assert.ok(deltas.ArrowLeft < -0.1 && deltas.ArrowRight > 0.1);
+            native[kind] = { deltas, source: state.source };
+        }
+        await reference.evaluate((node) => {
+            node.hidden = true;
+        });
+
+        const trigger = page.getByRole('button', {
+            name: 'Open attachment 1',
+            exact: true,
+        });
+        const opener = await trigger.elementHandle();
+        await page.locator('#before-gallery').focus();
+        await tabTo(page, trigger);
+        await page.keyboard.press('Enter');
+        const dialog = page.getByRole('dialog', {
+            name: 'Formula attachment preview',
+        });
+        const close = dialog.getByRole('button', {
+            name: 'Close',
+            exact: true,
+        });
+        const at = async (kind, position) => {
+            await dialog.getByText(position, { exact: true }).waitFor();
+            const player = await dialog.locator(kind).elementHandle();
+            assert.ok(player);
+            await ready(player);
+            return { player, state: await read(player) };
+        };
+        const video = await keepPlayer(
+            dialog.locator('video'),
+            'video',
+            '1 / 2',
+            1
+        );
+        await dialog.getByRole('button', { name: 'Next', exact: true }).click();
+        const next = await retired(video);
+        const audio = await keepPlayer(
+            dialog.locator('audio'),
+            'audio',
+            '2 / 2',
+            2
+        );
+        await dialog
+            .getByRole('button', { name: 'Previous', exact: true })
+            .click();
+        const previous = await retired(audio);
+        for (const { state, deltas } of [video, audio]) {
+            const expected = native[state.kind];
+            assert.equal(state.source, expected.source);
+            for (const key of ['ArrowLeft', 'ArrowRight'])
+                assert.ok(
+                    Math.abs(deltas[key] - expected.deltas[key]) < 0.05,
+                    `${state.kind} ${key} should seek like the standalone AttachmentPreview`
+                );
+        }
+
+        await close.focus();
+        const first = await at('video', '1 / 2');
+        await arrow('Alt+ArrowRight', 'button');
+        await arrow('Shift+ArrowLeft', 'button');
+        assert.deepEqual(await read(first.player), first.state);
+        await arrow('ArrowRight', 'button', true);
+        const second = await at('audio', '2 / 2');
+        const right = await retired(first);
+        await arrow('ArrowLeft', 'button', true);
+        const last = await at('video', '1 / 2');
+        const left = await retired(second);
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'detached' });
+        const escape = await retired(last);
+        assert.ok(
+            await opener.evaluate((node) => node === document.activeElement)
+        );
+
+        const state = await page.evaluate(() => window.readFormulaGallery());
+        assert.deepEqual(state.effects, {
+            opens: 0,
+            writes: 0,
+            submits: 0,
+            runtimeRequests: 0,
+        });
+        assert.ok(state.recordsUnchanged);
+        assert.deepEqual(state.deliveries.fldFormula, {
+            context: 'portal-detail',
+            physicalKind: 'formula',
+            computed: true,
+            capability: 'readonly',
+            type: 'formula',
+        });
+        assert.deepEqual(unexpected, []);
+        assert.deepEqual(errors, []);
+        assert.deepEqual(navigations, []);
+        return {
+            nativeSeekDeltas: {
+                video: native.video.deltas,
+                audio: native.audio.deltas,
+            },
+            gallerySeekDeltas: { video: video.deltas, audio: audio.deltas },
+            resetsDuringArrows: 0,
+            explicitNavigation: { next, previous },
+            closeNavigation: { right, left, escape },
+            keys: await keys(),
+            effects: state.effects,
+            recordsUnchanged: state.recordsUnchanged,
+            errors,
+            unexpected,
+            navigations,
+        };
+    } finally {
+        await context.close();
+    }
+}
+
 async function runProfile(browser, assets, react, format) {
     const rejected = [];
     const server = createServer((request, response) => {
@@ -484,15 +789,20 @@ async function runProfile(browser, assets, react, format) {
                     react === '19.2.0' && format === 'esm'
                         ? join(output, `${mode}-dialog.png`)
                         : undefined;
-                results.push(
-                    await exercise(
+                const result = await exercise(
+                    browser,
+                    origin,
+                    assets,
+                    mode,
+                    screenshotPath
+                );
+                if (mode === 'grid')
+                    result.mediaArrows = await exerciseMediaArrows(
                         browser,
                         origin,
-                        assets,
-                        mode,
-                        screenshotPath
-                    )
-                );
+                        assets
+                    );
+                results.push(result);
             } catch (error) {
                 results.push({ mode, error: error.message });
             }
@@ -514,6 +824,9 @@ const receipt = {
     fixtureSha256: hash(fixture),
     imageSha256: Object.fromEntries(
         imageAssets.map(([path, { bytes }]) => [path, hash(bytes)])
+    ),
+    mediaSha256: Object.fromEntries(
+        timelineMedia.map(({ type, bytes }) => [type, hash(bytes)])
     ),
     profiles: [],
 };

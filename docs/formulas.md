@@ -258,6 +258,12 @@ fields even when the schema contains a field named `Qty,0`. The schema-less
 extractor keeps a compact identifier that already parsed, so use the schema
 overload when you need the same dependencies as the bound runner.
 
+Schema-aware evaluation also recognizes compact equality between two bare
+field references, as in `Packed=Ordered`. An exact field name or ID with that
+spelling keeps its literal meaning. Use `{Packed}={Ordered}` to make equality
+explicit. The one-argument dependency extractor keeps `Packed=Ordered` as a
+single reference.
+
 Linked-record labels require supplied linked-table metadata and records. The
 engine uses record IDs when that context is unavailable. It performs no network
 request to fill missing data.

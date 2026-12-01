@@ -606,6 +606,15 @@ function GalleryDialog(props: DialogProps): ReactNode {
                             event.shiftKey
                         )
                             return;
+                        const target = event.target as Node;
+                        const MediaElement =
+                            target.ownerDocument?.defaultView?.HTMLMediaElement;
+                        if (
+                            MediaElement &&
+                            target instanceof MediaElement &&
+                            target.controls
+                        )
+                            return;
                         event.preventDefault();
                         chooseFromNavigation(
                             props.index + (event.key === 'ArrowLeft' ? -1 : 1)

@@ -2,6 +2,7 @@ import { createElement as h, StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
     AirtableGrid,
+    AttachmentPreview,
     FormulaField,
     projectComputedFormulaDisplay,
     ReadonlyPortalGrid,
@@ -34,10 +35,25 @@ const fieldSchema = columns.map(([id, name, type]) => ({
 }));
 const params = new URLSearchParams(location.search);
 const spanish = params.has('spanish');
-const entries = [
-    { url: location.origin + '/first.png' },
-    { url: location.origin + (spanish ? '/first.png' : '/second.jpg') },
-];
+const media = params.has('media');
+const entries = media
+    ? window.formulaTimelineMedia.map(({ base64, ...attachment }) => ({
+          ...attachment,
+          url: URL.createObjectURL(
+              new Blob(
+                  [
+                      Uint8Array.from(atob(base64), (character) =>
+                          character.charCodeAt(0)
+                      ),
+                  ],
+                  { type: attachment.type }
+              )
+          ),
+      }))
+    : [
+          { url: location.origin + '/first.png' },
+          { url: location.origin + (spanish ? '/first.png' : '/second.jpg') },
+      ];
 const formulaOutput = entries.map(({ url }) => url).join(' ');
 const gallery = {
     entries,
@@ -158,6 +174,60 @@ function GridFixture() {
     );
 }
 
+if (media) {
+    const mediaCalls = new WeakMap();
+    const arrows = [];
+    const calls = (node) => mediaCalls.get(node) ?? [];
+    const record = (node, method) => {
+        mediaCalls.set(node, [...calls(node), method]);
+    };
+    const prototype = HTMLMediaElement.prototype;
+    for (const method of ['pause', 'load']) {
+        const original = prototype[method];
+        prototype[method] = function () {
+            record(this, method);
+            return original.call(this);
+        };
+    }
+    const time = Object.getOwnPropertyDescriptor(prototype, 'currentTime');
+    Object.defineProperty(prototype, 'currentTime', {
+        ...time,
+        set(seconds) {
+            record(this, 'currentTime');
+            time.set.call(this, seconds);
+        },
+    });
+    document.addEventListener(
+        'keydown',
+        (event) => {
+            if (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+                arrows.push({
+                    event,
+                    focused: document.activeElement === event.target,
+                    target: event.target.localName,
+                    firstTarget: event.composedPath()[0]?.localName,
+                    label:
+                        event.target.getAttribute('aria-label') ??
+                        event.target.textContent.trim(),
+                });
+        },
+        true
+    );
+    window.readFormulaGalleryMedia = {
+        calls,
+        // Read cancellation after React and the native key event have finished.
+        keys: () =>
+            arrows.map(({ event, ...target }) => ({
+                ...target,
+                key: event.key,
+                trusted: event.isTrusted,
+                defaultPrevented: event.defaultPrevented,
+                altKey: event.altKey,
+                shiftKey: event.shiftKey,
+            })),
+    };
+}
+
 const isStandalone = params.has('standalone');
 createRoot(document.getElementById('root')).render(
     h(
@@ -178,7 +248,15 @@ createRoot(document.getElementById('root')).render(
                 'Before gallery'
             ),
             isStandalone ? h(ReadOnlyURLGallery, gallery) : h(GridFixture)
-        )
+        ),
+        media &&
+            h(
+                'section',
+                { id: 'native-timeline-reference' },
+                entries.map((attachment) =>
+                    h(AttachmentPreview, { key: attachment.url, attachment })
+                )
+            )
     )
 );
 document.addEventListener(

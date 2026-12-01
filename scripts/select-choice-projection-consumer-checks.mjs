@@ -201,6 +201,7 @@ function checkBareFormulaArguments(api, formulas) {
     });
     const fields = [
         field('stock', 'Stock'),
+        field('level', 'Level'),
         field('price', 'Price'),
         field('qty', 'Qty'),
     ];
@@ -212,10 +213,13 @@ function checkBareFormulaArguments(api, formulas) {
             id: 'order',
             fields: {
                 stock,
+                level: 2,
                 price: 3,
                 qty: 4,
                 literal: 7,
                 extra: 2,
+                product: 0,
+                'Price*Qty': 0,
                 'Qty,0': 9,
             },
         },
@@ -225,7 +229,7 @@ function checkBareFormulaArguments(api, formulas) {
         { id: 's', name: 'Standard' },
         { id: 'e', name: 'Express' },
     ];
-    const project = (formula, stock, selectedValues = []) =>
+    const project = (formula, stock, selectedValues = [], schema = fields) =>
         api.projectSelectChoices({
             choices,
             selectedValues,
@@ -234,7 +238,7 @@ function checkBareFormulaArguments(api, formulas) {
             retainSelected: true,
             evaluation: api.createSelectFormulaEvaluation({
                 enabled: true,
-                context: context(stock),
+                context: context(stock, schema),
                 formulaForChoice: (choice) =>
                     choice.id === 'e' ? formula : '1',
             }),
@@ -314,6 +318,76 @@ function checkBareFormulaArguments(api, formulas) {
             source
         );
     }
+    for (const product of [
+        field('product', 'Price*Qty'),
+        field('Price*Qty', 'Saved product'),
+    ]) {
+        const schema = [...fields, product];
+        for (const [source, value, deps] of [
+            [
+                'IF(Stock+{Level},Price*Qty , 0)',
+                12,
+                ['Stock', 'Level', 'Price', 'Qty'],
+            ],
+            [
+                'AND(Stock+{Level},Price*Qty)',
+                1,
+                ['Stock', 'Level', 'Price', 'Qty'],
+            ],
+            [
+                'IF(Stock+{Level},Price*Qty,0)',
+                12,
+                ['Stock', 'Level', 'Price', 'Qty'],
+            ],
+            ['IF(1, Price*Qty, 0)', 0, ['Price*Qty']],
+            ['IF(1,Price*Qty,0)', 0, ['Price*Qty']],
+        ]) {
+            const runner = new formulas.FormulaRunner(source);
+            runner.context = context(4, schema);
+            assert.equal(runner.run(), value, source);
+            assert.deepEqual(
+                formulas.extractIdentifiersFromExpr(runner.expr),
+                deps,
+                source
+            );
+            assert.deepEqual(
+                formulas.extractIdentifiersFromFormula(source, schema),
+                deps,
+                source
+            );
+            const result = project(source, 4, [], schema);
+            assert.equal(result.status, 'ready', source);
+            assert.deepEqual(
+                result.choices,
+                value ? choices : [choices[0]],
+                source
+            );
+        }
+    }
+    const trailing = 'IF(Stock+2, 1, 0)';
+    const trailingFields = [...fields, field('product', 'Stock+2')];
+    const trailingRunner = new formulas.FormulaRunner(trailing);
+    trailingRunner.context = context(4, trailingFields);
+    assert.equal(trailingRunner.run(), 1);
+    assert.deepEqual(formulas.extractIdentifiersFromExpr(trailingRunner.expr), [
+        'Stock',
+    ]);
+    assert.deepEqual(
+        formulas.extractIdentifiersFromFormula(trailing, trailingFields),
+        ['Stock']
+    );
+    const trailingChoices = project(trailing, 4, [], trailingFields);
+    assert.equal(trailingChoices.status, 'ready');
+    assert.deepEqual(trailingChoices.choices, choices);
+    const braced = project(
+        'IF({Stock},{Price}*{Qty},0)',
+        4,
+        [],
+        [...fields, suffix]
+    );
+    assert.equal(braced.status, 'ready');
+    assert.deepEqual(braced.choices, choices);
+
     const malformed = project('IF(Stock, 1, )', 4, ['Standard']);
     assert.equal(malformed.status, 'retained-selected');
     assert.equal(malformed.reason, 'evaluation-error');

@@ -251,7 +251,10 @@ provide names absent from SDK metadata.
 Inside a function, a comma after a bare field can separate arguments, as in
 `IF(Stock, 1, 0)` or `IF(Stock,1,0)`. Schema-aware parsing keeps an exact
 legacy comma-bearing name or ID, including a previously resolved arithmetic
-operand. Use braces to make a comma-bearing reference explicit. The schema-less
+operand. An existing separator inside a compact arithmetic run preserves its
+arithmetic scope, as in `IF(Stock+{Level},Price*Qty , 0)`. Use braces to make a comma-bearing
+reference explicit, or write `IF({Stock},{Price}*{Qty},0)` to multiply the two
+fields even when the schema contains a field named `Qty,0`. The schema-less
 extractor keeps a compact identifier that already parsed, so use the schema
 overload when you need the same dependencies as the bound runner.
 

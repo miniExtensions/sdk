@@ -333,6 +333,11 @@ describe('function argument separators after bare references', () => {
                 comma: 7,
                 whole: 8,
                 product: 73,
+                savedCondition: 0,
+                savedGlue: 4,
+                ...(airtableFields.some(({ id }) => id === 'Price*Qty')
+                    ? { 'Price*Qty': 0 }
+                    : {}),
                 'Stock,1,0': 9,
                 'Qty,0': 9,
             },
@@ -460,6 +465,141 @@ describe('function argument separators after bare references', () => {
         assert.equal(spaced.run(), 73);
         spaced.context = context();
         assert.equal(spaced.run(), 12);
+    });
+
+    it('keeps existing arithmetic scope over already exposed call separators', () => {
+        const product = field('Price*Qty', 'Saved product');
+        const commaLevel = field('level', 'Level,Backup');
+        const fields = [...ordinary, product];
+        for (const [source, schema, value, expected] of [
+            [
+                'IF(Stock+{Level},Price*Qty , 0)',
+                fields,
+                12,
+                ['Stock', 'Level', 'Price', 'Qty'],
+            ],
+            [
+                'AND(Stock+{Level},Price*Qty)',
+                fields,
+                1,
+                ['Stock', 'Level', 'Price', 'Qty'],
+            ],
+            [
+                'IF(Stock+{Level},Price*Qty,0)',
+                fields,
+                12,
+                ['Stock', 'Level', 'Price', 'Qty'],
+            ],
+            [
+                'IF(Stock+"2",Price*Qty , 0)',
+                fields,
+                12,
+                ['Stock', 'Price', 'Qty'],
+            ],
+            [
+                'IF(Stock+2,Price*Qty , 0)',
+                fields,
+                12,
+                ['Stock', 'Price', 'Qty'],
+            ],
+            [
+                'IF(Stock+{Level,Backup},Price*Qty , 0)',
+                [...fields, commaLevel],
+                12,
+                ['Stock', 'Level,Backup', 'Price', 'Qty'],
+            ],
+            [
+                'IF(1,Stock+{Level},Price*Qty)',
+                fields,
+                6,
+                ['Stock', 'Level', 'Price', 'Qty'],
+            ],
+            [
+                'IF({Stock}+{Level},Price*Qty , 0)',
+                fields,
+                0,
+                ['Stock', 'Level', 'Price*Qty'],
+            ],
+            ['IF(1, Price*Qty, 0)', fields, 0, ['Price*Qty']],
+            ['IF(1,Price*Qty,0)', fields, 0, ['Price*Qty']],
+        ] as const) {
+            const runner = new FormulaRunner(source);
+            runner.context = context([...schema]);
+            assert.equal(runner.run(), value, source);
+            assert.deepEqual(
+                runner.runWithOutcome(),
+                { type: 'value', value },
+                source
+            );
+            assert.deepEqual(
+                extractIdentifiersFromExpr(runner.expr),
+                expected,
+                source
+            );
+            assert.deepEqual(
+                extractIdentifiersFromFormula(source, schema),
+                expected,
+                source
+            );
+        }
+        for (const [condition, deps] of [
+            ['Stock+2', ['Stock']],
+            ['Stock+"2"', ['Stock']],
+            ['Stock+{Level}', ['Stock', 'Level']],
+        ] as const) {
+            const schema = [...fields, field('savedCondition', condition)];
+            const source = `IF(${condition}, 1, 0)`;
+            const runner = new FormulaRunner(source);
+            runner.context = context(schema);
+            assert.equal(runner.run(), 1, source);
+            assert.deepEqual(
+                extractIdentifiersFromExpr(runner.expr),
+                deps,
+                source
+            );
+            assert.deepEqual(
+                extractIdentifiersFromFormula(source, schema),
+                deps,
+                source
+            );
+        }
+        const glued = 'IF(Price*Stock,{X}+{Level}, 1, 0)';
+        const schema = [
+            ...fields,
+            field('savedGlue', 'Stock,{X}'),
+            field('savedCondition', 'Price*Stock,{X}+{Level}'),
+        ];
+        const gluedRunner = new FormulaRunner(glued);
+        gluedRunner.context = context(schema);
+        assert.equal(gluedRunner.run(), 1);
+        assert.deepEqual(extractIdentifiersFromExpr(gluedRunner.expr), [
+            'Price',
+            'Stock,{X}',
+            'Level',
+        ]);
+        assert.deepEqual(extractIdentifiersFromFormula(glued, schema), [
+            'Price',
+            'Stock,{X}',
+            'Level',
+        ]);
+
+        const quoted = 'IF(Stock+"2,0",Price*Qty , 0)';
+        const runner = new FormulaRunner(quoted);
+        runner.context = context(fields);
+        assert.deepEqual(runner.runWithOutcome(), {
+            type: 'error',
+            code: 'non-finite-result',
+        });
+        assert.deepEqual(extractIdentifiersFromExpr(runner.expr), [
+            'Stock',
+            'Price',
+            'Qty',
+        ]);
+        assert.deepEqual(extractIdentifiersFromFormula(quoted, fields), [
+            'Stock',
+            'Price',
+            'Qty',
+        ]);
     });
 
     it('preserves legacy comma operands on either side of explicit operands', () => {

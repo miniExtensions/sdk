@@ -1,5 +1,6 @@
 import {
     AirtableFieldType,
+    type AirtableCollaborator,
     type AirtableValue,
     type FormLoadedResult,
     type RuntimeAirtableField,
@@ -17,6 +18,7 @@ import {
     createAddressAutocompleteControl,
     AddressAutocompleteConfigurationError,
     formatNumberInputCompatibility,
+    removeCollaboratorSelection,
     type SelectFieldAvailability,
 } from '@miniextensions/sdk/ui';
 import { getValidFormUrlHref } from '@miniextensions/sdk/forms';
@@ -839,6 +841,45 @@ const isCreatedBySchema = (schema: RuntimeFieldSchema): boolean =>
     schema.fieldType === AirtableFieldType.CREATED_BY &&
     schema.airtableField.config.type === AirtableFieldType.CREATED_BY;
 
+const isPhysicalMultipleCollaborators = (schema: RuntimeFieldSchema): boolean =>
+    schema.fieldType === AirtableFieldType.MULTIPLE_COLLABORATORS &&
+    schema.airtableField.config.type ===
+        AirtableFieldType.MULTIPLE_COLLABORATORS &&
+    schema.airtableField.isComputed !== true;
+
+const isStoredCollaborator = (
+    value: unknown
+): value is AirtableCollaborator => {
+    if (
+        value === null ||
+        typeof value !== 'object' ||
+        Object.getPrototypeOf(value) !== Object.prototype
+    )
+        return false;
+    const actor = value as Record<string, unknown>;
+    return (
+        typeof actor.id === 'string' &&
+        typeof actor.name === 'string' &&
+        typeof actor.email === 'string' &&
+        (actor.profilePicUrl === undefined ||
+            typeof actor.profilePicUrl === 'string')
+    );
+};
+
+const selectedCollaborators = (
+    value: AirtableValue | undefined
+): AirtableCollaborator[] | null => {
+    if (value == null) return [];
+    if (!Array.isArray(value)) return null;
+    const dense = Array.from(value);
+    return dense.every(
+        (item, index): item is AirtableCollaborator =>
+            Object.hasOwn(value, index) && isStoredCollaborator(item)
+    )
+        ? dense
+        : null;
+};
+
 const createdByLabel = (value: AirtableValue | undefined): string => {
     if (value == null) return '';
     if (
@@ -896,6 +937,157 @@ const readOnlyAiText = (
     });
 };
 
+function mountCollaboratorRemoval(
+    binding: FormFieldBinding,
+    schema: RuntimeFieldSchema,
+    changed: () => void,
+    beforeChange?: () => void,
+    onError?: (error: unknown) => void
+): FieldControl {
+    const fieldId = schema.airtableField.id;
+    const node = element('div');
+    const title = element('div', schema.airtableField.name);
+    const list = element('ul');
+    list.dataset.fieldId = fieldId;
+    const message = element('p');
+    const status = element('p', '', 'field-hint');
+    status.setAttribute('role', 'status');
+    node.append(title, list, message, status);
+    let active = true;
+    let destroyed = false;
+    let rendered = '';
+
+    const currentField = (state: FormFieldSnapshot) => {
+        const field = state.field;
+        return !state.retired &&
+            state.visibility.type === 'visible' &&
+            field?.fieldId === fieldId &&
+            field.fieldType === AirtableFieldType.MULTIPLE_COLLABORATORS &&
+            field.schema.airtableField.id === fieldId &&
+            isPhysicalMultipleCollaborators(field.schema)
+            ? field
+            : null;
+    };
+    const canChange = (
+        state: FormFieldSnapshot,
+        config: RuntimeFieldSchema['miniExtConfig']
+    ) =>
+        active &&
+        !state.readOnly &&
+        state.canEdit &&
+        !hasMaskedValuePolicy(config) &&
+        !(config && 'readOnly' in config && config.readOnly === true);
+    const writableSelection = () => {
+        if (destroyed || !active) return null;
+        const state = binding.getSnapshot();
+        const field = currentField(state);
+        return field && canChange(state, field.schema.miniExtConfig)
+            ? selectedCollaborators(state.value)
+            : null;
+    };
+
+    const render = (state: FormFieldSnapshot) => {
+        if (destroyed) return;
+        const field = currentField(state);
+        const config = field?.schema.miniExtConfig;
+        const masked = hasMaskedValuePolicy(config);
+        const selected =
+            field && !masked ? selectedCollaborators(state.value) : [];
+        node.hidden = field === null;
+        node.inert = !active || field === null;
+        node.setAttribute('aria-busy', String(state.pending));
+        if (field) {
+            title.textContent = field.title;
+            list.setAttribute('aria-label', field.title);
+        }
+        status.textContent = field
+            ? fieldValidationText(state, selected !== null)
+            : '';
+        message.textContent = masked
+            ? '••••••••'
+            : selected === null
+              ? 'Value unavailable'
+              : '';
+        list.hidden = !selected?.length;
+        const canRemove = field !== null && canChange(state, config);
+        const labels = (selected ?? []).map(({ id, name, email }) => ({
+            id,
+            label: name || email,
+        }));
+        const key = JSON.stringify([canRemove, labels]);
+        if (key === rendered) return;
+        rendered = key;
+        list.replaceChildren(
+            ...labels.map(({ id, label }) => {
+                const item = element('li', label);
+                if (canRemove) {
+                    const remove = element(
+                        'button',
+                        undefined,
+                        'secondary starter-collaborator-remove'
+                    );
+                    const removeLabel = `Remove collaborator ${label}`;
+                    remove.type = 'button';
+                    remove.setAttribute('aria-label', removeLabel);
+                    remove.title = removeLabel;
+                    remove.addEventListener('click', () => {
+                        if (
+                            !remove.isConnected ||
+                            !list.contains(remove) ||
+                            !writableSelection()?.some(
+                                (actor) => actor.id === id
+                            )
+                        )
+                            return;
+                        try {
+                            beforeChange?.();
+                            if (!list.contains(remove)) return;
+                            const current = writableSelection();
+                            if (current === null) return;
+                            const next = removeCollaboratorSelection(
+                                current,
+                                id
+                            );
+                            if (
+                                next.length !== current.length &&
+                                binding.setValue(next).accepted
+                            )
+                                changed();
+                        } catch (error) {
+                            onError?.(error);
+                        }
+                    });
+                    item.append(remove);
+                }
+                return item;
+            })
+        );
+    };
+    const stop = binding.subscribe(render);
+    return {
+        node,
+        // The action commits directly to the binding. Do not journal raw actor objects.
+        editable: false,
+        read: () => null,
+        write: () => render(binding.getSnapshot()),
+        setActive(next) {
+            if (destroyed || active === next) return;
+            active = next;
+            render(binding.getSnapshot());
+        },
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            node.hidden = true;
+            node.inert = true;
+            list.replaceChildren();
+            message.textContent = '';
+            status.textContent = '';
+        },
+    };
+}
+
 /** Stock renderer for a caller-owned binding; unmount leaves draft/model ownership intact. */
 export function mountBoundFormField(
     binding: FormFieldBinding,
@@ -910,6 +1102,19 @@ export function mountBoundFormField(
     existingRecord = false
 ): FieldControl {
     const initial = binding.getSnapshot();
+    if (
+        directRootForm &&
+        existingRecord &&
+        !initial.readOnly &&
+        isPhysicalMultipleCollaborators(schema)
+    )
+        return mountCollaboratorRemoval(
+            binding,
+            schema,
+            changed,
+            beforeChange,
+            onError
+        );
     if (directRootForm && existingRecord && isCreatedBySchema(schema)) {
         const node = element('div');
         const fieldId = schema.airtableField.id;

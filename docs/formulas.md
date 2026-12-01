@@ -238,8 +238,8 @@ Use `extractIdentifiersFromFormula(source, context.airtableFields)` to get the
 dependencies selected for a schema, or `extractIdentifiersFromExpr(runner.expr)`
 after assigning that context. Reassign the context after changing field names or
 IDs. A previously captured AST continues to represent the parse at the time it
-was captured. The one-argument extractor and direct Lexer/Parser calls keep
-their original grammar. Before context is available, the runner uses the
+was captured. For arithmetic, the one-argument extractor and direct Lexer/Parser
+calls keep their original grammar. Before context is available, the runner uses the
 original parse when it is valid. A compact-only expression can be parsed before
 context and is checked again when a schema is assigned. A failed assignment
 keeps the previous binding. If a formula already parsed with the original
@@ -247,6 +247,13 @@ grammar and its arithmetic interpretation is invalid, the runner keeps the
 original parse and evaluation-time lookup. Runners using a custom
 `resolveFieldReference` keep the original grammar because that resolver can
 provide names absent from SDK metadata.
+
+Inside a function, a comma after a bare field can separate arguments, as in
+`IF(Stock, 1, 0)` or `IF(Stock,1,0)`. Schema-aware parsing keeps an exact
+legacy comma-bearing name or ID, including a previously resolved arithmetic
+operand. Use braces to make a comma-bearing reference explicit. The schema-less
+extractor keeps a compact identifier that already parsed, so use the schema
+overload when you need the same dependencies as the bound runner.
 
 Linked-record labels require supplied linked-table metadata and records. The
 engine uses record IDs when that context is unavailable. It performs no network

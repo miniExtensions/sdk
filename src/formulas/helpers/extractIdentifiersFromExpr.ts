@@ -30,8 +30,8 @@ export const extractIdentifiersFromExpr: (expr: Expr) => string[] = (expr) => {
 };
 
 /**
- * With field schema, extract the references selected by contextual arithmetic
- * parsing. A schema-less call retains the original bare-identifier grammar.
+ * With field schema, extract the references selected by contextual parsing.
+ * A schema-less call keeps valid legacy bare identifiers.
  */
 export function extractIdentifiersFromFormula(
     formula: string,

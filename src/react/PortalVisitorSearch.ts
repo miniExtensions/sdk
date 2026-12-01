@@ -206,6 +206,7 @@ export function PortalVisitorSearch({
                 )
                     return;
                 event.preventDefault();
+                if (event.repeat) return;
                 if (owns(entry))
                     submit(entry, { source: 'submit', searchTerm: entry.text });
             },

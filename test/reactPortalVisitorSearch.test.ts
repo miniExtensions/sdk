@@ -168,10 +168,44 @@ it('hydrates the existing labelled input before enabling the available owner', a
     assert.equal(owner.listeners.size, 0);
 });
 
-it('commits exact draft text on Enter or button click and clears without submitting the outer form', async (t) => {
+it('submits exact draft text once per Enter press or Search click and clears without submitting the outer form', async (t) => {
     const f = await htmlPresentationFixture(t);
     const owner = host();
-    await f.render(h(PortalVisitorSearch, { port: owner.port }));
+    const firstPageGenerations: number[] = [];
+    let releaseFirstRequest!: () => void;
+    const port: PortalVisitorSearchProps['port'] = {
+        ...owner.port,
+        apply(command) {
+            const frame = owner.port.read();
+            assert.ok(frame);
+            assert.deepEqual(command.stamp, frame.stamp);
+            assert.equal(command.expectedSearchTerm, frame.searchTerm);
+            assert.equal(
+                command.expectedPublicationRevision,
+                frame.publicationRevision
+            );
+            owner.commands.push(command);
+            const publication =
+                command.searchTerm === frame.searchTerm
+                    ? undefined
+                    : owner.commit(command.searchTerm);
+            const generation =
+                publication?.generation ?? owner.advanceGeneration().generation;
+            firstPageGenerations.push(generation);
+            const outcome: PortalVisitorSearchOutcome = {
+                type: 'allocated',
+                requestId: `read-${generation}`,
+                generation,
+                ...(publication && { committedPublication: publication }),
+            };
+            if (firstPageGenerations.length === 1)
+                return new Promise<PortalVisitorSearchOutcome>((resolve) => {
+                    releaseFirstRequest = () => resolve(outcome);
+                });
+            return outcome;
+        },
+    };
+    await f.render(h(PortalVisitorSearch, { port }));
     assert.equal(owner.listeners.size, 1);
     const input = f.container.querySelector('input');
     const label = f.container.querySelector('label');
@@ -194,18 +228,31 @@ it('commits exact draft text on Enter or button click and clears without submitt
             input.dispatchEvent(new f.window.Event('input', { bubbles: true }));
         });
     };
-    const enter = async (keyCode: number, isComposing: boolean) => {
-        const event = new f.window.KeyboardEvent('keydown', {
+    const enter = async ({
+        type = 'keydown',
+        keyCode = 13,
+        isComposing = false,
+        repeat = false,
+    } = {}) => {
+        const event = new f.window.KeyboardEvent(type, {
             key: 'Enter',
             keyCode,
             isComposing,
+            repeat,
             bubbles: true,
             cancelable: true,
         });
         await act(async () => {
             input.dispatchEvent(event);
         });
+        f.unchangedEffects();
         return event;
+    };
+    const pressEnter = async (repeat = false) => {
+        const event = await enter({ repeat });
+        assert.equal(event.repeat, repeat);
+        assert.equal(event.defaultPrevented, true);
+        assert.equal(f.window.document.activeElement, input);
     };
     input.focus();
     await edit('に');
@@ -213,7 +260,7 @@ it('commits exact draft text on Enter or button click and clears without submitt
         [13, true],
         [229, false],
     ] as const) {
-        const event = await enter(keyCode, isComposing);
+        const event = await enter({ keyCode, isComposing });
         assert.deepEqual(
             {
                 defaultPrevented: event.defaultPrevented,
@@ -225,25 +272,44 @@ it('commits exact draft text on Enter or button click and clears without submitt
         assert.equal(f.window.document.activeElement, input);
     }
 
+    await edit('Atlas');
+    assert.equal(input.value, 'Atlas');
+    assert.deepEqual(owner.commands, []);
+    await pressEnter();
+    await pressEnter(true);
+    await pressEnter(true);
+    await enter({ type: 'keyup' });
+    assert.deepEqual(firstPageGenerations, [2]);
+    assert.equal(input.value, 'Atlas');
+
+    // The first receipt is still held. A fresh press can reload the same term.
+    await pressEnter();
+    await enter({ type: 'keyup' });
+    assert.deepEqual(firstPageGenerations, [2, 3]);
+    await act(async () => releaseFirstRequest());
+    assert.deepEqual(firstPageGenerations, [2, 3]);
+
     await edit('  latest café  ');
     assert.equal(input.value, '  latest café  ');
-    assert.deepEqual(owner.commands, []);
-    assert.equal((await enter(13, false)).defaultPrevented, true);
-    assert.deepEqual(
-        owner.commands.map(({ source, searchTerm }) => [source, searchTerm]),
-        [['submit', '  latest café  ']]
-    );
+    await pressEnter();
+    await enter({ type: 'keyup' });
+    assert.deepEqual(firstPageGenerations, [2, 3, 4]);
     await f.click(button('Search'));
+    assert.deepEqual(firstPageGenerations, [2, 3, 4, 5]);
     await f.click(button('Clear search'));
+    assert.deepEqual(firstPageGenerations, [2, 3, 4, 5, 6]);
     assert.deepEqual(
         owner.commands.map(({ source, searchTerm }) => [source, searchTerm]),
         [
+            ['submit', 'Atlas'],
+            ['submit', 'Atlas'],
             ['submit', '  latest café  '],
             ['submit', '  latest café  '],
             ['clear', ''],
         ]
     );
     assert.equal(input.value, '');
+    assert.equal(f.window.document.activeElement, input);
     await f.render(null);
     assert.equal(owner.listeners.size, 0);
 });

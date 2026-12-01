@@ -10,7 +10,10 @@ import {
 import {
     createSelectControl,
     mountSelectControl,
+    type SelectControl,
     type SelectionModel,
+    type SelectionOption,
+    type SelectionState,
     createAddressAutocompleteControl,
     AddressAutocompleteConfigurationError,
     formatNumberInputCompatibility,
@@ -261,12 +264,129 @@ export const formFieldControl = (
     );
 };
 
+let nextRadioGroup = 0;
+
+const mountSingleSelectList = (
+    model: SelectionModel,
+    title: string,
+    fieldId: string,
+    getPhysicalChoices: () => readonly SelectFieldChoice[],
+    choose: (value: readonly string[]) => void
+): SelectControl => {
+    const name = `starter-single-select-${++nextRadioGroup}`;
+    const fieldset = element(
+        'fieldset',
+        undefined,
+        'starter-single-select-list'
+    );
+    const legend = element('legend', title);
+    fieldset.append(legend);
+    const radios = new Map<
+        string,
+        {
+            input: HTMLInputElement;
+            label: HTMLLabelElement;
+            caption: HTMLSpanElement;
+        }
+    >();
+    let nextRadio = 0;
+    let destroyed = false;
+    const render = (state: SelectionState): void => {
+        if (destroyed) return;
+        const active = fieldset.ownerDocument.activeElement;
+        fieldset.disabled = state.disabled || state.readOnly;
+        const available = new Map(
+            state.options.map((option) => [option.value, option])
+        );
+        const selected = state.selectedOptions[0];
+        const options = new Map<string, SelectionOption>();
+        // Preserve physical order even if the current draft choice is filtered.
+        for (const { name } of getPhysicalChoices()) {
+            const option =
+                available.get(name) ??
+                (selected?.value === name ? selected : undefined);
+            if (option != null) options.set(name, option);
+        }
+        for (const [value, radio] of radios) {
+            if (options.has(value)) continue;
+            radio.label.remove();
+            radios.delete(value);
+        }
+        let position = legend.nextElementSibling;
+        for (const option of options.values()) {
+            let radio = radios.get(option.value);
+            if (!radio) {
+                const input = element('input');
+                input.type = 'radio';
+                input.id = `${name}-${++nextRadio}`;
+                input.name = name;
+                input.value = option.value;
+                input.dataset.fieldId = fieldId;
+                const label = element('label');
+                label.htmlFor = input.id;
+                const caption = element('span');
+                label.append(input, caption);
+                radio = { input, label, caption };
+                radios.set(option.value, radio);
+            }
+            const checked = state.value.includes(option.value);
+            radio.input.checked = checked;
+            radio.input.disabled = option.disabled === true && !checked;
+            if (radio.caption.textContent !== option.label)
+                radio.caption.textContent = option.label;
+            if (radio.label !== position)
+                fieldset.insertBefore(radio.label, position);
+            position = radio.label.nextElementSibling;
+        }
+        if (
+            active instanceof HTMLInputElement &&
+            fieldset.contains(active) &&
+            fieldset.ownerDocument.activeElement !== active &&
+            !fieldset.disabled &&
+            !active.disabled
+        )
+            active.focus({ preventScroll: true });
+    };
+    const stop = model.subscribe(render);
+    const activate = (event: MouseEvent): void => {
+        const input = event.target;
+        if (
+            event.defaultPrevented ||
+            destroyed ||
+            fieldset.disabled ||
+            !(input instanceof HTMLInputElement) ||
+            input.disabled ||
+            radios.get(input.value)?.input !== input
+        )
+            return;
+        // A native arrow activation dispatches a click. The same intent
+        // path also allows an already-selected choice to clear.
+        choose(
+            model.getState().value.includes(input.value) ? [] : [input.value]
+        );
+        render(model.getState());
+    };
+    fieldset.addEventListener('click', activate);
+    return {
+        element: fieldset,
+        model,
+        destroy: () => {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            fieldset.removeEventListener('click', activate);
+            fieldset.disabled = true;
+        },
+    };
+};
+
 const selectFieldControl = (
     schema: RuntimeFieldSchema,
     initialValue: AirtableValue | undefined,
     onChange: () => void,
     forceReadOnly = false,
-    boundModel?: SelectionModel
+    boundModel?: SelectionModel,
+    list?: { binding: FormFieldBinding; beforeChange?: () => void }
 ): FieldControl => {
     const config = schema.miniExtConfig;
     const title =
@@ -284,7 +404,37 @@ const selectFieldControl = (
     let availabilityReady = true;
     let eligibleOptions: SelectFieldAvailability['options'] = [];
     const select = boundModel
-        ? mountSelectControl(boundModel, { label: title })
+        ? list
+            ? mountSingleSelectList(
+                  boundModel,
+                  title,
+                  schema.airtableField.id,
+                  () => {
+                      const config =
+                          list.binding.getSnapshot().field?.schema.airtableField
+                              .config;
+                      return config?.type === AirtableFieldType.SINGLE_SELECT
+                          ? (config.options?.choices ?? [])
+                          : [];
+                  },
+                  (values) => {
+                      const before = list.binding.getSnapshot();
+                      if (!before.canEdit || !boundModel.canChoose(values))
+                          return;
+                      list.beforeChange?.();
+                      if (!list.binding.getSnapshot().canEdit) return;
+                      // The caller-owned model writes the bound draft itself.
+                      boundModel.choose(values);
+                      const after = list.binding.getSnapshot();
+                      if (
+                          !after.retired &&
+                          after.value !== before.value &&
+                          after.value === (values[0] ?? null)
+                      )
+                          onChange();
+                  }
+              )
+            : mountSelectControl(boundModel, { label: title })
         : createSelectControl({
               field: schema,
               value: initialValue,
@@ -297,7 +447,7 @@ const selectFieldControl = (
     const change = () => {
         if (!destroyed) onChange();
     };
-    if (boundModel) select.element.addEventListener('change', change);
+    if (boundModel && !list) select.element.addEventListener('change', change);
     const input = select.element.querySelector('select');
     if (input != null) input.dataset.fieldId = schema.airtableField.id;
     const node = element('div');
@@ -902,39 +1052,55 @@ export function mountBoundFormField(
     }
     let control: FieldControl;
     let writingFromControl = false;
-    control = formFieldControl(
-        schema,
-        initial.value,
-        () => {
-            if (binding.getSnapshot().retired) return;
-            beforeChange?.();
-            writingFromControl = true;
-            try {
-                if (
-                    plainTextInput &&
-                    characterLimit !== undefined &&
-                    plainTextInput.value.length > characterLimit
-                )
-                    plainTextInput.value = plainTextInput.value.slice(
-                        0,
-                        characterLimit
-                    );
-                const result = binding.setValue(control.read());
-                if (result.accepted) changed();
-                else control.write(binding.getSnapshot().value ?? null);
-            } catch (error) {
-                status.textContent =
-                    'This field needs a valid value before saving.';
-                onError?.(error);
-            } finally {
-                writingFromControl = false;
-            }
-        },
-        false,
-        address,
-        binding,
-        directRootForm
-    );
+    const listModel =
+        directRootForm &&
+        !initial.readOnly &&
+        schema.fieldType === AirtableFieldType.SINGLE_SELECT &&
+        schema.airtableField.config.type === AirtableFieldType.SINGLE_SELECT &&
+        schema.airtableField.isComputed !== true &&
+        schema.miniExtConfig != null &&
+        'type' in schema.miniExtConfig &&
+        schema.miniExtConfig.type === 'list'
+            ? binding.selection
+            : null;
+    control = listModel
+        ? selectFieldControl(schema, initial.value, changed, false, listModel, {
+              binding,
+              beforeChange,
+          })
+        : formFieldControl(
+              schema,
+              initial.value,
+              () => {
+                  if (binding.getSnapshot().retired) return;
+                  beforeChange?.();
+                  writingFromControl = true;
+                  try {
+                      if (
+                          plainTextInput &&
+                          characterLimit !== undefined &&
+                          plainTextInput.value.length > characterLimit
+                      )
+                          plainTextInput.value = plainTextInput.value.slice(
+                              0,
+                              characterLimit
+                          );
+                      const result = binding.setValue(control.read());
+                      if (result.accepted) changed();
+                      else control.write(binding.getSnapshot().value ?? null);
+                  } catch (error) {
+                      status.textContent =
+                          'This field needs a valid value before saving.';
+                      onError?.(error);
+                  } finally {
+                      writingFromControl = false;
+                  }
+              },
+              false,
+              address,
+              binding,
+              directRootForm
+          );
     const status = element('p', '', 'field-hint');
     status.setAttribute('role', 'status');
     control.node.append(status);

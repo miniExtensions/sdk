@@ -4866,9 +4866,9 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
                 generatedDirectory: join(directory, '.generated'),
                 happyDomModulePath: require.resolve('happy-dom'),
             });
-            assert.equal(aiTextStarter.length, 2);
+            assert.equal(aiTextStarter.length, 4);
             console.log(
-                'Installed browser starter AI Text: exact passive and masked root Form cases passed; one synthetic load per case.'
+                'Installed browser starter AI Text: four root Form cases passed, including scoped Save validation and the French empty answer.'
             );
             await checkDurationBindingConsumer({
                 consumerDirectory: temporaryDirectory,

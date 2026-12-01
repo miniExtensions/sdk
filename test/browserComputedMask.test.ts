@@ -560,7 +560,8 @@ describe('starter readonly AI Text', () => {
         const mount = (
             current: FormFieldBinding,
             direct = true,
-            existing = true
+            existing = true,
+            language: 'en' | 'fr' | 'de' = 'en'
         ) =>
             mountBoundFormField(
                 current,
@@ -571,7 +572,7 @@ describe('starter readonly AI Text', () => {
                 undefined,
                 direct,
                 undefined,
-                'en',
+                language,
                 existing
             );
         const live = mount(binding);
@@ -616,8 +617,22 @@ describe('starter readonly AI Text', () => {
         test.after(() => updated.destroy());
         const answer = updated.node.querySelector(`p[data-field-id="${id}"]`);
         assert.ok(answer);
-        publish({ value: newEnvelope });
+        const inline = updated.node.querySelector('[role="status"]');
+        assert.ok(inline);
+        const raw = 'Synthetic AI validation';
+        const generic = 'This field needs attention before saving.';
+        const validation = [
+            { fieldId: id, fieldTitle: 'AI output', errorMessage: raw },
+        ];
+        assert.equal(updated.node.getAttribute('aria-busy'), 'false');
+        publish({ value: newEnvelope, pending: true });
         assert.equal(answer.textContent, 'Replacement answer');
+        assert.equal(updated.node.getAttribute('aria-busy'), 'true');
+        assert.equal(inline.textContent, '');
+        publish({ value: newEnvelope, validation });
+        assert.equal(updated.node.getAttribute('aria-busy'), 'false');
+        assert.equal(inline.textContent, raw);
+        assert.equal(updated.canPresentValidationDetails?.(state), true);
         for (const state of [
             'empty',
             'loading',
@@ -647,6 +662,23 @@ describe('starter readonly AI Text', () => {
             publish({ value: value as AirtableValue });
             assert.equal(answer.textContent, 'No Value');
         }
+        for (const [language, expected] of [
+            ['fr', 'Pas de Valeur'],
+            ['de', ''],
+        ] as const) {
+            const localized = mount(presentationBinding, true, true, language);
+            publish({ value: null });
+            assert.equal(
+                localized.node.querySelector('p[data-field-id]')?.textContent,
+                expected
+            );
+            publish({});
+            assert.equal(
+                localized.node.querySelector('p[data-field-id]')?.textContent,
+                supplied
+            );
+            localized.destroy();
+        }
         publish({ value: { ...envelope, value: ' \n  ' } });
         assert.equal(answer.textContent, ' \n  ');
         publish({ value: { ...envelope, error: 'Literal envelope' } });
@@ -665,6 +697,8 @@ describe('starter readonly AI Text', () => {
                 error: 'private binding detail',
             });
             assert.equal(answer.textContent, 'Value unavailable');
+            assert.equal(inline.textContent, generic);
+            assert.equal(updated.canPresentValidationDetails?.(state), false);
             assert.doesNotMatch(
                 updated.node.textContent,
                 /private|unexpected|Infinity/
@@ -681,12 +715,15 @@ describe('starter readonly AI Text', () => {
         for (const flag of ['obscurePassword', 'maskPasswordOnLoginScreen']) {
             publish({
                 value: guarded,
+                validation,
                 field: {
                     ...field,
                     schema: { ...aiSchema, miniExtConfig: { [flag]: true } },
                 },
             });
             assert.equal(answer.textContent, '••••••••');
+            assert.equal(inline.textContent, generic);
+            assert.equal(updated.canPresentValidationDetails?.(state), false);
         }
         for (const patch of [
             { field: null },
@@ -718,17 +755,24 @@ describe('starter readonly AI Text', () => {
             },
             { readOnly: false, canEdit: true },
         ] satisfies Partial<FormFieldSnapshot>[]) {
-            publish({ ...patch, value: guarded });
+            publish({ ...patch, value: guarded, validation });
             assert.equal(answer.textContent, 'Value unavailable');
+            assert.equal(inline.textContent, generic);
+            assert.equal(updated.canPresentValidationDetails?.(state), false);
         }
         publish({
             visibility: { type: 'hidden', diagnostics: [] },
             value: guarded,
+            validation,
         });
         assert.equal(answer.textContent, '');
+        assert.equal(inline.textContent, '');
         assert.equal(updated.node.hidden, true);
-        publish({ retired: true, value: guarded });
+        assert.equal(updated.canPresentValidationDetails?.(state), false);
+        publish({ retired: true, value: guarded, validation });
         assert.equal(answer.textContent, '');
+        assert.equal(inline.textContent, '');
+        assert.equal(updated.canPresentValidationDetails?.(state), false);
 
         for (const [direct, existing] of [
             [false, true],
@@ -756,10 +800,14 @@ describe('starter readonly AI Text', () => {
         assert.equal(paragraph.textContent, '');
         assert.deepEqual(loaded.payload.formRecord.data[id], envelope);
 
-        publish({});
+        publish({ pending: true, validation });
         assert.equal(answer.textContent, supplied);
+        assert.equal(inline.textContent, raw);
         updated.destroy();
         assert.equal(answer.textContent, '');
+        assert.equal(inline.textContent, '');
+        assert.equal(updated.node.getAttribute('aria-busy'), 'false');
+        assert.equal(updated.canPresentValidationDetails?.(state), false);
         assert.equal(listeners.size, 0);
     });
 });

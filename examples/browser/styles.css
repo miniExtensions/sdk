@@ -59,8 +59,7 @@ label {
     font-size: 14px;
     font-weight: 600;
 }
-.starter-readonly-url-title,
-.starter-readonly-ai-title {
+.starter-readonly-url-title {
     font-size: 14px;
     font-weight: 600;
     margin-bottom: 6px;
@@ -77,6 +76,11 @@ label {
 .starter-readonly-url:focus-visible {
     outline: 3px solid #3262c9;
     outline-offset: 2px;
+}
+.starter-readonly-ai-title {
+    font-size: 14px;
+    font-weight: 600;
+    margin-bottom: 6px;
 }
 .starter-readonly-ai-text {
     margin: 0;

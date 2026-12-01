@@ -96,7 +96,7 @@ export function aiTextLoadedFixture() {
     };
 }
 
-function rootFormAiTextFixture(masked) {
+function rootFormAiTextFixture({ masked, frenchEmpty, malformed }) {
     const { loaded } = aiTextLoadedFixture();
     const supplied = '  Supplied generated Ω\n**literal**  ';
     const source = loaded.payload.fieldIdsToSchemas.source;
@@ -119,7 +119,10 @@ function rootFormAiTextFixture(masked) {
             config: { type: 'singleLineText', options: null },
         },
     };
-    Object.assign(loaded, { language: 'en', themeColor: 'blue' });
+    Object.assign(loaded, {
+        language: frenchEmpty ? 'fr' : 'en',
+        themeColor: 'blue',
+    });
     loaded.payload.publicFields.state.multiPageFormMode = 'one-page';
     Object.assign(loaded.payload, {
         fieldIdsInForm: ['fld_ai_native', 'fld_draft'],
@@ -130,11 +133,13 @@ function rootFormAiTextFixture(masked) {
             recordId: 'rec_existing',
             tableId: 'tbl_children',
             data: {
-                fld_ai_native: {
-                    state: 'generated',
-                    isStale: false,
-                    value: supplied,
-                },
+                fld_ai_native: frenchEmpty
+                    ? null
+                    : {
+                          state: 'generated',
+                          isStale: false,
+                          value: malformed ? 42 : supplied,
+                      },
                 fld_draft: 'Keep draft',
             },
         },
@@ -143,21 +148,43 @@ function rootFormAiTextFixture(masked) {
     return { loaded, supplied };
 }
 
+const starterAiValidation = 'Synthetic validation for AI';
+const starterAiFieldStatus = 'This field needs attention before saving.';
+const starterAiSummaryStatus = 'A field needs attention before saving.';
+
+const waitForStarterAi = async (predicate, message) => {
+    for (let turn = 0; turn < 200; turn++) {
+        if (predicate()) return;
+        await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.fail(message);
+};
+
 /** Replay the ordinary root Form on the exact generated customer starter entry. */
 export async function checkBrowserAiTextExample({
     generatedDirectory,
     happyDomModulePath,
+    baseline = false,
 }) {
     const { Window } = await import(pathToFileURL(happyDomModulePath));
     const main = readFileSync(join(generatedDirectory, 'main.js'));
     const html = readFileSync(join(generatedDirectory, 'index.html'), 'utf8');
     const css = readFileSync(join(generatedDirectory, 'styles.css'), 'utf8');
     const results = [];
-    for (const masked of [false, true]) {
-        const { loaded, supplied } = rootFormAiTextFixture(masked);
+    const scenes = [{ masked: false }, { masked: true }];
+    if (!baseline) scenes.push({ frenchEmpty: true }, { malformed: true });
+    for (const scene of scenes) {
+        const {
+            masked = false,
+            frenchEmpty = false,
+            malformed = false,
+        } = scene;
+        const { loaded, supplied } = rootFormAiTextFixture(scene);
         const initial = structuredClone(loaded.payload.formRecord);
         const routes = [];
         let submits = 0;
+        let saveBody;
+        const heldSave = Promise.withResolvers();
         const window = new Window({
             url: 'https://example.test',
             width: 375,
@@ -176,14 +203,32 @@ export async function checkBrowserAiTextExample({
             HTMLInputElement: window.HTMLInputElement,
             HTMLSelectElement: window.HTMLSelectElement,
             HTMLButtonElement: window.HTMLButtonElement,
-            fetch: async (input) => {
+            fetch: async (input, options) => {
                 const route = new URL(String(input)).searchParams.get('route');
                 routes.push(route);
-                if (route !== 'fetchExtensionForEndUser' || routes.length !== 1)
-                    throw new Error(
-                        'Unexpected packed AI Text request: ' + route
-                    );
-                return Response.json(loaded);
+                if (route === 'fetchExtensionForEndUser' && routes.length === 1)
+                    return Response.json(loaded);
+                if (
+                    route === 'saveForm' &&
+                    routes.length === 2 &&
+                    !frenchEmpty
+                ) {
+                    assert.equal(options.method, 'POST');
+                    saveBody = JSON.parse(options.body);
+                    await heldSave.promise;
+                    return Response.json({
+                        type: 'error',
+                        formValidationErrors: [
+                            {
+                                fieldId: 'fld_ai_native',
+                                fieldTitle: 'AI output',
+                                errorMessage: starterAiValidation,
+                            },
+                        ],
+                        formErrors: {},
+                    });
+                }
+                throw new Error('Unexpected packed AI Text request: ' + route);
             },
         };
         const previous = Object.keys(globals).map((key) => [
@@ -203,7 +248,7 @@ export async function checkBrowserAiTextExample({
                 'data:text/javascript;base64,' +
                     main.toString('base64') +
                     '#ai-text-' +
-                    masked
+                    JSON.stringify(scene)
             );
             document.getElementById('api-origin').value =
                 'https://sdk.example.test';
@@ -214,14 +259,11 @@ export async function checkBrowserAiTextExample({
                     cancelable: true,
                 })
             );
-            for (
-                let turn = 0;
-                turn < 200 && !document.querySelector(draftSelector);
-                turn++
-            )
-                await new Promise((resolve) => setImmediate(resolve));
+            await waitForStarterAi(
+                () => document.querySelector(draftSelector),
+                'Packed AI Text Form did not mount.'
+            );
             const draft = document.querySelector(draftSelector);
-            assert.ok(draft, 'Packed AI Text Form did not mount.');
             const form = draft.closest('form');
             assert.ok(form);
             form.addEventListener('submit', () => {
@@ -229,8 +271,31 @@ export async function checkBrowserAiTextExample({
             });
             assert.equal(draft.value, 'Keep draft');
 
-            const passiveText = masked ? mask : supplied;
+            const passiveText = masked
+                ? mask
+                : frenchEmpty
+                  ? 'Pas de Valeur'
+                  : malformed
+                    ? 'Value unavailable'
+                    : supplied;
             const assertAnswer = () => {
+                const fallback = form.querySelector(
+                    'textarea[data-field-id="fld_ai_native"]'
+                );
+                if (baseline) {
+                    assert.ok(fallback?.disabled);
+                    assert.equal(
+                        fallback.value,
+                        masked
+                            ? mask
+                            : JSON.stringify(
+                                  initial.data.fld_ai_native,
+                                  null,
+                                  2
+                              )
+                    );
+                    return fallback.closest('label').parentElement;
+                }
                 const walker = document.createTreeWalker(
                     form,
                     window.NodeFilter.SHOW_TEXT
@@ -246,9 +311,6 @@ export async function checkBrowserAiTextExample({
                     )
                         leaks++;
                 }
-                const fallback = form.querySelector(
-                    'textarea[data-field-id="fld_ai_native"]'
-                );
                 assert.equal(
                     matches,
                     1,
@@ -282,6 +344,7 @@ export async function checkBrowserAiTextExample({
                     ),
                     null
                 );
+                return field;
             };
             assertAnswer();
             draft.focus();
@@ -290,19 +353,97 @@ export async function checkBrowserAiTextExample({
             await new Promise((resolve) => setImmediate(resolve));
             const editedDraft = document.querySelector(draftSelector)?.value;
             assert.equal(editedDraft, 'Updated adjacent draft');
-            assertAnswer();
+            const field = assertAnswer();
             assert.deepEqual(loaded.payload.formRecord, initial);
             assert.deepEqual(routes, ['fetchExtensionForEndUser']);
             assert.equal(submits, 0);
+            assert.equal(field.getAttribute('aria-busy'), 'false');
+
+            let validation;
+            if (!frenchEmpty) {
+                const save = form.querySelector('button[type="submit"]');
+                assert.ok(
+                    save && !save.disabled,
+                    'Expected an enabled Save button.'
+                );
+                save.click();
+                await waitForStarterAi(
+                    () => saveBody != null,
+                    'The actual Save button did not dispatch its synthetic request.'
+                );
+                assert.deepEqual(saveBody.formRecord, {
+                    ...initial,
+                    data: { ...initial.data, fld_draft: editedDraft },
+                });
+                assert.deepEqual(saveBody.formFieldIdsWithUnsavedChanges, [
+                    'fld_draft',
+                ]);
+                const busyDuringSave = field.getAttribute('aria-busy');
+                assert.equal(busyDuringSave, 'true');
+                heldSave.resolve();
+                const summary = form.querySelector('.error-list[role="alert"]');
+                await waitForStarterAi(
+                    () => summary?.textContent !== '' && !save.disabled,
+                    'The synthetic Save validation result did not settle.'
+                );
+                const busyAfterSave = field.getAttribute('aria-busy');
+                assert.equal(busyAfterSave, 'false');
+                const generic = masked || malformed;
+                const inline =
+                    field.querySelector('[role="status"]')?.textContent;
+                assert.equal(
+                    inline,
+                    generic ? starterAiFieldStatus : starterAiValidation
+                );
+                assert.equal(
+                    summary.textContent,
+                    generic
+                        ? starterAiSummaryStatus
+                        : 'AI output: ' + starterAiValidation
+                );
+                assert.ok(
+                    document.body.textContent.includes(
+                        'The Form was not saved. Review the validation errors.'
+                    )
+                );
+                if (generic)
+                    assert.ok(
+                        !document.body.textContent.includes(starterAiValidation)
+                    );
+                assert.equal(assertAnswer(), field);
+                assert.equal(
+                    document.querySelector(draftSelector)?.value,
+                    editedDraft
+                );
+                assert.deepEqual(loaded.payload.formRecord, initial);
+                assert.deepEqual(routes, [
+                    'fetchExtensionForEndUser',
+                    'saveForm',
+                ]);
+                assert.equal(submits, 1);
+                validation = {
+                    busyDuringSave,
+                    busyAfterSave,
+                    inline,
+                    summary: summary.textContent,
+                    originalAiEnvelopeSent: true,
+                };
+            }
             results.push({
                 masked,
-                passiveText,
+                frenchEmpty,
+                malformed,
+                ...(baseline
+                    ? { textarea: field.querySelector('textarea').value }
+                    : { passiveText }),
                 editedDraft,
                 originalRecordUnchanged: true,
                 routes,
                 submits,
+                ...(validation == null ? {} : { validation }),
             });
         } finally {
+            heldSave.resolve();
             for (const [key, descriptor] of previous) {
                 if (descriptor)
                     Object.defineProperty(globalThis, key, descriptor);

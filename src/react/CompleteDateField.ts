@@ -290,9 +290,15 @@ export function CompleteDateField(
         window.addEventListener('keydown', escape, true);
         return () => window.removeEventListener('keydown', escape, true);
     }, [open, lease, calendarId]);
-    const blur = () => {
+    const commitDraft = () => {
         const active = current();
         if (!active) return;
+        // Unchanged DateTime text can omit precision or offset information.
+        if (
+            active.airtableDateConfig.type === 'dateTime' &&
+            draft.text === canonicalText()
+        )
+            return;
         const parsed = getDateInputValueOnBlur({
             inputValue: draft.text,
             config: active.airtableDateConfig,
@@ -421,16 +427,7 @@ export function CompleteDateField(
                                             text: event.currentTarget.value,
                                         });
                                 },
-                                onBlur() {
-                                    // Unchanged wall-clock text can represent two instants.
-                                    if (
-                                        props.airtableDateConfig.type ===
-                                            'dateTime' &&
-                                        draft.text === canonicalText()
-                                    )
-                                        return;
-                                    blur();
-                                },
+                                onBlur: commitDraft,
                                 onKeyDown(event) {
                                     if (
                                         event.key === 'Tab' &&
@@ -472,7 +469,7 @@ export function CompleteDateField(
                                                 'dateTime' ||
                                                 keyCode !== 229)
                                         )
-                                            blur();
+                                            commitDraft();
                                     }
                                     inputProps.onKeyDown?.(event);
                                 },

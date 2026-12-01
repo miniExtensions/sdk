@@ -277,6 +277,77 @@ async function checkCompleteDatePresentation({
     );
 }
 
+async function checkUnchangedDateTimeEnter({
+    page,
+    open,
+    snapshot,
+    finish,
+    evidence,
+}) {
+    const original = '2024-07-01T10:30:12.345-04:00';
+    const display = '2024-07-01 10:30';
+    const adjacent = page.getByRole('textbox', {
+        name: 'Adjacent draft',
+        exact: true,
+    });
+    let input = await open('datetime');
+    // Keep the real pointer click clear of the floating calendar.
+    await page.addStyleTag({ content: '#adjacent { margin-top: 300px; }' });
+    const initial = await snapshot();
+    assert.equal(initial.value, original);
+    assert.deepEqual(initial.writes, []);
+    assert.deepEqual(initial.saves, []);
+    assert.equal(await input.inputValue(), display);
+
+    await input.press('Enter');
+    const afterFirstEnter = await snapshot();
+    assert.deepEqual(afterFirstEnter, initial);
+    assert.equal(await input.inputValue(), display);
+    await input.press('Enter');
+    const afterSecondEnter = await snapshot();
+    assert.deepEqual(afterSecondEnter, initial);
+    assert.equal(await input.inputValue(), display);
+    await adjacent.click();
+    assert(await adjacent.evaluate((node) => document.activeElement === node));
+    const afterAdjacentFocus = await snapshot();
+    assert.deepEqual(afterAdjacentFocus, initial);
+    assert.equal(await input.inputValue(), display);
+
+    await adjacent.fill('Keep note');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    const afterSave = await snapshot();
+    assert.deepEqual(afterSave, {
+        ...initial,
+        adjacent: 'Keep note',
+        saves: [{ value: original, adjacent: 'Keep note' }],
+    });
+    await finish('datetime-unchanged-enter-then-explicit-save');
+
+    input = await open('datetime');
+    const beforeEdit = await snapshot();
+    assert.deepEqual(beforeEdit, initial);
+    await input.fill('2024-07-01 10:31');
+    assert.deepEqual(await snapshot(), beforeEdit);
+    await input.press('Enter');
+    const afterEdit = await snapshot();
+    const edited = '2024-07-01T14:31:00.000Z';
+    assert.deepEqual(afterEdit, {
+        ...beforeEdit,
+        value: edited,
+        writes: [{ value: edited, writer: 'first' }],
+    });
+    assert.equal(await input.inputValue(), '2024-07-01 10:31');
+    await finish('datetime-changed-enter-no-implicit-save');
+    evidence.unchangedDateTimeEnter = {
+        initial,
+        afterFirstEnter,
+        afterSecondEnter,
+        afterAdjacentFocus,
+        afterSave,
+        afterEdit,
+    };
+}
+
 async function checkRepeatedHourBlur({
     page,
     open,
@@ -602,6 +673,13 @@ export async function checkCompleteDateBrowser({
                 fullPage: true,
             });
         };
+        await checkUnchangedDateTimeEnter({
+            page,
+            open,
+            snapshot,
+            finish,
+            evidence,
+        });
         await checkRepeatedHourBlur({ page, open, snapshot, finish, evidence });
         let input = await open('date');
         await input.click();

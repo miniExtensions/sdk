@@ -9,19 +9,27 @@ export interface TokenizeOptions {
 }
 
 const LexerCache = new Map<string, TokenArray>();
-const bareArithmetic = new WeakSet<TokenArray>();
-const resolvedArithmetic = new WeakSet<TokenArray>();
+const bareAmbiguities = new WeakSet<TokenArray>();
+const splitAmbiguities = new WeakSet<TokenArray>();
 const arithmeticOperator = /[+*/-]/;
 
-export const hasArithmeticOperator = (text: string) =>
-    arithmeticOperator.test(text);
-export const hasBareArithmetic = (tokens: TokenArray) =>
-    bareArithmetic.has(tokens);
-export const splitsBareArithmetic = (tokens: TokenArray) =>
-    resolvedArithmetic.has(tokens);
+const hasArithmeticOperator = (text: string) => arithmeticOperator.test(text);
+export const hasIdentifierDelimiter = (text: string) =>
+    hasArithmeticOperator(text) || text.includes(',');
+export const hasBareAmbiguity = (tokens: TokenArray) =>
+    bareAmbiguities.has(tokens);
+export const splitsBareAmbiguity = (tokens: TokenArray) =>
+    splitAmbiguities.has(tokens);
+
 export default class Lexer {
     private currentCharIndex = 0;
     private splitReferenceEnd = 0;
+    private callReferenceEnd = 0;
+    private readonly legacyCallCommas = new Map<
+        number,
+        'separator' | 'literal'
+    >();
+    private readonly functionFrames: boolean[] = [];
 
     constructor(
         private source: string,
@@ -58,13 +66,7 @@ export default class Lexer {
         }
         while (!this.atEnd()) {
             // Skip separators between tokens without modifying quoted or reference text.
-            const next = this.peek();
-            if (
-                next === ' ' ||
-                next === '\n' ||
-                (next === '\r' &&
-                    this.source[this.currentCharIndex + 1] === '\n')
-            ) {
+            if (this.isTokenWhitespace(this.currentCharIndex)) {
                 this.advance();
                 continue;
             }
@@ -90,11 +92,16 @@ export default class Lexer {
 
         switch (currentChar) {
             case '(':
+                this.functionFrames.push(
+                    this.currentTokenStream.at(-1)?.type ===
+                        TokenTypes.IDENTIFIER
+                );
                 this.currentTokenStream.push({
                     type: TokenTypes.LEFT_PAREN,
                 });
                 break;
             case ')':
+                this.functionFrames.pop();
                 this.currentTokenStream.push({
                     type: TokenTypes.RIGHT_PAREN,
                 });
@@ -311,31 +318,214 @@ export default class Lexer {
 
     private tokenizeIdentifier() {
         const start = this.currentCharIndex - 1;
-        if (start >= this.splitReferenceEnd) {
-            const reference = this.scanIdentifier(start, /[^()\s]/);
-            if (!hasArithmeticOperator(reference)) return reference;
-            if (this.literalFieldNames === undefined) {
-                bareArithmetic.add(this.currentTokenStream);
-                return reference;
-            }
-            if (this.literalFieldNames.has(reference)) return reference;
+        if (start < this.splitReferenceEnd)
+            return this.scanArithmeticIdentifier(start);
 
-            // This entire legacy token missed. Its suffixes cannot match a
-            // literal field halfway through the new arithmetic expression.
-            this.splitReferenceEnd = this.currentCharIndex;
-            this.currentCharIndex = start + 1;
-            resolvedArithmetic.add(this.currentTokenStream);
+        const inFunction = this.functionFrames.at(-1) === true;
+        const names = this.literalFieldNames;
+        const reference =
+            inFunction && names
+                ? this.scanCallIdentifier(start, names)
+                : this.scanLegacyIdentifier(start, inFunction);
+
+        if (names === undefined) {
+            if (
+                hasArithmeticOperator(reference) ||
+                (inFunction && reference.includes(','))
+            )
+                bareAmbiguities.add(this.currentTokenStream);
+            return reference;
         }
-        return this.scanIdentifier(start, /[^()\s+*/-]/);
+        if (
+            !hasArithmeticOperator(reference) ||
+            (names.has(reference) &&
+                (!inFunction ||
+                    !this.crossesLegacyCallSeparator(start, reference)))
+        )
+            return reference;
+
+        // This whole identifier missed. Its arithmetic suffixes cannot bind
+        // arbitrary literals halfway through the new expression.
+        this.splitReferenceEnd = this.currentCharIndex;
+        this.currentCharIndex = start + 1;
+        splitAmbiguities.add(this.currentTokenStream);
+        return this.scanArithmeticIdentifier(start);
     }
 
-    private scanIdentifier(start: number, character: RegExp) {
-        let next = this.peek();
-        while (next && character.test(next)) {
+    private scanCallIdentifier(start: number, names: ReadonlySet<string>) {
+        if (start >= this.callReferenceEnd) {
+            let reference = this.scanIdentifier(start, /[^()\s]/);
+            this.legacyCallCommas.clear();
+            const trailingComma = this.hasFollowingCallArgument(reference);
+            const boundCommaOperand =
+                reference.includes(',') &&
+                (trailingComma || !names.has(reference)) &&
+                this.inspectLegacyCallCommas(
+                    start,
+                    reference,
+                    names,
+                    trailingComma
+                );
+            if (
+                trailingComma &&
+                !this.legacyCallCommas.has(this.currentCharIndex - 1)
+            ) {
+                this.currentCharIndex--;
+                reference = reference.slice(0, -1);
+            }
+            this.callReferenceEnd = this.currentCharIndex;
+            if (
+                !reference.includes(',') ||
+                names.has(reference) ||
+                boundCommaOperand
+            )
+                return reference;
+            this.currentCharIndex = start + 1;
+        }
+
+        // Only a newly exposed comma can end an arithmetic split window.
+        // Commas already emitted by the old scanner keep its arithmetic
+        // suffixes in the same window, even across arguments.
+        while (this.currentCharIndex < this.callReferenceEnd) {
+            if (
+                this.source[this.currentCharIndex] === ',' &&
+                !this.legacyCallCommas.has(this.currentCharIndex)
+            ) {
+                splitAmbiguities.add(this.currentTokenStream);
+                break;
+            }
             this.advance();
-            next = this.peek();
         }
         return this.source.slice(start, this.currentCharIndex);
+    }
+
+    private crossesLegacyCallSeparator(start: number, reference: string) {
+        if (this.legacyCallCommas.size === 0) return false;
+        for (
+            let comma = reference.indexOf(',');
+            comma !== -1;
+            comma = reference.indexOf(',', comma + 1)
+        ) {
+            if (this.legacyCallCommas.get(start + comma) === 'separator')
+                return true;
+        }
+        return false;
+    }
+
+    private inspectLegacyCallCommas(
+        offset: number,
+        reference: string,
+        names: ReadonlySet<string>,
+        trailingComma: boolean
+    ) {
+        if (!hasArithmeticOperator(reference)) return false;
+        // The raw reference has no parentheses, so this scan uses the legacy
+        // arithmetic boundaries. Record commas it already handles and keep
+        // the full reference if it binds a comma-bearing operand.
+        const legacy = new Lexer(reference, [], names);
+        let boundCommaOperand = false;
+        try {
+            while (!legacy.atEnd()) {
+                const start = legacy.currentCharIndex;
+                const first = reference[start]!;
+                try {
+                    legacy._tokenize();
+                } finally {
+                    if (first === '{' || first === '"' || first === "'") {
+                        for (
+                            let i = start + 1;
+                            i < legacy.currentCharIndex;
+                            i++
+                        ) {
+                            if (reference[i] === ',')
+                                this.legacyCallCommas.set(
+                                    offset + i,
+                                    'literal'
+                                );
+                        }
+                    }
+                }
+                const token = legacy.currentTokenStream.pop();
+                if (token?.type === TokenTypes.COMMA) {
+                    this.legacyCallCommas.set(offset + start, 'separator');
+                }
+                if (
+                    token?.type !== TokenTypes.IDENTIFIER ||
+                    !Lexer.isAlpha(first) ||
+                    !token.value?.includes(',')
+                )
+                    continue;
+                // A swallowed trailing comma before another primary was
+                // never a valid lookup. Check the recovered operand spelling.
+                const operand =
+                    trailingComma && legacy.atEnd()
+                        ? token.value.slice(0, -1)
+                        : token.value;
+                if (operand.includes(',') && names.has(operand)) {
+                    if (!trailingComma) return true;
+                    boundCommaOperand = true;
+                    continue;
+                }
+                // An unbound token may have swallowed the start of an explicit
+                // argument. Leave it to the regular quote or brace scanner.
+                if (/,[{"']/.test(token.value)) break;
+            }
+        } catch (error) {
+            if (!(error instanceof Error) || error.constructor !== Error)
+                throw error;
+            // The compact grammar can still parse a malformed legacy token.
+        }
+        return boundCommaOperand;
+    }
+
+    private scanLegacyIdentifier(start: number, inFunction: boolean) {
+        const reference = this.scanIdentifier(start, /[^()\s]/);
+        if (inFunction && this.hasFollowingCallArgument(reference)) {
+            this.currentCharIndex--;
+            return reference.slice(0, -1);
+        }
+        return reference;
+    }
+
+    private hasFollowingCallArgument(reference: string) {
+        if (!reference.endsWith(',')) return false;
+        let next = this.currentCharIndex;
+        while (this.isTokenWhitespace(next)) next++;
+        // A stranded primary could not follow an identifier in a valid call.
+        return (
+            next > this.currentCharIndex &&
+            /[A-Za-z0-9{'"]/.test(this.source[next] ?? '')
+        );
+    }
+
+    private scanArithmeticIdentifier(start: number) {
+        return this.scanIdentifier(
+            start,
+            /[^()\s+*/-]/,
+            this.splitReferenceEnd
+        );
+    }
+
+    private scanIdentifier(
+        start: number,
+        character: RegExp,
+        end = this.source.length
+    ) {
+        while (
+            this.currentCharIndex < end &&
+            character.test(this.source[this.currentCharIndex]!)
+        )
+            this.advance();
+        return this.source.slice(start, this.currentCharIndex);
+    }
+
+    private isTokenWhitespace(index: number) {
+        const char = this.source[index];
+        return (
+            char === ' ' ||
+            char === '\n' ||
+            (char === '\r' && this.source[index + 1] === '\n')
+        );
     }
 
     static isAlpha(char: string) {

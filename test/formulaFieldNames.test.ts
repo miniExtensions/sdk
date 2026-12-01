@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
     FormulaRunner,
+    FunctionCall,
+    Lexer,
+    Parser,
     extractIdentifiersFromExpr,
     extractIdentifiersFromFormula,
     getReadableStringFromAirtableValue,
@@ -308,6 +311,348 @@ describe('schema-aware arithmetic on bare formula references', () => {
             'Net-Price',
         ]);
         assert.deepEqual(seen, ['Net-Price', 'Net-Price']);
+    });
+});
+
+describe('function argument separators after bare references', () => {
+    const field = (id: string, name: string) => ({ ...numberField, id, name });
+    const stock = field('stock', 'Stock');
+    const level = field('level', 'Level');
+    const price = field('price', 'Price');
+    const qty = field('qty', 'Qty');
+    const comma = field('comma', 'Stock,Level');
+    const ordinary = [stock, level, price, qty];
+    const context = (airtableFields = ordinary, units = 4) =>
+        makeContext(
+            {
+                stock: units,
+                level: 2,
+                price: 3,
+                qty: 4,
+                extra: 2,
+                comma: 7,
+                whole: 8,
+                product: 73,
+                savedCondition: 0,
+                savedGlue: 4,
+                ...(airtableFields.some(({ id }) => id === 'Price*Qty')
+                    ? { 'Price*Qty': 0 }
+                    : {}),
+                'Stock,1,0': 9,
+                'Qty,0': 9,
+            },
+            airtableFields
+        );
+
+    it('evaluates long and compact IF rules with the same schema dependencies', () => {
+        for (const source of [
+            'IF(Stock, 1, 0)',
+            'IF(Stock , 1, 0)',
+            'IF({Stock},1,0)',
+            'IF(Stock,1,0)',
+        ]) {
+            for (const options of [{}, { legacyRuntime: true } as const]) {
+                const runner = new FormulaRunner(source, false, options);
+                assert.deepEqual([source].map(extractIdentifiersFromFormula), [
+                    [source === 'IF(Stock,1,0)' ? 'Stock,1,0' : 'Stock'],
+                ]);
+                for (const units of [4, 0]) {
+                    runner.context = context(ordinary, units);
+                    const value = Number(units !== 0);
+                    assert.equal(runner.run(), value, source);
+                    assert.deepEqual(runner.runWithOutcome(), {
+                        type: 'value',
+                        value,
+                    });
+                    assert.deepEqual(extractIdentifiersFromExpr(runner.expr), [
+                        'Stock',
+                    ]);
+                    assert.deepEqual(
+                        extractIdentifiersFromFormula(source, ordinary),
+                        ['Stock']
+                    );
+                }
+            }
+        }
+    });
+
+    it('preserves exact names, grouping, braced references, nested calls and strings', () => {
+        const fields = [
+            ...ordinary,
+            comma,
+            field('Qty,0', 'Reserved quantity'),
+        ];
+        for (const [source, value, expected] of [
+            ['Stock,Level', 7, ['Stock,Level']],
+            ['(Stock,Level)', 7, ['Stock,Level']],
+            ['IF(Stock,Level , 1, 0)', 1, ['Stock,Level']],
+            ['IF(Stock,Level, 1, 0)', 1, ['Stock,Level']],
+            ['IF({Stock,Level},1,0)', 1, ['Stock,Level']],
+            ['NOT(Stock,Level)', 0, ['Stock,Level']],
+            ['IF(Stock,IF(Level,7,8),0)', 7, ['Stock', 'Level']],
+            ['IF(Stock,"A,B",{Stock,Level})', 'A,B', ['Stock', 'Stock,Level']],
+            ["IF(Stock,'A*Qty,0*B',0)", 'A*Qty,0*B', ['Stock']],
+        ] as const) {
+            const runner = new FormulaRunner(source);
+            runner.context = context(fields);
+            assert.equal(runner.run(), value, source);
+            assert.deepEqual(
+                extractIdentifiersFromFormula(source, fields),
+                expected,
+                source
+            );
+        }
+        const sum = new FormulaRunner('SUM(Stock,Level)');
+        sum.context = context(fields);
+        assert.ok(sum.expr instanceof FunctionCall);
+        assert.equal(sum.expr.arguments.length, 1);
+        assert.deepEqual(extractIdentifiersFromExpr(sum.expr), ['Stock,Level']);
+        assert.deepEqual(extractIdentifiersFromFormula('SUM(Stock,Level)'), [
+            'Stock,Level',
+        ]);
+    });
+
+    it('rebinds exact comma names and IDs without sharing contextual parses', () => {
+        const source = 'IF(Stock,1,0)';
+        const runner = new FormulaRunner(source);
+        const legacy = runner.expr;
+        for (const [fields, deps, arity] of [
+            [ordinary, ['Stock'], 3],
+            [[...ordinary, field('whole', 'Stock,1,0')], ['Stock,1,0'], 1],
+            [ordinary, ['Stock'], 3],
+            [
+                [...ordinary, field('Stock,1,0', 'Saved stock')],
+                ['Stock,1,0'],
+                1,
+            ],
+            [ordinary, ['Stock'], 3],
+        ] as const) {
+            runner.context = context([...fields]);
+            assert.ok(runner.expr instanceof FunctionCall);
+            assert.equal(runner.expr.arguments.length, arity);
+            assert.deepEqual(extractIdentifiersFromExpr(runner.expr), deps);
+            assert.deepEqual(
+                extractIdentifiersFromFormula(source, fields),
+                deps
+            );
+            assert.deepEqual(extractIdentifiersFromExpr(legacy), ['Stock,1,0']);
+            assert.strictEqual(new FormulaRunner(source).expr, legacy);
+        }
+    });
+
+    it('preserves a legacy comma operand before resolving a new arithmetic argument', () => {
+        const product = field('product', 'Price*Qty');
+        const suffix = field('Qty,0', 'Reserved quantity');
+        const compact = 'IF(1,Price*Qty,0)';
+        const runner = new FormulaRunner(compact);
+        for (const [fields, value, deps] of [
+            [[...ordinary, suffix], 27, ['Price', 'Qty,0']],
+            [ordinary, 12, ['Price', 'Qty']],
+            [[...ordinary, product], 73, ['Price*Qty']],
+            [[...ordinary, product, suffix], 27, ['Price', 'Qty,0']],
+            [[...ordinary, suffix], 27, ['Price', 'Qty,0']],
+        ] as const) {
+            runner.context = context([...fields]);
+            assert.equal(runner.run(), value);
+            assert.deepEqual(extractIdentifiersFromExpr(runner.expr), deps);
+            assert.deepEqual(
+                extractIdentifiersFromFormula(compact, fields),
+                deps
+            );
+        }
+        const spaced = new FormulaRunner('IF(1, Price*Qty, 0)');
+        spaced.context = context([...ordinary, product]);
+        assert.equal(spaced.run(), 73);
+        spaced.context = context();
+        assert.equal(spaced.run(), 12);
+    });
+
+    it('keeps existing arithmetic scope over already exposed call separators', () => {
+        const product = field('Price*Qty', 'Saved product');
+        const commaLevel = field('level', 'Level,Backup');
+        const fields = [...ordinary, product];
+        for (const [source, schema, value, expected] of [
+            [
+                'IF(Stock+{Level},Price*Qty , 0)',
+                fields,
+                12,
+                ['Stock', 'Level', 'Price', 'Qty'],
+            ],
+            [
+                'AND(Stock+{Level},Price*Qty)',
+                fields,
+                1,
+                ['Stock', 'Level', 'Price', 'Qty'],
+            ],
+            [
+                'IF(Stock+{Level},Price*Qty,0)',
+                fields,
+                12,
+                ['Stock', 'Level', 'Price', 'Qty'],
+            ],
+            [
+                'IF(Stock+"2",Price*Qty , 0)',
+                fields,
+                12,
+                ['Stock', 'Price', 'Qty'],
+            ],
+            [
+                'IF(Stock+2,Price*Qty , 0)',
+                fields,
+                12,
+                ['Stock', 'Price', 'Qty'],
+            ],
+            [
+                'IF(Stock+{Level,Backup},Price*Qty , 0)',
+                [...fields, commaLevel],
+                12,
+                ['Stock', 'Level,Backup', 'Price', 'Qty'],
+            ],
+            [
+                'IF(1,Stock+{Level},Price*Qty)',
+                fields,
+                6,
+                ['Stock', 'Level', 'Price', 'Qty'],
+            ],
+            [
+                'IF({Stock}+{Level},Price*Qty , 0)',
+                fields,
+                0,
+                ['Stock', 'Level', 'Price*Qty'],
+            ],
+            ['IF(1, Price*Qty, 0)', fields, 0, ['Price*Qty']],
+            ['IF(1,Price*Qty,0)', fields, 0, ['Price*Qty']],
+        ] as const) {
+            const runner = new FormulaRunner(source);
+            runner.context = context([...schema]);
+            assert.equal(runner.run(), value, source);
+            assert.deepEqual(
+                runner.runWithOutcome(),
+                { type: 'value', value },
+                source
+            );
+            assert.deepEqual(
+                extractIdentifiersFromExpr(runner.expr),
+                expected,
+                source
+            );
+            assert.deepEqual(
+                extractIdentifiersFromFormula(source, schema),
+                expected,
+                source
+            );
+        }
+        for (const [condition, deps] of [
+            ['Stock+2', ['Stock']],
+            ['Stock+"2"', ['Stock']],
+            ['Stock+{Level}', ['Stock', 'Level']],
+        ] as const) {
+            const schema = [...fields, field('savedCondition', condition)];
+            const source = `IF(${condition}, 1, 0)`;
+            const runner = new FormulaRunner(source);
+            runner.context = context(schema);
+            assert.equal(runner.run(), 1, source);
+            assert.deepEqual(
+                extractIdentifiersFromExpr(runner.expr),
+                deps,
+                source
+            );
+            assert.deepEqual(
+                extractIdentifiersFromFormula(source, schema),
+                deps,
+                source
+            );
+        }
+        const glued = 'IF(Price*Stock,{X}+{Level}, 1, 0)';
+        const schema = [
+            ...fields,
+            field('savedGlue', 'Stock,{X}'),
+            field('savedCondition', 'Price*Stock,{X}+{Level}'),
+        ];
+        const gluedRunner = new FormulaRunner(glued);
+        gluedRunner.context = context(schema);
+        assert.equal(gluedRunner.run(), 1);
+        assert.deepEqual(extractIdentifiersFromExpr(gluedRunner.expr), [
+            'Price',
+            'Stock,{X}',
+            'Level',
+        ]);
+        assert.deepEqual(extractIdentifiersFromFormula(glued, schema), [
+            'Price',
+            'Stock,{X}',
+            'Level',
+        ]);
+
+        const quoted = 'IF(Stock+"2,0",Price*Qty , 0)';
+        const runner = new FormulaRunner(quoted);
+        runner.context = context(fields);
+        assert.deepEqual(runner.runWithOutcome(), {
+            type: 'error',
+            code: 'non-finite-result',
+        });
+        assert.deepEqual(extractIdentifiersFromExpr(runner.expr), [
+            'Stock',
+            'Price',
+            'Qty',
+        ]);
+        assert.deepEqual(extractIdentifiersFromFormula(quoted, fields), [
+            'Stock',
+            'Price',
+            'Qty',
+        ]);
+    });
+
+    it('preserves legacy comma operands on either side of explicit operands', () => {
+        const fields = [
+            ...ordinary,
+            field('Qty,0', 'Reserved quantity'),
+            field('extra', 'Extra'),
+        ];
+        for (const [source, value, deps] of [
+            ['IF(1,Price*Qty,0+{Extra}, 0)', 29, ['Price', 'Qty,0', 'Extra']],
+            ['IF(1,Price*Qty,0+"2", 0)', 29, ['Price', 'Qty,0']],
+            ['IF(1,Price*{Extra}*Qty,0)', 54, ['Price', 'Extra', 'Qty,0']],
+            ['IF(1,Price+"2"+Qty,0)', 14, ['Price', 'Qty,0']],
+        ] as const) {
+            const runner = new FormulaRunner(source);
+            runner.context = context(fields);
+            assert.equal(runner.run(), value, source);
+            assert.deepEqual(extractIdentifiersFromExpr(runner.expr), deps);
+            assert.deepEqual(
+                extractIdentifiersFromFormula(source, fields),
+                deps
+            );
+        }
+    });
+
+    it('keeps the token bound and cache isolation for compact argument lists', () => {
+        const source = 'IF(Stock,1,0)';
+        const legacy = new Lexer(source).tokenize({ maxTokens: 4 });
+        const names = new Set<string>();
+        assert.equal(
+            new Lexer(source, [], names).tokenize({ maxTokens: 8 }).length,
+            8
+        );
+        assert.throws(
+            () => new Lexer(source, [], names).tokenize({ maxTokens: 7 }),
+            { name: 'RangeError', message: 'Formula token limit exceeded' }
+        );
+        assert.strictEqual(
+            new Lexer(source).tokenize({ maxTokens: 4 }),
+            legacy
+        );
+
+        const count = 4000;
+        const longCall =
+            'SUM(' +
+            Array.from({ length: count }, () => 'Stock').join(',') +
+            ')';
+        const tokens = new Lexer(longCall, [], names).tokenize({
+            maxTokens: count * 2 + 2,
+        });
+        const expr = new Parser(tokens).parse({ cache: false });
+        assert.ok(expr instanceof FunctionCall);
+        assert.equal(expr.arguments.length, count);
     });
 });
 

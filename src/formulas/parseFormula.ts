@@ -1,7 +1,7 @@
 import Lexer, {
-    hasArithmeticOperator,
-    hasBareArithmetic,
-    splitsBareArithmetic,
+    hasIdentifierDelimiter,
+    hasBareAmbiguity,
+    splitsBareAmbiguity,
 } from './lexer/lexer.js';
 import type { Expr } from './parser/ast.js';
 import Parser from './parser/parser.js';
@@ -20,7 +20,7 @@ function parseWithFieldNames(
     legacy?: Expr
 ): Expr {
     const tokens = new Lexer(source, [], names).tokenize();
-    if (legacy && !splitsBareArithmetic(tokens)) return legacy;
+    if (legacy && !splitsBareAmbiguity(tokens)) return legacy;
     return new Parser(tokens).parse({ cache: false });
 }
 
@@ -39,14 +39,18 @@ export function prepareFormula(
     try {
         const tokens = new Lexer(source).tokenize();
         legacy = new Parser(tokens).parse();
-        if (!useSchema || !hasBareArithmetic(tokens))
+        if (!useSchema || !hasBareAmbiguity(tokens))
             return { expression: legacy };
         expression = legacy;
         lastExpression = legacy;
     } catch (error) {
-        if (!useSchema || !syntaxError(error) || !hasArithmeticOperator(source))
+        if (
+            !useSchema ||
+            !syntaxError(error) ||
+            !hasIdentifierDelimiter(source)
+        )
             throw error;
-        // Accept syntax only made valid by compact arithmetic, and keep the
+        // Accept syntax only made valid by compact separators, and keep the
         // original construction error when neither grammar can parse it.
         lastNames = new Set();
         try {
@@ -62,8 +66,8 @@ export function prepareFormula(
         resolve(schema) {
             const names = new Set<string>();
             for (const { id, name } of schema) {
-                if (hasArithmeticOperator(id)) names.add(id);
-                if (hasArithmeticOperator(name)) names.add(name);
+                if (hasIdentifierDelimiter(id)) names.add(id);
+                if (hasIdentifierDelimiter(name)) names.add(name);
             }
             const previousNames = lastNames;
             if (

@@ -36,6 +36,7 @@ const starterFiles = [
     'src/privacy.ts',
     'src/linkedChildPanel.ts',
     'src/fields.ts',
+    'src/ratingPresentation.ts',
     'src/portal.ts',
     'src/portalDuplicate.ts',
     'src/dom.ts',

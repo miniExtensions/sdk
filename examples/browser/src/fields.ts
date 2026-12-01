@@ -852,31 +852,23 @@ const readOnlyRatingOptions = (schema: RuntimeFieldSchema) => {
         return options;
 };
 
-const mountReadOnlyRating = (
-    binding: FormFieldBinding,
-    fieldId: string
-): FieldControl => {
+const createReadOnlyRating = (fieldId: string) => {
     const node = element('div');
     const title = element('div', '', 'starter-readonly-rating-title');
+    title.setAttribute('aria-hidden', 'true');
     const scale = element('div', '', 'starter-readonly-rating');
     scale.dataset.fieldId = fieldId;
-    const status = element('p', '', 'field-hint');
-    status.setAttribute('role', 'status');
-    node.append(title, scale, status);
+    node.append(title, scale);
     let lastScale: string | undefined;
-    let destroyed = false;
     const clear = () => {
-        node.hidden = true;
         title.textContent = '';
         scale.removeAttribute('role');
         scale.removeAttribute('aria-label');
         scale.replaceChildren();
-        status.textContent = '';
         lastScale = undefined;
     };
-    const render = (state: FormFieldSnapshot) => {
-        if (destroyed) return;
-        const field = state.field;
+    const render = (state: FormFieldSnapshot): boolean => {
+        const { field, value } = state;
         const options =
             !state.retired &&
             state.readOnly &&
@@ -887,32 +879,24 @@ const mountReadOnlyRating = (
             field.schema.airtableField.id === fieldId
                 ? readOnlyRatingOptions(field.schema)
                 : undefined;
-        node.setAttribute('aria-busy', String(state.pending));
-        if (!options || !field) {
-            clear();
-            return;
+        if (
+            !options ||
+            !field ||
+            typeof value !== 'number' ||
+            !Number.isFinite(value)
+        ) {
+            if (lastScale !== undefined) clear();
+            return false;
         }
-        node.hidden = false;
         title.textContent = field.title;
-        status.textContent = fieldValidationText(state);
-        const { value } = state;
-        if (typeof value !== 'number' || !Number.isFinite(value)) {
-            scale.removeAttribute('role');
-            scale.removeAttribute('aria-label');
-            title.removeAttribute('aria-hidden');
-            scale.textContent = 'No Value';
-            lastScale = undefined;
-            return;
-        }
         const { icon, color, max } = options;
-        title.setAttribute('aria-hidden', 'true');
         scale.setAttribute('role', 'img');
         scale.setAttribute(
             'aria-label',
             `${field.title}: ${value} out of ${max}`
         );
         const key = `${icon}/${color}/${max}/${value}`;
-        if (key === lastScale) return;
+        if (key === lastScale) return true;
         lastScale = key;
         const fill = Object.hasOwn(ratingColors, color)
             ? ratingColors[color]!
@@ -935,27 +919,9 @@ const mountReadOnlyRating = (
                 return svg;
             })
         );
+        return true;
     };
-    const stop = binding.subscribe(render);
-    return {
-        node,
-        editable: false,
-        read() {
-            const state = binding.getSnapshot();
-            if (state.scalar?.valid === false)
-                throw new Error(
-                    'This field needs a valid value before saving.'
-                );
-            return state.value ?? null;
-        },
-        write: () => render(binding.getSnapshot()),
-        destroy() {
-            if (destroyed) return;
-            destroyed = true;
-            stop();
-            clear();
-        },
-    };
+    return { node, render, clear };
 };
 
 const isAiTextSchema = (
@@ -1080,13 +1046,13 @@ export function mountBoundFormField(
         };
     }
     if (binding.scalar || binding.date) {
-        if (
+        const rating =
             directRootForm &&
             existingRecord &&
             initial.readOnly &&
             readOnlyRatingOptions(schema)
-        )
-            return mountReadOnlyRating(binding, schema.airtableField.id);
+                ? createReadOnlyRating(schema.airtableField.id)
+                : undefined;
         const node = element('div');
         const input = element('input');
         const status = element('p', '', 'field-hint');
@@ -1124,7 +1090,8 @@ export function mountBoundFormField(
                     ? 'YYYY-MM-DD'
                     : 'YYYY-MM-DDTHH:mm:ssZ';
         }
-        node.append(labeled(initial.field?.title ?? '', input), status);
+        const label = labeled(initial.field?.title ?? '', input);
+        node.append(label, status);
         let destroyed = false;
         const stockNumber =
             initial.scalar?.kind === 'number' &&
@@ -1164,10 +1131,16 @@ export function mountBoundFormField(
                 directRootForm && formLanguage === 'en' && !retainInput
                     ? readOnlyCurrencyText(state, schema.airtableField.id)
                     : undefined;
-            node.inert = !state.canEdit && currencyText === undefined;
+            const display = rating?.render(state) ? rating.node : label;
+            node.inert =
+                !state.canEdit &&
+                currencyText === undefined &&
+                display === label;
             input.disabled = !state.canEdit || state.date?.canEdit === false;
             node.setAttribute('aria-busy', String(state.pending));
             if (retainInput) return;
+            if (node.firstChild !== display)
+                node.firstChild?.replaceWith(display);
             if (state.scalar?.kind === 'number')
                 input.type = boundNumberInputType(state.field?.schema);
             node.hidden = state.visibility.type !== 'visible';
@@ -1208,6 +1181,7 @@ export function mountBoundFormField(
                 if (destroyed) return;
                 destroyed = true;
                 stop();
+                rating?.clear();
                 input.removeEventListener('input', change);
                 input.removeEventListener('change', change);
             },

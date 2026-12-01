@@ -61,6 +61,7 @@ async function checkPortalGridLinkedRecords({
     const stock = react.renderMultipleRecordLinksField;
     const modes = [
         'stock',
+        'readonly-cell',
         'hide-title',
         'hidden',
         'display-mask',
@@ -72,6 +73,8 @@ async function checkPortalGridLinkedRecords({
     ];
 
     for (const mode of modes) {
+        const readOnlyCell = mode === 'readonly-cell';
+        const bindingConfig = readOnlyCell ? { readOnly: true } : {};
         const field = {
             ...primary,
             id: fieldId,
@@ -108,7 +111,7 @@ async function checkPortalGridLinkedRecords({
                     ? { obscurePassword: true }
                     : mode === 'hide-title'
                       ? { showTitle: false }
-                      : {},
+                      : bindingConfig,
         };
         const portal = makePortal();
         const config =
@@ -213,13 +216,13 @@ async function checkPortalGridLinkedRecords({
             );
             const revision = owner.getSnapshot().revision;
             cell =
-                mode === 'editable'
+                readOnlyCell || mode === 'editable'
                     ? portals.createPortalCellBinding({
                           client,
                           schema: {
                               fieldType: 'multipleRecordLinks',
                               airtableField: field,
-                              miniExtConfig: {},
+                              miniExtConfig: bindingConfig,
                           },
                           value: stored,
                           input: {
@@ -254,8 +257,11 @@ async function checkPortalGridLinkedRecords({
             });
             const host = scope.getSnapshot().rows[0].cells[0]?.host;
             const input = host?.getSnapshot().fields?.[0];
-            if (mode === 'stock') {
-                assert.equal(input.context, 'portal-detail');
+            if (mode === 'stock' || readOnlyCell) {
+                assert.equal(
+                    input.context,
+                    readOnlyCell ? 'portal-cell' : 'portal-detail'
+                );
                 assert.equal(input.capability.type, 'readonly');
                 assert.deepEqual(
                     input.linkedRecords.items.map((item) => item.state),
@@ -265,6 +271,9 @@ async function checkPortalGridLinkedRecords({
             if (mode === 'editable') {
                 assert.equal(input.context, 'portal-cell');
                 assert.equal(input.capability.type, 'editable');
+            }
+            if (readOnlyCell) {
+                assert.equal(cell.binding.getSnapshot().canEdit, false);
             }
             const Screen =
                 mode === 'list' ? react.AirtableList : react.AirtableGrid;
@@ -308,22 +317,19 @@ async function checkPortalGridLinkedRecords({
                 ),
             ];
             const controls = 'button,input,select,textarea,[role="combobox"]';
-            if (mode === 'stock' || mode === 'hide-title') {
+            if (mode === 'stock' || readOnlyCell || mode === 'hide-title') {
                 assert.deepEqual(
                     pills.map((pill) => pill.textContent),
-                    names
+                    names,
+                    mode
                 );
                 assert.equal(container.querySelectorAll('li').length, 3);
                 assert.equal(container.querySelector(controls), null);
                 assert.doesNotMatch(container.textContent, /unavailable/i);
-                if (mode === 'stock') {
+                if (mode !== 'hide-title') {
                     assert.equal(
                         container.querySelector('legend')?.textContent,
                         fieldTitle
-                    );
-                    assert.equal(
-                        container.querySelector('td + td')?.textContent,
-                        'Custom Adjacent value'
                     );
                 } else {
                     assert.equal(container.querySelector('legend'), null);
@@ -334,6 +340,11 @@ async function checkPortalGridLinkedRecords({
                         titleOverride
                     );
                 }
+                if (mode === 'stock')
+                    assert.equal(
+                        container.querySelector('td + td')?.textContent,
+                        'Custom Adjacent value'
+                    );
                 await act(async () => pills[0].click());
                 assert.equal(
                     document.activeElement,
@@ -368,6 +379,11 @@ async function checkPortalGridLinkedRecords({
                     .fields[fieldId],
                 stored
             );
+            if (readOnlyCell) {
+                const binding = cell.binding.getSnapshot();
+                assert.deepEqual(binding.value, stored);
+                assert.equal(binding.dirty, false);
+            }
             await act(async () => owner.destroy());
             assert.equal(scope.getSnapshot().retired, true);
             if (host) assert.equal(host.getSnapshot().status, 'retired');

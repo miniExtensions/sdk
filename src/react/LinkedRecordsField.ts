@@ -401,11 +401,11 @@ export function renderMultipleRecordLinksField(
     return h(LinkedRecordsControl, { field: props, ...options });
 }
 
-/** AirtableGrid uses the passive presenter for its stock, admitted detail cell. */
+/** AirtableGrid uses the passive presenter for its stock, admitted read-only cell. */
 export function renderPortalGridLinkedRecordsField(props: Props): ReactNode {
-    const linked = props.linkedRecords;
+    const { context, linkedRecords: linked } = props;
     if (
-        props.context !== 'portal-detail' ||
+        (context !== 'portal-detail' && context !== 'portal-cell') ||
         props.capability.type !== 'readonly' ||
         props.presentation.type !== 'physical' ||
         props.computed ||

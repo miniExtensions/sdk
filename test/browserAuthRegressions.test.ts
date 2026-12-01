@@ -10,6 +10,7 @@ import {
     AirtableFieldType,
     DEFAULT_API_ORIGIN,
     type LoginPageResult,
+    type LoginResult,
     type RuntimeSession,
 } from '../src/runtime/index.js';
 import {
@@ -2343,7 +2344,14 @@ describe('manual Form Login missing-record signup decision', () => {
     const secondary = '  Synthetic department  07  ';
     const expectedCredentials = { Email: email, Department: secondary };
 
-    const setup = async (test: TestContext, page = browserLoginPage()) => {
+    const setup = async (
+        test: TestContext,
+        page = browserLoginPage(),
+        options: {
+            followup?: LoginResult;
+            signupResponse?: Response | Promise<Response>;
+        } = {}
+    ) => {
         page.language = 'es';
         page.payload.prefillLoginRecordId = null;
         page.payload.loginFieldNames.push('Department');
@@ -2367,19 +2375,32 @@ describe('manual Form Login missing-record signup decision', () => {
         const routes: string[] = [];
         const lookups: unknown[] = [];
         const signups: unknown[] = [];
+        const sessions: RuntimeSession[] = [];
+        const loaded = loadedForm();
+        loaded.extensionId = page.extensionId;
         const window = await environment(test, async (url, init) => {
             const route = new URL(String(url)).searchParams.get('route')!;
             routes.push(route);
-            if (route === loadRoute) return jsonResponse(page);
             const body = JSON.parse(String(init?.body));
+            if (route === loadRoute) {
+                const session: RuntimeSession = body.miniExtStorageV4;
+                sessions.push(session);
+                return jsonResponse(
+                    Object.keys(session).length === 0 ? page : loaded
+                );
+            }
             if (route === lookupRoute) {
                 lookups.push(body.loginCredentials);
-                return jsonResponse({ type: 'no-record' });
+                return jsonResponse(
+                    signups.length === 0
+                        ? { type: 'no-record' }
+                        : (options.followup ?? verificationSent())
+                );
             }
             if (route === signupRoute) {
                 signups.push(body.signUpCredentials);
                 assert.equal(body.extensionId, page.extensionId);
-                return jsonResponse({ ok: true });
+                return options.signupResponse ?? jsonResponse({ ok: true });
             }
             throw new Error(`Unexpected synthetic route ${route}`);
         });
@@ -2418,11 +2439,12 @@ describe('manual Form Login missing-record signup decision', () => {
             routes,
             lookups,
             signups,
+            sessions,
             prompt,
         };
     };
 
-    it('keeps the submitted draft through Back and Escape, then consumes one explicit Create', async (test) => {
+    it('keeps the draft through Back and Escape, then opens ordinary verification after one Create', async (test) => {
         const h = await setup(test);
         let formSubmits = 0;
         h.form.addEventListener('submit', () => formSubmits++);
@@ -2482,11 +2504,127 @@ describe('manual Form Login missing-record signup decision', () => {
             lookupRoute,
             lookupRoute,
             signupRoute,
+            lookupRoute,
         ]);
+        assert.deepEqual(h.lookups, Array(4).fill(expectedCredentials));
         assert.equal(formSubmits, 3);
         assert.equal(h.window.document.querySelector('dialog[open]'), null);
-        assert.deepEqual([...h.form.querySelectorAll('input')], h.inputs);
+        assert.equal(codeControl(h.window).code.autocomplete, 'one-time-code');
+        assert.equal(h.form.isConnected, false);
     });
+
+    it('adopts a found record through the ordinary session continuation', async (test) => {
+        const token = 'SYNTHETIC_CONFIRMED_SIGNUP';
+        const h = await setup(test, browserLoginPage(), {
+            followup: { type: 'found-record', encryptedLoginToken: token },
+        });
+        const { create } = await h.prompt();
+        create.click();
+        await waitFor(() => h.sessions.length === 2 && browserIdle(h.window));
+        assert.deepEqual(h.routes, [
+            loadRoute,
+            lookupRoute,
+            signupRoute,
+            lookupRoute,
+            loadRoute,
+        ]);
+        assert.deepEqual(h.lookups, [expectedCredentials, expectedCredentials]);
+        assert.deepEqual(h.signups, [expectedCredentials]);
+        assert.deepEqual(Object.values(h.sessions[1]!), [token]);
+        assert.match(
+            h.window.document.getElementById('status')!.textContent!,
+            /Loaded form/
+        );
+        assert.equal(h.window.document.querySelector('dialog[open]'), null);
+        assert.equal(
+            findButton(h.window, 'Confirm and use session'),
+            undefined
+        );
+    });
+
+    for (const rejected of [false, true]) {
+        it(`stops after ${rejected ? 'a declined signup' : 'a second miss'} without reopening Create`, async (test) => {
+            const h = await setup(test, browserLoginPage(), {
+                followup: { type: 'no-record' },
+                signupResponse: jsonResponse({ ok: !rejected }),
+            });
+            const { create } = await h.prompt();
+            create.click();
+            await waitFor(
+                () => h.signups.length === 1 && browserIdle(h.window)
+            );
+            assert.deepEqual(h.routes, [
+                loadRoute,
+                lookupRoute,
+                signupRoute,
+                ...(rejected ? [] : [lookupRoute]),
+            ]);
+            assert.deepEqual(h.signups, [expectedCredentials]);
+            assert.deepEqual([...h.form.querySelectorAll('input')], h.inputs);
+            assert.deepEqual(
+                h.inputs.map((input) => input.value),
+                [email, secondary]
+            );
+            assert.equal(h.window.document.querySelector('dialog[open]'), null);
+            assert.equal(
+                findButton(h.window, 'Confirm and use session'),
+                undefined
+            );
+            assert.match(
+                h.window.document.getElementById('status')!.textContent!,
+                rejected
+                    ? /Sign-up was not accepted/
+                    : /No matching login record/
+            );
+        });
+    }
+
+    for (const replacement of ['visitor', 'screen'] as const) {
+        it(`suppresses a late signup continuation after replacing the ${replacement}`, async (test) => {
+            const response = deferred<Response>();
+            const h = await setup(test, browserLoginPage(), {
+                signupResponse: response.promise,
+            });
+            const { create } = await h.prompt();
+            create.click();
+            await waitFor(
+                () => h.signups.length === 1 && !browserIdle(h.window)
+            );
+            assert.deepEqual(h.routes, [loadRoute, lookupRoute, signupRoute]);
+            if (replacement === 'visitor') {
+                const selector = h.window.document.getElementById('visitor');
+                assert.ok(selector instanceof h.window.HTMLSelectElement);
+                for (const identity of ['B', 'A']) {
+                    selector.value = identity;
+                    selector.dispatchEvent(
+                        new h.window.Event('change', { bubbles: true })
+                    );
+                }
+            } else {
+                clickById(h.window, 'cancel');
+                clickById(h.window, 'reload');
+                await waitFor(
+                    () => h.sessions.length === 2 && browserIdle(h.window)
+                );
+            }
+            assert.equal(h.form.isConnected, false);
+            response.resolve(jsonResponse({ ok: true }));
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            assert.deepEqual(h.routes, [
+                loadRoute,
+                lookupRoute,
+                signupRoute,
+                ...(replacement === 'screen' ? [loadRoute] : []),
+            ]);
+            assert.deepEqual(h.lookups, [expectedCredentials]);
+            assert.deepEqual(h.signups, [expectedCredentials]);
+            assert.equal(h.window.document.querySelector('dialog[open]'), null);
+            assert.equal(
+                findButton(h.window, 'Confirm and use session'),
+                undefined
+            );
+        });
+    }
 
     it('masks the primary value and excludes the secondary value from the copy', async (test) => {
         const page = browserLoginPage();

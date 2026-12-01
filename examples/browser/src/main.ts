@@ -314,15 +314,17 @@ const sessionSummary = (): void => {
             : `Visitor ${activeVisitor} · ${count === 0 ? 'Anonymous' : 'Authenticated session'} · ${visitor.remembered ? 'remembering opted in for this tab' : 'memory only'}${visitor.pendingSessionCleanup.size > 0 ? ' · storage cleanup pending' : ''}`;
 };
 
+type RequestContext = {
+    visitor: Visitor;
+    client: MiniExtensionsClient;
+    signal: AbortSignal;
+    current(): boolean;
+};
+
 /** Every response must still belong to its visitor, session and connection. */
 const run = async (
     description: string,
-    action: (context: {
-        visitor: Visitor;
-        client: MiniExtensionsClient;
-        signal: AbortSignal;
-        current(): boolean;
-    }) => Promise<void>,
+    action: (context: RequestContext) => Promise<void>,
     ownsUI: () => boolean = () => true,
     ownsBusyLease: () => boolean = ownsUI
 ): Promise<void> => {
@@ -743,36 +745,91 @@ const renderLogin = (page: LoginPageResult): void => {
     };
     const canSignUp =
         settings(page.payload.publicFields).ifRecordDoesNotExist === 'signUp';
+    type MissingSignupAttempt = {
+        submitted: ReturnType<typeof credentials>;
+        current: () => boolean;
+    };
+    const loginWithCredentials = async (
+        { visitor: owner, client, signal, current }: RequestContext,
+        loginCredentials: ReturnType<typeof credentials>,
+        onMissing?: () => void
+    ): Promise<(() => void) | undefined> => {
+        const flow = owner.authentication?.flow;
+        const result =
+            flow?.screen === 'login_page'
+                ? await flow.login({ loginCredentials }, { signal })
+                : await client.auth.login(
+                      { extensionId: page.extensionId, loginCredentials },
+                      { signal }
+                  );
+        if (!current() || !ownsLoginCard()) return;
+        if (result.type === 'found-record')
+            return applyLogin(
+                owner,
+                page,
+                'encryptedLoginToken' in result
+                    ? result.encryptedLoginToken
+                    : '',
+                signal,
+                'grant' in result ? result.grant : undefined
+            );
+        if (result.type === 'no-record') {
+            status('No matching login record was found.', true);
+            onMissing?.();
+            return;
+        }
+        owner.verification = {
+            loginPage: page,
+            verificationId:
+                'verificationId' in result ? result.verificationId : '',
+            ...('challenge' in result ? { challenge: result.challenge } : {}),
+        };
+        render();
+        status(
+            `A verification ${result.verificationType === 'email' ? 'email' : 'message'} was sent to ${getLoginVerificationDestination(page, result)}.`
+        );
+    };
     let signupRequiresDecision = false;
     let signupDecisionPending = false;
-    const signUp = (submitted?: ReturnType<typeof credentials>) =>
-        run(
-            'Creating a visitor account…',
-            async ({ visitor: owner, client, signal, current }) => {
-                if (
-                    owner !== visitor ||
-                    !ownsLoginCard() ||
-                    (submitted === undefined && signupRequiresDecision)
-                )
-                    return;
-                const signUpCredentials = submitted ?? credentials();
-                retireVerification(owner);
-                const result = await client.auth.signUp(
-                    {
-                        extensionId: page.extensionId,
-                        signUpCredentials,
-                    },
-                    { signal }
+    const signUp = async (attempt?: MissingSignupAttempt): Promise<void> => {
+        let continueLoading: (() => void) | undefined;
+        await run('Creating a visitor account…', async (context) => {
+            const { visitor: owner, client, signal, current } = context;
+            const ownsSignup = () =>
+                current() && ownsLoginCard() && (attempt?.current() ?? true);
+            if (
+                owner !== visitor ||
+                !ownsSignup() ||
+                (attempt === undefined && signupRequiresDecision)
+            )
+                return;
+            const signUpCredentials = attempt?.submitted ?? credentials();
+            retireVerification(owner);
+            const result = await client.auth.signUp(
+                {
+                    extensionId: page.extensionId,
+                    signUpCredentials,
+                },
+                { signal }
+            );
+            if (!ownsSignup()) return;
+            if (result.ok && attempt !== undefined) {
+                status('Checking visitor login…');
+                continueLoading = await loginWithCredentials(
+                    { ...context, current: ownsSignup },
+                    attempt.submitted
                 );
-                if (current())
-                    status(
-                        result.ok
-                            ? 'Sign-up accepted. Use the configured login flow to continue.'
-                            : 'Sign-up was not accepted.',
-                        !result.ok
-                    );
+                return;
             }
-        );
+            status(
+                result.ok
+                    ? 'Sign-up accepted. Use the configured login flow to continue.'
+                    : 'Sign-up was not accepted.',
+                !result.ok
+            );
+        });
+        continueLoading?.();
+    };
     const signUpButton = canSignUp
         ? button('Sign up', () => {
               if (ownsLoginCard() && !signupRequiresDecision) void signUp();
@@ -784,80 +841,33 @@ const renderLogin = (page: LoginPageResult): void => {
         event.preventDefault();
         if (!ownsLoginCard() || signupDecisionPending) return;
         let continueLoading: (() => void) | undefined;
-        let missingRecord:
-            | {
-                  submitted: ReturnType<typeof credentials>;
-                  current: () => boolean;
-              }
-            | undefined;
-        void run(
-            'Checking visitor login…',
-            async ({ visitor: owner, client, signal, current }) => {
-                if (
-                    !card.isConnected ||
-                    owner !== visitor ||
-                    owner.screen !== page
-                )
-                    return;
-                const loginCredentials = credentials();
-                retireVerification(owner);
-                const flow = owner.authentication?.flow;
-                const result =
-                    flow?.screen === 'login_page'
-                        ? await flow.login({ loginCredentials }, { signal })
-                        : await client.auth.login(
-                              {
-                                  extensionId: page.extensionId,
-                                  loginCredentials,
-                              },
-                              { signal }
-                          );
-                if (!current()) return;
-                if (result.type === 'found-record')
-                    continueLoading = applyLogin(
-                        owner,
-                        page,
-                        'encryptedLoginToken' in result
-                            ? result.encryptedLoginToken
-                            : '',
-                        signal,
-                        'grant' in result ? result.grant : undefined
-                    );
-                else if (result.type === 'no-record') {
-                    status('No matching login record was found.', true);
+        let missingRecord: MissingSignupAttempt | undefined;
+        void run('Checking visitor login…', async (context) => {
+            const { visitor: owner, current } = context;
+            if (owner !== visitor || !ownsLoginCard()) return;
+            const loginCredentials = credentials();
+            retireVerification(owner);
+            continueLoading = await loginWithCredentials(
+                context,
+                loginCredentials,
+                () => {
                     if (
-                        ownsLoginCard() &&
-                        page.payload.publicFields.type === 'form' &&
-                        signUpButton != null
-                    ) {
-                        // Back returns to this Login card without making the
-                        // separate signup action a shortcut around the decision.
-                        signupRequiresDecision = true;
-                        signupDecisionPending = true;
-                        signUpButton.disabled = true;
-                        missingRecord = {
-                            submitted: loginCredentials,
-                            current,
-                        };
-                    }
-                } else {
-                    owner.verification = {
-                        loginPage: page,
-                        verificationId:
-                            'verificationId' in result
-                                ? result.verificationId
-                                : '',
-                        ...('challenge' in result
-                            ? { challenge: result.challenge }
-                            : {}),
+                        page.payload.publicFields.type !== 'form' ||
+                        signUpButton == null
+                    )
+                        return;
+                    // Back returns to this Login card without making the
+                    // separate signup action a shortcut around the decision.
+                    signupRequiresDecision = true;
+                    signupDecisionPending = true;
+                    signUpButton.disabled = true;
+                    missingRecord = {
+                        submitted: loginCredentials,
+                        current,
                     };
-                    render();
-                    status(
-                        `A verification ${result.verificationType === 'email' ? 'email' : 'message'} was sent to ${getLoginVerificationDestination(page, result)}.`
-                    );
                 }
-            }
-        ).then(async () => {
+            );
+        }).then(async () => {
             if (missingRecord === undefined) {
                 continueLoading?.();
                 return;
@@ -883,7 +893,7 @@ const renderLogin = (page: LoginPageResult): void => {
                 );
             }
             signupDecisionPending = false;
-            if (confirmed && ownsAttempt()) await signUp(submitted);
+            if (confirmed && ownsAttempt()) await signUp(missingRecord);
         });
     });
     screenNode.append(card);

@@ -3,12 +3,13 @@ set -euo pipefail
 umask 077
 repo=miniExtensions/sdk
 rid=1396673399
-branch=codex/eight-8668-same-kit-ubuntu-bundles
+branch=codex/eight-8668-same-kit-ubuntu-search-gate
+parent=9130432386d0b8574da553a13eed7b0957f15d94
 producer=63dec05aa23c2b0e0445645a6f618441e45740f7
 tree=ece56be6fdf30ab2e8e18cc7002ee8e3f4a5f08e
 old=3fd48a72a44eafefe3ea7f482a5b6c2bc9511ef4
 dir="$GITHUB_WORKSPACE/.github/diagnostics/sdk-8668-bundles"
-root="$RUNNER_TEMP/sdk-8668-bundles-$GITHUB_RUN_ID-1"
+root="$RUNNER_TEMP/sg8668-$GITHUB_RUN_ID-1"
 zero=0000000000000000000000000000000000000000
 kit=d956ebf25bc9216d270849cb473c7640c459c6e0fd6cfb6213f5f3178777c8fc
 fail() { echo "SDK 8668: $*" >&2; exit 1; }
@@ -21,15 +22,19 @@ digest() { printf '%s  %s\n' "$1" "$2" | sha256sum --check --status; }
 jq -e --arg sha "$GITHUB_SHA" --arg ref "$GITHUB_REF" --arg zero "$zero" --argjson repo "$rid" '
   .repository.id==$repo and .ref==$ref and .after==$sha and .before==$zero and
   .created==true and .deleted==false and .forced==false' "$GITHUB_EVENT_PATH" >/dev/null
-[[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $producer" &&
+[[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $parent" &&
+   "$(git rev-list --parents -n 1 "$parent")" == "$parent $producer" &&
+   "$(git rev-parse "$parent^{tree}")" == "662baf24a31d3e31cf05b4171485c584a7f3207a" &&
    "$(git rev-parse "$producer^{tree}")" == "$tree" ]] || fail 'Unexpected parent or tree'
 
 owner() { [[ -d "$root" && ! -L "$root" && "$(realpath -e "$root")" == "$root" && "$(<"$root/owner")" == "$GITHUB_SHA $GITHUB_RUN_ID" ]]; }
 preflight() {
     local prefix=.github/diagnostics/sdk-8668-bundles expected
-    expected=$( { for f in build.mjs common.mjs recipes.json reader.patch react18-lock.json react19-lock.json run.sh pack.mjs verify.mjs; do printf 'A\t%s/%s\n' "$prefix" "$f"; done
-                  printf 'A\t.github/workflows/sdk-8668-same-kit-ubuntu.yml\n'; } | LC_ALL=C sort )
-    [[ "$(git diff --name-status --no-renames "$producer" HEAD | LC_ALL=C sort)" == "$expected" ]] || fail 'Unapproved diagnostic paths'
+    expected=$( { for f in compare.mjs focused.mjs settled.mjs; do printf 'A\t%s/%s\n' "$prefix" "$f"; done
+                  printf 'M\t%s/run.sh\nM\t.github/workflows/sdk-8668-same-kit-ubuntu.yml\n' "$prefix"; } | LC_ALL=C sort )
+    [[ "$(git diff --name-status --no-renames "$parent" HEAD | LC_ALL=C sort)" == "$expected" ]] || fail "Unexpected successor paths"
+    local LC_ALL=C socket="$root/tmp/candidate/com.google.Chrome.XXXXXX/SingletonSocket"
+    (( ${#socket} <= 107 )) || fail "Chrome socket exceeds 107-byte budget"
     digest 12147d3285410e84512bd40430181ceb92a3690870ce23f5489e29bbba9abb03 "$dir/reader.patch"
     [[ "$(node --version)" == v24.22.3 && "$(npm --version)" == 11.19.1 && "$(uname -m)" == x86_64 ]] || fail 'Expected Linux x86_64, Node 24.22.3 and npm 11.19.1'
     mkdir -- "$root"
@@ -62,6 +67,7 @@ member() {
 }
 inputs() {
     owner
+    run_admission 46555279314 "$parent" codex/eight-8668-same-kit-ubuntu-bundles success
     run_admission 46506052094 "$producer" main success
     run_admission 46539685522 "$old" codex/eight-8668-same-kit-ubuntu-socket failure
     artifact 15425055228 sdk-tested-customer-kit-node-24-attempt-1 884058b7b0f6011b08cb8cb8f422242fc623cafb6e01fd019c9a2fa45808945c 6388050 46506052094 "$producer" main
@@ -76,7 +82,9 @@ inputs() {
     jq -e --arg source "$producer" --arg tree "$tree" --arg kit "$kit" '
       .package.sha256==$kit and .source.commit==$source and .source.tree==$tree and .ci.runId=="46506052094"
       and .ci.runAttempt=="1" and .ci.repository=="miniExtensions/sdk" and .verification.outcome=="passed"' "$root/admitted/kit.json" >/dev/null
-    for lane in react18 react19; do
+    member 15436742688 chrome.sha256 chrome.sha256
+    member 15436742688 execution.json earlier-execution.json
+    for lane in react19; do
         member 15425340163 "sdk-native-browser-results/$lane/native-receipt.json" "reference-$lane.json"
         for arm in baseline candidate; do
             member 15436742688 "$arm/$lane/native-receipt.json" "$arm-$lane.json"
@@ -95,7 +103,16 @@ tool_archive() {
 }
 setup() {
     owner
-    # Only esbuild and its Linux binary. No full development install or install lifecycle.
+    local chrome=/opt/google/chrome/chrome
+    [[ -x "$chrome" && "$(realpath -e "$chrome")" == "$chrome" ]]
+    [[ "$(<"$root/admitted/chrome.sha256")" == "08d5a3fba3197010b28113da201bd31a49b4439619dbf558f8040e4015c787bb  $chrome" ]]
+    sha256sum --check --status "$root/admitted/chrome.sha256"
+    [[ "$("$chrome" --version | xargs)" == "Google Chrome 158.0.8127.36" ]]
+    jq -e '.imageOS=="ubuntu26" and .chromium=="Google Chrome 158.0.8127.36"' "$root/admitted/earlier-execution.json" >/dev/null
+    [[ "$ImageOS" == "ubuntu26" ]] || fail "Unexpected Ubuntu image family"
+    jq -n --arg path "$chrome" --arg hash "$(sha256sum "$chrome" | cut -d' ' -f1)" --arg image "$ImageVersion" --arg os "$ImageOS" \
+      '{path:$path,sha256:$hash,platform:$os,image:$image,version:"158.0.8127.36"}' > "$root/browser.json"
+    tool_archive https://registry.npmjs.org/playwright-core/-/playwright-core-1.64.0.tgz sha512-T9r+MZkTECl2+oUcZ26YgZzTrYidTsIhYYkJix+6iDOymOb1FB2RLLSOxRGnZGv5DStt+aduIVbt+E8WygXYpg== playwright-core pw
     tool_archive https://registry.npmjs.org/esbuild/-/esbuild-0.25.10.tgz sha512-9RiGKvCwaqxO2owP61uQ4BgNborAQskMR6QusfWzQqv7AZOg5oGehdY2pRJMTKuwxd1IDBP4rSbI5lHzU7SMsQ== esbuild js
     tool_archive https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.25.10.tgz sha512-QSX81KhFoZGwenVyPoberggdW1nrQZSvfVDAIUXr3WqLRZGZqWk/P4T8p2SP+de2Sr5HPcvjhcJzEiulKgnxtA== @esbuild/linux-x64 linux
     local exe="$root/tools/node_modules/@esbuild/linux-x64/bin/esbuild"
@@ -107,7 +124,7 @@ setup() {
       --arg os "$ImageOS" --arg arch "$(uname -m)" --arg kernel "$(uname -r)" --arg node "$(node -v)" \
       --arg nodesha "$nodesha" --arg npm "$(npm --version)" --arg es "$binsha" \
       '{admittedArtifacts:$artifacts,sha:$sha,run:$run,attempt:1,image:$image,os:$os,architecture:$arch,kernel:$kernel,node:$node,nodeBinarySha256:$nodesha,npm:$npm,esbuild:"0.25.10",esbuildBinarySha256:$es,
-      kitArtifact:15425055228,proofArtifact:15423194863,referenceArtifact:15425340163,previousDiagnosticArtifact:15436742688}' > "$root/execution.json"
+      qualifiedBundleRun:46555279314,kitArtifact:15425055228,proofArtifact:15423194863,referenceArtifact:15425340163,previousDiagnosticArtifact:15436742688}' > "$root/execution.json"
     for arm in baseline candidate; do
         mkdir -p "$root/source/$arm"
         git archive "$producer" scripts | tar -x -C "$root/source/$arm"
@@ -116,11 +133,10 @@ setup() {
     digest c59ba14ae12a0ad69bbe7b6a72079e57b365f4197b6d4e236c0df189a625680b "$root/source/baseline/scripts/package-checks.mjs"
     digest 04c62e80a52c70d364664d2b54cb32fa319f01257669b4345e2ccd93a62e477d "$root/source/candidate/scripts/package-checks.mjs"
 }
-build() {
+focus() {
     owner
-    local arm=$1 lane=$2
+    local arm=$1 lane=react19
     [[ "$arm" == baseline || "$arm" == candidate ]]
-    [[ "$lane" == react18 || "$lane" == react19 ]]
     local c="$root/consumers/$arm/$lane"
     mkdir -p "$(dirname "$c")"
     mkdir "$c"
@@ -146,12 +162,42 @@ JS
     cp "$root/admitted/sdk.tgz" "$c/sdk.tgz"
     (cd "$c"; npm ci --ignore-scripts --strict-peer-deps --no-audit --no-fund --registry=https://registry.npmjs.org --cache "$root/npm-cache")
     cmp "$dir/$lane-lock.json" "$c/package-lock.json"
-    ESBUILD_BINARY_PATH="$root/tools/node_modules/@esbuild/linux-x64/bin/esbuild" node "$dir/build.mjs" "$root" "$arm" "$lane"
+    mkdir -p -- "$root/tmp/$arm"
+    TMPDIR="$root/tmp/$arm" SDK_8668_ARM_TOKEN="sdk-8668-search:$GITHUB_RUN_ID:$GITHUB_SHA:$arm" \
+      ESBUILD_BINARY_PATH="$root/tools/node_modules/@esbuild/linux-x64/bin/esbuild" timeout --kill-after=5s 100s node "$dir/focused.mjs" "$root" "$arm"
+}
+
+owned() {
+    local path=$1 marker=$2
+    [[ -O "$path" && -r "$path" ]] && grep -zFxq -- "$marker" "$path" 2>/dev/null
+}
+
+signal_arm() {
+    local marker=$1 signal=$2 path pid
+    for path in /proc/[0-9]*/environ; do
+        if owned "$path" "$marker"; then
+            pid=${path#/proc/}
+            pid=${pid%/environ}
+            printf '%s\n' "$pid"
+            if [[ "$signal" != scan ]]; then
+                if owned "$path" "$marker"; then
+                    kill -s "$signal" "$pid" 2>/dev/null || true
+                fi
+            fi
+        fi
+    done
 }
 cleanup() {
     if [[ ! -e "$root" ]]; then return; fi
     owner
-    for f in downloads admitted source consumers captures tools npm-cache payload; do
+    local arm marker pids recovered=false
+    for arm in baseline candidate; do
+        marker="SDK_8668_ARM_TOKEN=sdk-8668-search:$GITHUB_RUN_ID:$GITHUB_SHA:$arm"
+        pids=$(signal_arm "$marker" TERM)
+        if [[ -n "$pids" ]]; then recovered=true; sleep 2; signal_arm "$marker" KILL >/dev/null; sleep 1; fi
+        [[ -z "$(signal_arm "$marker" scan)" ]] || fail "Owned $arm processes remain"
+    done
+    for f in downloads admitted source consumers results tmp tools npm-cache; do
         local item="$root/$f"
         if [[ -d "$item" ]]; then
             [[ ! -L "$item" && "$(realpath -e "$item")" == "$item" ]]
@@ -160,11 +206,14 @@ cleanup() {
         fi
         [[ ! -e "$item" && ! -L "$item" ]]
     done
+    if [[ -d "$root/transport" ]]; then
+        jq -n --argjson recovered "$recovered" '{ownedProcessesRemaining:0,runtimeDirectoriesRemaining:0,recoveredProcesses:$recovered}' > "$root/transport/cleanup.json"
+    fi
 }
 case "$1" in
     preflight|inputs|setup|cleanup) "$1" ;;
-    build) build "$2" "$3" ;;
-    verify) owner; node "$dir/verify.mjs" "$root" ;;
-    pack) owner; node "$dir/pack.mjs" "$root" ;;
-    *) fail 'Unknown command' ;;
+    focus) focus "$2" ;;
+    compare) owner; node "$dir/compare.mjs" "$root" ;;
+    finish) owner; cleanup; rm -rf -- "$root"; [[ ! -e "$root" ]] ;;
+    *) fail "Unknown command" ;;
 esac

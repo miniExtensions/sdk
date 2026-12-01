@@ -447,7 +447,21 @@ const checkPackedSingleSelectList = async ({ consumer, Window }) => {
                         name: 'Standard',
                         conditionsForOption: {
                             logicalOperator: 'and',
-                            conditions: [],
+                            conditions: [
+                                {
+                                    id: 'available_standard',
+                                    type: 'singleCondition',
+                                    setting: {
+                                        type: 'contains',
+                                        fieldType: 'singleLineText',
+                                        idOrName: {
+                                            type: 'id',
+                                            id: 'fld_name',
+                                        },
+                                        value: 'standard',
+                                    },
+                                },
+                            ],
                         },
                     },
                 },
@@ -496,7 +510,10 @@ const checkPackedSingleSelectList = async ({ consumer, Window }) => {
     loaded.payload.fieldIdsInForm.push('fld_name');
     loaded.payload.fieldIdsToSchemas.fld_name = nameSchema;
     loaded.payload.fieldNamesToSchemas.Name = nameSchema;
-    loaded.payload.formRecord.data = { fld_name: 'Delivery allowed' };
+    loaded.payload.formRecord.data = {
+        fld_name: 'Delivery allowed with standard',
+        fld_colors: 'Former option',
+    };
     const requests = [];
     const fail = (operation) => () => {
         requests.push(operation);
@@ -522,6 +539,7 @@ const checkPackedSingleSelectList = async ({ consumer, Window }) => {
         });
         const binding = owner.field('fld_colors');
         const name = owner.field('fld_name');
+        const revision = binding.getSnapshot().revision;
         let changes = 0;
         const form = window.document.createElement('form');
         let submits = 0;
@@ -554,6 +572,21 @@ const checkPackedSingleSelectList = async ({ consumer, Window }) => {
         assert.equal(control.node.querySelector('select'), null);
         const radios = () => [...group.querySelectorAll('input[type=radio]')];
         const [standard, delivery] = radios();
+        const formerDraftRadios = radios().map((radio) => radio.value);
+        assert.equal(binding.getSnapshot().value, 'Former option');
+        assert.equal(binding.getSnapshot().revision, revision);
+        assert.equal(binding.getSnapshot().dirty, false);
+        assert.equal(control.read(), 'Former option');
+        assert.equal(changes, 0);
+        assert(standard.name && standard.name === delivery.name);
+        assert.notEqual(standard.id, delivery.id);
+        assert(
+            [standard, delivery].every(
+                (radio) => !radio.checked && !radio.disabled
+            )
+        );
+        delivery.focus();
+        delivery.click();
         assert.deepEqual(
             radios().map((radio) => radio.value),
             ['Todo', 'In progress']
@@ -562,12 +595,6 @@ const checkPackedSingleSelectList = async ({ consumer, Window }) => {
             radios().map((radio) => radio.closest('label').textContent),
             ['Standard', longLabel]
         );
-        assert(standard.name && standard.name === delivery.name);
-        assert.notEqual(standard.id, delivery.id);
-        assert(radios().every((radio) => !radio.checked && !radio.disabled));
-        const revision = binding.getSnapshot().revision;
-        delivery.focus();
-        delivery.click();
         assert.equal(binding.getSnapshot().value, 'In progress');
         assert.equal(binding.getSnapshot().revision, revision + 1);
         assert.equal(changes, 1);
@@ -578,7 +605,7 @@ const checkPackedSingleSelectList = async ({ consumer, Window }) => {
             'input[data-field-id="fld_name"]'
         );
         assert(nameInput && !nameInput.disabled && !nameControl.node.hidden);
-        assert.equal(name.setValue('Unavailable').accepted, true);
+        assert.equal(name.setValue('Keep standard').accepted, true);
         assert.equal(
             radios()[1],
             delivery,
@@ -592,21 +619,47 @@ const checkPackedSingleSelectList = async ({ consumer, Window }) => {
             [standard],
             'The unavailable choice cannot be selected again.'
         );
-        assert.equal(name.setValue('Delivery allowed again').accepted, true);
+        assert.equal(
+            name.setValue('Delivery allowed with standard again').accepted,
+            true
+        );
         assert.deepEqual(
             radios().map((radio) => radio.value),
             ['Todo', 'In progress']
         );
         const retained = radios()[1];
+        standard.focus();
+        standard.click();
+        assert.equal(binding.getSnapshot().value, 'Todo');
+        assert.equal(changes, 3);
+        assert.equal(name.setValue('Only delivery allowed').accepted, true);
+        const unavailableTodoRadios = radios().map((radio) => radio.value);
+        assert.equal(standard.checked, true);
+        assert.equal(standard.disabled, false);
+        assert.equal(standard.closest('label').textContent, 'Standard');
+        assert.equal(window.document.activeElement, standard);
+        assert.equal(binding.getSnapshot().value, 'Todo');
+        assert.equal(changes, 3);
+        standard.click();
+        assert.equal(binding.getSnapshot().value, null);
+        assert.deepEqual(radios(), [retained]);
+        assert.equal(changes, 4);
+        assert.deepEqual(
+            { formerDraftRadios, unavailableTodoRadios },
+            {
+                formerDraftRadios: ['Todo', 'In progress'],
+                unavailableTodoRadios: ['Todo', 'In progress'],
+            }
+        );
         control.destroy();
         retained.click();
         assert.equal(group.disabled, true);
         assert.equal(binding.getSnapshot().value, null);
-        assert.equal(changes, 2);
+        assert.equal(changes, 4);
         assert.equal(submits, 0);
         assert.deepEqual(requests, []);
         console.log(
-            '[packed select list] exact bound In progress, one draft revision, focus, availability, clearing, and teardown passed without a submit or request'
+            '[packed select list] exact bound In progress, one draft revision, focus, availability, maker order, removed draft preservation, clearing, and teardown passed without a submit or request'
         );
     } finally {
         control?.destroy();

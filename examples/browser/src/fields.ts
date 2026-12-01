@@ -12,6 +12,7 @@ import {
     mountSelectControl,
     type SelectControl,
     type SelectionModel,
+    type SelectionOption,
     type SelectionState,
     createAddressAutocompleteControl,
     AddressAutocompleteConfigurationError,
@@ -269,6 +270,7 @@ const mountSingleSelectList = (
     model: SelectionModel,
     title: string,
     fieldId: string,
+    getPhysicalChoices: () => readonly SelectFieldChoice[],
     choose: (value: readonly string[]) => void
 ): SelectControl => {
     const name = `starter-single-select-${++nextRadioGroup}`;
@@ -293,11 +295,17 @@ const mountSingleSelectList = (
         if (destroyed) return;
         const active = fieldset.ownerDocument.activeElement;
         fieldset.disabled = state.disabled || state.readOnly;
-        const options = new Map(
+        const available = new Map(
             state.options.map((option) => [option.value, option])
         );
-        for (const option of state.selectedOptions) {
-            if (!options.has(option.value)) options.set(option.value, option);
+        const selected = state.selectedOptions[0];
+        const options = new Map<string, SelectionOption>();
+        // Preserve physical order even if the current draft choice is filtered.
+        for (const { name } of getPhysicalChoices()) {
+            const option =
+                available.get(name) ??
+                (selected?.value === name ? selected : undefined);
+            if (option != null) options.set(name, option);
         }
         for (const [value, radio] of radios) {
             if (options.has(value)) continue;
@@ -401,6 +409,14 @@ const selectFieldControl = (
                   boundModel,
                   title,
                   schema.airtableField.id,
+                  () => {
+                      const config =
+                          list.binding.getSnapshot().field?.schema.airtableField
+                              .config;
+                      return config?.type === AirtableFieldType.SINGLE_SELECT
+                          ? (config.options?.choices ?? [])
+                          : [];
+                  },
                   (values) => {
                       const before = list.binding.getSnapshot();
                       if (!before.canEdit || !boundModel.canChoose(values))

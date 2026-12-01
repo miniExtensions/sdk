@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -94,6 +94,224 @@ export function aiTextLoadedFixture() {
             id === 'masked' ? mask : (value?.value ?? ''),
         ]),
     };
+}
+
+function rootFormAiTextFixture(masked) {
+    const { loaded } = aiTextLoadedFixture();
+    const supplied = '  Supplied generated Ω\n**literal**  ';
+    const source = loaded.payload.fieldIdsToSchemas.source;
+    const ai = {
+        ...source,
+        airtableField: {
+            ...source.airtableField,
+            id: 'fld_ai_native',
+            name: 'AI output',
+            description: '',
+        },
+        miniExtConfig: masked ? { obscurePassword: true } : {},
+    };
+    const adjacent = {
+        fieldType: 'singleLineText',
+        airtableField: {
+            id: 'fld_draft',
+            name: 'Adjacent draft',
+            isComputed: false,
+            config: { type: 'singleLineText', options: null },
+        },
+    };
+    Object.assign(loaded, { language: 'en', themeColor: 'blue' });
+    loaded.payload.publicFields.state.multiPageFormMode = 'one-page';
+    Object.assign(loaded.payload, {
+        fieldIdsInForm: ['fld_ai_native', 'fld_draft'],
+        fieldNamesToSchemas: { 'AI output': ai, 'Adjacent draft': adjacent },
+        fieldIdsToSchemas: { fld_ai_native: ai, fld_draft: adjacent },
+        formRecord: {
+            type: 'edit',
+            recordId: 'rec_existing',
+            tableId: 'tbl_children',
+            data: {
+                fld_ai_native: {
+                    state: 'generated',
+                    isStale: false,
+                    value: supplied,
+                },
+                fld_draft: 'Keep draft',
+            },
+        },
+        urlPrefilledFieldIds: [],
+    });
+    return { loaded, supplied };
+}
+
+/** Replay the ordinary root Form on the exact generated customer starter entry. */
+export async function checkBrowserAiTextExample({
+    generatedDirectory,
+    happyDomModulePath,
+}) {
+    const { Window } = await import(pathToFileURL(happyDomModulePath));
+    const main = readFileSync(join(generatedDirectory, 'main.js'));
+    const html = readFileSync(join(generatedDirectory, 'index.html'), 'utf8');
+    const css = readFileSync(join(generatedDirectory, 'styles.css'), 'utf8');
+    const results = [];
+    for (const masked of [false, true]) {
+        const { loaded, supplied } = rootFormAiTextFixture(masked);
+        const initial = structuredClone(loaded.payload.formRecord);
+        const routes = [];
+        let submits = 0;
+        const window = new Window({
+            url: 'https://example.test',
+            width: 375,
+            height: 900,
+            settings: {
+                disableCSSFileLoading: true,
+                disableJavaScriptFileLoading: true,
+            },
+        });
+        const { document } = window;
+        const globals = {
+            document,
+            location: window.location,
+            Node: window.Node,
+            HTMLElement: window.HTMLElement,
+            HTMLInputElement: window.HTMLInputElement,
+            HTMLSelectElement: window.HTMLSelectElement,
+            HTMLButtonElement: window.HTMLButtonElement,
+            fetch: async (input) => {
+                const route = new URL(String(input)).searchParams.get('route');
+                routes.push(route);
+                if (route !== 'fetchExtensionForEndUser' || routes.length !== 1)
+                    throw new Error(
+                        'Unexpected packed AI Text request: ' + route
+                    );
+                return Response.json(loaded);
+            },
+        };
+        const previous = Object.keys(globals).map((key) => [
+            key,
+            Object.getOwnPropertyDescriptor(globalThis, key),
+        ]);
+        const draftSelector = 'input[data-field-id="fld_draft"]';
+        try {
+            document.write(
+                html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '')
+            );
+            const style = document.createElement('style');
+            style.textContent = css;
+            document.head.append(style);
+            Object.assign(globalThis, globals);
+            await import(
+                'data:text/javascript;base64,' +
+                    main.toString('base64') +
+                    '#ai-text-' +
+                    masked
+            );
+            document.getElementById('api-origin').value =
+                'https://sdk.example.test';
+            document.getElementById('share-id').value = 'share_example';
+            document.getElementById('connection-form').dispatchEvent(
+                new window.Event('submit', {
+                    bubbles: true,
+                    cancelable: true,
+                })
+            );
+            for (
+                let turn = 0;
+                turn < 200 && !document.querySelector(draftSelector);
+                turn++
+            )
+                await new Promise((resolve) => setImmediate(resolve));
+            const draft = document.querySelector(draftSelector);
+            assert.ok(draft, 'Packed AI Text Form did not mount.');
+            const form = draft.closest('form');
+            assert.ok(form);
+            form.addEventListener('submit', () => {
+                submits++;
+            });
+            assert.equal(draft.value, 'Keep draft');
+
+            const passiveText = masked ? mask : supplied;
+            const assertAnswer = () => {
+                const walker = document.createTreeWalker(
+                    form,
+                    window.NodeFilter.SHOW_TEXT
+                );
+                let matches = 0;
+                let leaks = 0;
+                while (walker.nextNode()) {
+                    if (walker.currentNode.textContent === passiveText)
+                        matches++;
+                    if (
+                        masked &&
+                        walker.currentNode.textContent.includes(supplied)
+                    )
+                        leaks++;
+                }
+                const fallback = form.querySelector(
+                    'textarea[data-field-id="fld_ai_native"]'
+                );
+                assert.equal(
+                    matches,
+                    1,
+                    'Expected exactly one passive AI Text node; textarea was ' +
+                        JSON.stringify(fallback?.value ?? null)
+                );
+                assert.equal(leaks, 0);
+                const answer = form.querySelector(
+                    'p[data-field-id="fld_ai_native"]'
+                );
+                assert.ok(answer, 'Expected a passive AI Text paragraph.');
+                assert.equal(answer.textContent, passiveText);
+                assert.equal(answer.closest('[hidden], [inert]'), null);
+                assert.equal(
+                    window.getComputedStyle(answer).whiteSpace,
+                    'pre-wrap'
+                );
+                assert.equal(
+                    window.getComputedStyle(answer).userSelect,
+                    'text'
+                );
+                const field = answer.parentElement;
+                assert.ok(
+                    [...field.children].some(
+                        (node) => node.textContent === 'AI output'
+                    )
+                );
+                assert.equal(
+                    field.querySelector(
+                        'input, textarea, button, select, a, img, strong, [contenteditable], [role="button"]'
+                    ),
+                    null
+                );
+            };
+            assertAnswer();
+            draft.focus();
+            draft.value = 'Updated adjacent draft';
+            draft.dispatchEvent(new window.Event('input', { bubbles: true }));
+            await new Promise((resolve) => setImmediate(resolve));
+            const editedDraft = document.querySelector(draftSelector)?.value;
+            assert.equal(editedDraft, 'Updated adjacent draft');
+            assertAnswer();
+            assert.deepEqual(loaded.payload.formRecord, initial);
+            assert.deepEqual(routes, ['fetchExtensionForEndUser']);
+            assert.equal(submits, 0);
+            results.push({
+                masked,
+                passiveText,
+                editedDraft,
+                originalRecordUnchanged: true,
+                routes,
+                submits,
+            });
+        } finally {
+            for (const [key, descriptor] of previous) {
+                if (descriptor)
+                    Object.defineProperty(globalThis, key, descriptor);
+                else Reflect.deleteProperty(globalThis, key);
+            }
+            await window.happyDOM.close();
+        }
+    }
+    return results;
 }
 
 /**

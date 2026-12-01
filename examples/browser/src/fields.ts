@@ -17,6 +17,7 @@ import {
     type SelectFieldAvailability,
 } from '@miniextensions/sdk/ui';
 import { getValidFormUrlHref } from '@miniextensions/sdk/forms';
+import { getReadableStringFromAirtableValue } from '@miniextensions/sdk/formulas';
 import { element, labeled } from './dom.js';
 import type {
     FormFieldBinding,
@@ -674,6 +675,51 @@ const readOnlyCurrencyText = (
         : `${symbol}${amount}`;
 };
 
+const isAiTextSchema = (
+    schema: RuntimeFieldSchema
+): schema is Extract<RuntimeFieldSchema, { fieldType: 'aiText' }> =>
+    schema.fieldType === AirtableFieldType.AI_TEXT &&
+    schema.airtableField.config.type === AirtableFieldType.AI_TEXT;
+
+const readOnlyAiText = (state: FormFieldSnapshot, fieldId: string): string => {
+    const field = state.field;
+    if (
+        !state.readOnly ||
+        state.canEdit ||
+        field?.fieldId !== fieldId ||
+        field.fieldType !== AirtableFieldType.AI_TEXT ||
+        !isAiTextSchema(field.schema) ||
+        field.schema.airtableField.id !== fieldId ||
+        field.schema.airtableField.isComputed !== true
+    )
+        return 'Value unavailable';
+
+    if (hasMaskedValuePolicy(field.schema.miniExtConfig)) return '••••••••';
+    const value = state.value;
+    if (value == null) return 'No Value';
+    // State-bearing AI values use the native converter. Bare error and
+    // special-value envelopes do not belong to this field.
+    if (
+        typeof value !== 'object' ||
+        Array.isArray(value) ||
+        !('state' in value) ||
+        'specialValue' in value ||
+        ('error' in value &&
+            (typeof value.error !== 'string' ||
+                typeof value.value !== 'string')) ||
+        (value.value != null && typeof value.value !== 'string')
+    )
+        return 'Value unavailable';
+    return (
+        getReadableStringFromAirtableValue({
+            value,
+            airtableFieldConfig: field.schema.airtableField.config,
+            source: { type: 'airtableMock', linkedTableStates: {} },
+            fieldName: field.schema.airtableField.name,
+        }) || 'No Value'
+    );
+};
+
 /** Stock renderer for a caller-owned binding; unmount leaves draft/model ownership intact. */
 export function mountBoundFormField(
     binding: FormFieldBinding,
@@ -684,9 +730,48 @@ export function mountBoundFormField(
     onError?: (error: unknown) => void,
     directRootForm = false,
     retainExpiredInput?: () => boolean,
-    formLanguage?: FormLoadedResult['language']
+    formLanguage?: FormLoadedResult['language'],
+    existingRecord = false
 ): FieldControl {
     const initial = binding.getSnapshot();
+    if (directRootForm && existingRecord && isAiTextSchema(schema)) {
+        const node = element('div');
+        const fieldId = schema.airtableField.id;
+        const initialTitle = initial.field?.title ?? schema.airtableField.name;
+        const title = element('div', initialTitle, 'starter-readonly-ai-title');
+        const answer = element('p', '', 'starter-readonly-ai-text');
+        answer.dataset.fieldId = fieldId;
+        node.append(title, answer);
+        let destroyed = false;
+        const render = (state: FormFieldSnapshot) => {
+            if (destroyed) return;
+            const visible =
+                !state.retired && state.visibility.type === 'visible';
+            node.hidden = !visible;
+            node.inert = !visible;
+            const nextTitle =
+                state.field?.fieldId === fieldId
+                    ? state.field.title
+                    : initialTitle;
+            if (title.textContent !== nextTitle) title.textContent = nextTitle;
+            const text = visible ? readOnlyAiText(state, fieldId) : '';
+            if (answer.textContent !== text) answer.textContent = text;
+        };
+        const stop = binding.subscribe(render);
+        return {
+            node,
+            editable: false,
+            read: () => null,
+            write: () => render(binding.getSnapshot()),
+            destroy() {
+                if (destroyed) return;
+                destroyed = true;
+                stop();
+                node.inert = true;
+                answer.textContent = '';
+            },
+        };
+    }
     if (binding.scalar || binding.date) {
         const node = element('div');
         const input = element('input');

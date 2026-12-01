@@ -227,6 +227,7 @@ import {
 } from './rich-text-consumer-checks.mjs';
 import {
     checkAiTextConsumer,
+    checkBrowserAiTextExample,
     aiTextReactTypedConsumer,
     aiTextNodeTypedConsumer,
     aiTextConsumerCheckCount,
@@ -4861,6 +4862,14 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
             );
         }
         if (example === 'browser') {
+            const aiTextStarter = await checkBrowserAiTextExample({
+                generatedDirectory: join(directory, '.generated'),
+                happyDomModulePath: require.resolve('happy-dom'),
+            });
+            assert.equal(aiTextStarter.length, 2);
+            console.log(
+                'Installed browser starter AI Text: exact passive and masked root Form cases passed; one synthetic load per case.'
+            );
             await checkDurationBindingConsumer({
                 consumerDirectory: temporaryDirectory,
                 starterDirectory: directory,

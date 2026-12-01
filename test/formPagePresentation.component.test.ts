@@ -562,8 +562,18 @@ it('hands off accepted keyboard page navigation within the Form shadow root', as
                 },
             ],
             pageNavigation: snapshot,
-            back: { label: 'Back', onClick: snapshot.actions.back },
-            primary: { kind: 'next', label: 'Next' },
+            back: snapshot.isFirstPage
+                ? undefined
+                : { label: 'Back', onClick: snapshot.actions.back },
+            primary: snapshot.isLastPage
+                ? {
+                      kind: 'terminal',
+                      mode: 'save',
+                      label: 'Save',
+                      canSubmit: true,
+                      saving: false,
+                  }
+                : { kind: 'next', label: 'Next' },
         });
     }
     async function activate(label: string) {
@@ -594,7 +604,11 @@ it('hands off accepted keyboard page navigation within the Form shadow root', as
         const heading = f.host.querySelector('h2');
         assert.equal(heading?.textContent, title);
         assert.equal(heading?.tabIndex, -1);
-        assert.equal(f.scope.activeElement === heading, true);
+        assert.equal(
+            f.scope.activeElement === heading,
+            true,
+            `${title} heading focus (local ${f.scope.activeElement?.tagName}, document ${f.window.document.activeElement?.tagName})`
+        );
     }
 
     await f.render(h(Form));
@@ -602,23 +616,40 @@ it('hands off accepted keyboard page navigation within the Form shadow root', as
     expectHeading('Contact');
     await activate('Next');
     expectHeading('Details');
+    const next = f.button('Next');
+    await activate('Next');
+    expectHeading('Finish');
+    assert.equal(next.isConnected, false);
+    assert.equal(f.button('Save').type, 'submit');
+    await activate('Back');
+    expectHeading('Details');
     await activate('Back');
     expectHeading('Contact');
+    const back = f.button('Back');
     await activate('Back');
     expectHeading('Profile');
+    assert.equal(back.isConnected, false);
     assert.equal(f.host.querySelector('input')?.value, draft);
 
+    await activate('Next');
+    await activate('Next');
+    const replaced = f.button('Next');
     moveOutside = true;
     await activate('Next');
-    assert.equal(f.host.querySelector('h2')?.textContent, 'Contact');
+    assert.equal(replaced.isConnected, false);
+    assert.equal(f.host.querySelector('h2')?.textContent, 'Finish');
     assert.equal(f.scope.activeElement, null);
     assert.equal(f.window.document.activeElement?.tagName, 'BODY');
     assert.deepEqual(intents, [
         'next:0',
         'next:1',
+        'next:2',
+        'back:2',
         'back:1',
         'back:0',
         'next:0',
+        'next:1',
+        'next:2',
     ]);
     assert.equal(f.submits(), 0);
 });

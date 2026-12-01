@@ -31,6 +31,60 @@ export type AttachmentSliderThumbnailRailProps = {
     ): string;
 };
 
+const normalizeName = (name?: string | null) =>
+    name?.replace(/\s+/g, ' ').trim() ?? '';
+
+function countNames(names: readonly string[]) {
+    const counts = new Map<string, number>();
+    for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+    return counts;
+}
+
+function resolveThumbnailLabels(
+    rows: readonly AttachmentSliderThumbnail[],
+    formatThumbnailLabel: AttachmentSliderThumbnailRailProps['formatThumbnailLabel']
+) {
+    const names = rows.map(({ filename }) => normalizeName(filename));
+    const nameCounts = countNames(names);
+    const total = rows.length;
+    const labels = names.map((name, index) => {
+        if (name && nameCounts.get(name) === 1) return undefined;
+        const position = index + 1;
+        const prefix = name ? `${name},` : 'Attachment';
+        return (
+            formatThumbnailLabel?.(name || null, position, total).trim() ||
+            `${prefix} ${position} of ${total}`
+        );
+    });
+
+    // Reserve literal captions and preferred labels before resolving collisions.
+    const preferred = names.map((name, index) =>
+        normalizeName(labels[index] ?? name)
+    );
+    const preferredCounts = countNames(preferred);
+    const used = new Set(preferred);
+    return labels.map((label, index) => {
+        const name = preferred[index]!;
+        if (label === undefined || preferredCounts.get(name) === 1)
+            return label;
+        const caption = names[index]!;
+        const description =
+            caption && !name.includes(caption) ? `${caption}, ${label}` : label;
+        const position = `${index + 1}/${total}`;
+        let candidate = `${description} (${position})`;
+        // The candidates are distinct, so one more than the reserved count is enough.
+        for (
+            let serial = 2;
+            serial <= used.size + 1 && used.has(normalizeName(candidate));
+            serial++
+        ) {
+            candidate = `${description} (${position}, ${serial})`;
+        }
+        used.add(normalizeName(candidate));
+        return candidate;
+    });
+}
+
 const rail = 'mx-sdk-attachment-thumbnail-rail';
 
 /** The ref attaches to the rail's native dialog focus target. */
@@ -40,12 +94,7 @@ export const AttachmentSliderThumbnailRail: ForwardRefExoticComponent<
     { rows, selectedIndex, onSelect, formatThumbnailLabel },
     ref
 ) {
-    const names = rows.map(
-        ({ filename }) => filename?.replace(/\s+/g, ' ').trim() ?? ''
-    );
-    const nameCounts = new Map<string, number>();
-    for (const name of names)
-        nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+    const labels = resolveThumbnailLabels(rows, formatThumbnailLabel);
     return h(
         'div',
         { className: rail, ref, tabIndex: -1 },
@@ -56,24 +105,11 @@ export const AttachmentSliderThumbnailRail: ForwardRefExoticComponent<
                 'div',
                 { className: `${rail}__row` },
                 rows.map(({ key, filename, thumbnailUrl }, index) => {
-                    const name = names[index]!;
                     const selected = index === selectedIndex;
-                    let label: string | undefined;
-                    if (!name || (nameCounts.get(name) ?? 0) > 1) {
-                        const position = index + 1;
-                        const prefix = name ? `${name},` : 'Attachment';
-                        label =
-                            formatThumbnailLabel?.(
-                                name || null,
-                                position,
-                                rows.length
-                            ).trim() ||
-                            `${prefix} ${position} of ${rows.length}`;
-                    }
                     const selection = {
                         className: `${rail}__select`,
                         'aria-current': selected ? true : undefined,
-                        'aria-label': label,
+                        'aria-label': labels[index],
                         'data-selected': selected,
                         onClick: () => onSelect(index),
                     };

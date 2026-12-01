@@ -54,7 +54,7 @@ const markup=renderToString(element());assert(markup.includes('Download'));asser
 const {Window}=require(process.argv[3]);const window=new Window({settings:{disableCSSFileLoading:true,disableJavaScriptFileLoading:true,disableIframePageLoading:true}});
 const globals={window,document:window.document,navigator:window.navigator,HTMLElement:window.HTMLElement,HTMLDialogElement:window.HTMLDialogElement,IS_REACT_ACT_ENVIRONMENT:true};const originals=Object.keys(globals).map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]);for(const[key,value]of Object.entries(globals))Object.defineProperty(globalThis,key,{value,writable:true,configurable:true});
 const errors=[],recoverable=[];const oldError=console.error;console.error=(...args)=>errors.push(args.map(String).join(' '));
-let root, confirmationResources, rollupDownload, formulaLinksDownload, richTextDownload;
+let root, confirmationResources, rollupDownload, formulaLinksDownload, formulaCollectionsDownload, richTextDownload;
 
 const Papa = createRequire(require.resolve('@miniextensions/sdk/portals'))('papaparse');
 const parseRows = (text) => {
@@ -332,6 +332,119 @@ async function checkMountedFormulaLinks(container, trigger) {
     return actual;
 }
 
+async function checkMountedFormulaCollections(container, trigger) {
+    const samples = [
+        [{ type: 'multipleSelects', options: { choices: [] } }, ['a', 'b', 'a'], 'a, b, a'],
+        [{ type: 'multipleCollaborators', options: { choices: [] } }, [
+            { id: 'usrA', name: 'Ada', email: 'ada@example.invalid' },
+            { id: 'usrB', name: 'Bo', email: 'bo@example.invalid' },
+        ], 'Ada, Bo', { id: 'usrA', email: 'ada@example.invalid', name: 42 }],
+        [{ type: 'multipleAttachments', options: { isReversed: false } }, [
+            { filename: 'file.txt', url: 'https://example.invalid/file' },
+        ], 'file.txt (https://example.invalid/file)', { url: 'https://example.invalid/file', filename: 42 }],
+    ];
+    const company = { id: 'fldCompany', name: 'Company', config: { type: 'singleLineText' } };
+    const columns = [
+        { key: 'Company', title: 'Company' },
+        { key: 'Result', title: 'Result' },
+        { key: 'Private column', title: 'Private column', isHidden: true },
+    ];
+    const originalFetch = globalThis.fetch;
+    const originalWindowFetch = window.fetch;
+    let networkRequests = 0;
+    let hiddenReads = 0;
+    const rejectNetwork = async () => {
+        networkRequests++;
+        throw Error('Unexpected Formula CSV network request');
+    };
+    globalThis.fetch = window.fetch = rejectNetwork;
+    const downloads = [];
+    const malformedDownloads = [];
+    try {
+        for (const [result, value, expected, malformedMember] of samples) {
+            const empty = [];
+            const formula = { type: 'formula', options: { isValid: true, result } };
+            const field = { id: 'fldFormula', name: 'Result', config: formula };
+            const row = (title, answer) => ({
+                status: 'loaded',
+                viewType: 'list',
+                fields: [
+                    { field: company, value: title },
+                    { field, value: answer },
+                    {
+                        field: { id: 'fldHidden', name: 'Private column', config: { type: 'singleLineText' } },
+                        get value() {
+                            hiddenReads++;
+                            throw Error('Unexpected hidden Formula CSV field read');
+                        },
+                    },
+                ],
+            });
+            const input = {
+                admission: { cohort: 'portal-grid', allowed: true, borrowedRecords: false },
+                columns,
+                rows: [row('Acme', value), row('Beta', empty)],
+            };
+            const original = structuredClone({ formula, value, empty });
+            const filename = 'Synthetic Formula ' + result.type + '.csv';
+            const { csv, ...effects } = await clickMountedCSV(container, trigger, input, filename);
+            assert.deepEqual(effects, {
+                outcome: { status: 'delivered' },
+                blobs: 1,
+                createdUrls: ['blob:synthetic'],
+                filenames: [filename],
+                revoked: ['blob:synthetic'],
+                alert: null,
+            }, result.type);
+            const rows = csv.map(parseRows);
+            assert.deepEqual(rows, [[['Company', 'Result'], ['Acme', expected], ['Beta', '']]]);
+            const overrides = [];
+            const custom = api.projectCSVExport({ ...input, formatField({ field: current, value: answer }) {
+                if (current.id !== field.id) return answer;
+                assert.equal(current.config, formula);
+                overrides.push(answer);
+                return 'Host formatted';
+            } });
+            assert.equal(custom.status, 'ready');
+            assert.equal(overrides.length, 2);
+            assert.equal(overrides[0], value);
+            assert.equal(overrides[1], empty);
+            for (const blocked of [
+                api.projectCSVExport({ ...input, rows: [row('Acme', [...value, {}]), input.rows[1]] }),
+                api.projectCSVExport({ ...input, admission: { ...input.admission, cohort: 'form-linked-grid' } }),
+            ]) {
+                assert.equal(blocked.status, 'blocked');
+                assert.equal(blocked.failure.reason, 'unexpected');
+            }
+            assert.deepEqual({ formula, value, empty }, original);
+            downloads.push({ result: result.type, rows: rows[0], ...effects });
+            if (malformedMember) {
+                const malformed = { ...input, rows: [row('Acme', [malformedMember]), input.rows[1]] };
+                const projection = api.projectCSVExport(malformed);
+                assert.equal(projection.status, 'blocked');
+                assert.equal(projection.failure.reason, 'unexpected');
+                const blocked = await clickMountedCSV(container, trigger, malformed, filename);
+                assert.deepEqual(blocked, {
+                    outcome: { status: 'blocked', reason: 'unexpected' },
+                    blobs: 0,
+                    createdUrls: [],
+                    filenames: [],
+                    revoked: [],
+                    csv: [],
+                    alert: 'Unexpected',
+                }, result.type);
+                malformedDownloads.push({ result: result.type, ...blocked });
+            }
+        }
+        assert.equal(networkRequests, 0);
+        assert.equal(hiddenReads, 0);
+        return { downloads, malformedDownloads, networkRequests, hiddenReads };
+    } finally {
+        globalThis.fetch = originalFetch;
+        window.fetch = originalWindowFetch;
+    }
+}
+
 async function checkMountedRichText(container, trigger) {
     const field = Object.freeze({
         id: 'fldNotes',
@@ -499,11 +612,12 @@ try{const container=window.document.createElement('div');window.document.body.ap
     confirmationResources = resources;
     rollupDownload = await checkMountedRollup(container, trigger);
     formulaLinksDownload = await checkMountedFormulaLinks(container, trigger);
+    formulaCollectionsDownload = await checkMountedFormulaCollections(container, trigger);
     richTextDownload = await checkMountedRichText(container, trigger);
     assert.deepEqual(recoverable,[]);
     assert.deepEqual(errors,[]);
 }finally{if(root)await act(async()=>root.unmount());console.error=oldError;for(const[key,value]of originals){if(value)Object.defineProperty(globalThis,key,value);else Reflect.deleteProperty(globalThis,key);}await window.happyDOM.close();}
-console.log(JSON.stringify({format,react:React.version,hydrationErrors:recoverable.length,resources:confirmationResources,rollupDownload,formulaLinksDownload,richTextDownload,cleanup:'completed'}));
+console.log(JSON.stringify({format,react:React.version,hydrationErrors:recoverable.length,resources:confirmationResources,rollupDownload,formulaLinksDownload,formulaCollectionsDownload,richTextDownload,cleanup:'completed'}));
 `;
 
 export function assertCSVBrowserInputs(metafile) {

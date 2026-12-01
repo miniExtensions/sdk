@@ -257,14 +257,29 @@ export function projectCSVExport(input: CSVExportInput): CSVExportProjection {
                 } else if (
                     input.admission.cohort === 'portal-grid' &&
                     config.type === AirtableFieldType.FORMULA &&
-                    config.options.isValid &&
-                    config.options.result.type ===
-                        AirtableFieldType.MULTIPLE_RECORD_LINKS &&
-                    (Array.isArray(value) || typeof value === 'string')
+                    config.options.isValid
                 ) {
-                    // Keep the linked-record collection intact for the default formatter.
-                    fieldConfig = config.options.result;
-                    fieldValue = typeof value === 'string' ? [value] : value;
+                    const result = config.options.result;
+                    if (
+                        result.type ===
+                            AirtableFieldType.MULTIPLE_RECORD_LINKS &&
+                        (Array.isArray(value) || typeof value === 'string')
+                    ) {
+                        fieldConfig = result;
+                        fieldValue =
+                            typeof value === 'string' ? [value] : value;
+                    } else if (
+                        Array.isArray(value) &&
+                        (result.type === AirtableFieldType.MULTIPLE_SELECTS ||
+                            result.type ===
+                                AirtableFieldType.MULTIPLE_COLLABORATORS ||
+                            result.type ===
+                                AirtableFieldType.MULTIPLE_ATTACHMENTS) &&
+                        isFieldReadValue(result.type, value)
+                    ) {
+                        // The declared formatter needs the whole native collection.
+                        fieldConfig = result;
+                    }
                 }
                 return getReadableStringFromAirtableValue({
                     value: fieldValue,

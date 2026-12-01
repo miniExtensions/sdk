@@ -256,6 +256,19 @@ export function projectCSVExport(input: CSVExportInput): CSVExportProjection {
                     fieldConfig = config.options.result;
                 } else if (
                     input.admission.cohort === 'portal-grid' &&
+                    Array.isArray(value) &&
+                    config.type === AirtableFieldType.ROLLUP &&
+                    config.options.isValid &&
+                    config.options.result.type ===
+                        AirtableFieldType.MULTIPLE_COLLABORATORS
+                ) {
+                    if (!isFieldReadValue(config.options.result.type, value))
+                        throw new TypeError(
+                            'Invalid collaborator Rollup value'
+                        );
+                    fieldConfig = config.options.result;
+                } else if (
+                    input.admission.cohort === 'portal-grid' &&
                     config.type === AirtableFieldType.FORMULA &&
                     config.options.isValid
                 ) {

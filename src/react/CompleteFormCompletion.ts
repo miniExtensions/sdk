@@ -110,11 +110,17 @@ export function CompleteFormCompletionMessage({
         tokenize(message.text).map((token, index) => {
             if (!token.isLink || !options.check(token)) return token.toString();
             const link = options.resolve(token);
+            // Linkify prepends the scheme only for a bare recipient.
+            const href =
+                token.t === 'email' &&
+                link.formattedHref === `mailto:${link.formatted}`
+                    ? `mailto:${link.formatted.replace(/[%/?#[\]&;=]/g, encodeURIComponent)}`
+                    : link.formattedHref;
             return h(
                 'a',
                 {
                     key: index,
-                    href: link.formattedHref,
+                    href,
                     target: link.target || undefined,
                     rel: link.rel || undefined,
                 },

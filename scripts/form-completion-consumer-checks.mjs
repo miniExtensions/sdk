@@ -292,6 +292,56 @@ try {
  assert.deepEqual(postSaveIntents, []);
  assert.deepEqual({ submits, writes, networks }, { submits: 0, writes: 0, networks: 0 });
 
+ const bareEmails = [
+     ['order#42@example.com', 'mailto:order%2342@example.com'],
+     ['orders?west@example.com', 'mailto:orders%3Fwest@example.com'],
+     ['sales%2Fdesk@example.com', 'mailto:sales%252Fdesk@example.com'],
+     ['team+orders@example.com', 'mailto:team+orders@example.com'],
+ ];
+ const authoredMail = 'mailto:team@example.com?subject=Receipt&body=Order%20ready';
+ const webLink = 'https://example.com/receipt?mode=guest#details';
+ const unlinked = 'order#42@example.invalid';
+ const visibleMessage = 'Contact ' + bareEmails.map(([label]) => label).join(', ') +
+     '. See ' + authoredMail + ' or ' + webLink + '. Keep ' + unlinked + ' as text.';
+ const hiddenMessage = 'Unfiltered only: private-synthetic@example.com';
+ const completionEmailProjection = forms.projectFormCompletion({
+     configuration: { ...collaboratorConfiguration, successMessageField: 'fld_contact_message' },
+     language: 'en',
+     fields: { fld_contact_message: { airtableField: {
+         id: 'fld_contact_message', name: 'Contact message', description: null,
+         isComputed: false, isPrimaryField: false, config: { type: 'singleLineText', options: null },
+     } } },
+     linkedTableStates: {},
+     filteredValues: { fld_contact_message: visibleMessage },
+     unfilteredValues: { fld_contact_message: hiddenMessage },
+ });
+ assert.deepEqual(completionEmailProjection.message, { text: visibleMessage, format: 'text' });
+ const beforeEmailLocation = domWindow.location.href;
+ await React.act(async () => root.render(h('form', {
+     onSubmit(event) { event.preventDefault(); submits++; },
+ }, h(ui.CompleteFormCompletionMessage, { message: completionEmailProjection.message }))));
+ assert.equal(container.textContent, visibleMessage);
+ assert(!container.innerHTML.includes('private-synthetic'));
+ const completionEmailRecipients = [...container.querySelectorAll('a')].map(anchor => ({
+     label: anchor.textContent, href: anchor.getAttribute('href'),
+     target: anchor.target, rel: anchor.rel,
+ }));
+ assert.deepEqual(completionEmailRecipients, [
+     ...bareEmails,
+     [authoredMail, authoredMail],
+     [webLink, webLink],
+ ].map(([label, href]) => ({ label, href, target: '_blank', rel: 'noopener noreferrer' })));
+ for (const { label, href } of completionEmailRecipients.slice(0, bareEmails.length)) {
+     const address = new URL(href);
+     assert.deepEqual(
+         [address.protocol, decodeURIComponent(address.pathname), address.search, address.hash],
+         ['mailto:', label, '', '']
+     );
+ }
+ assert.equal(domWindow.location.href, beforeEmailLocation);
+ assert.deepEqual(postSaveIntents, []);
+ assert.deepEqual({ submits, writes, networks }, { submits: 0, writes: 0, networks: 0 });
+
  const delayedConfirmations = [];
  const immediateRedirect = {};
  const delayedConfiguration = {afterFormSubmission:'stay',successAction:true,successMessageDelay:5};
@@ -368,7 +418,7 @@ try {
  assert.deepEqual({ submits, writes }, { submits: 0, writes: 0 });
  await React.act(async()=>root.unmount());root=undefined;
  assert.equal(domWindow.location.href,'https://consumer.invalid/form/rec123');assert.equal(networks,0);assert.equal(domWindow.localStorage.length,0);assert.equal(domWindow.sessionStorage.length,0);
- console.log(JSON.stringify({format,react:React.version,hydrationErrors:errors.length,effects:calls,networkRequests:networks,footerCases,successCases,collaboratorRollupMessages,multipleSelectRollupMessages,delayedConfirmations,immediateRedirect}));
+ console.log(JSON.stringify({format,react:React.version,hydrationErrors:errors.length,effects:calls,networkRequests:networks,footerCases,successCases,collaboratorRollupMessages,multipleSelectRollupMessages,completionEmailRecipients,delayedConfirmations,immediateRedirect}));
 } finally {
  if(root)await React.act(async()=>root.unmount());
  keys.forEach((key,index)=>{if(originals[index])Object.defineProperty(globalThis,key,originals[index]);else Reflect.deleteProperty(globalThis,key);});
@@ -475,6 +525,7 @@ export function checkFormCompletionReactMatrix({
                 assert.equal(result.networkRequests, 0);
                 assert.equal(result.footerCases, 16);
                 assert.equal(result.successCases, 15);
+                assert.equal(result.completionEmailRecipients.length, 6);
                 assert.equal(result.delayedConfirmations.length, 2);
                 assert.deepEqual(result.effects, [
                     'submit_another_form',
@@ -501,6 +552,9 @@ export function checkFormCompletionReactMatrix({
             versions.push({ react: version.react, formats });
             console.log(
                 `Installed Form completion and read-only footer React${version.react}: ESM/CJS/types/CSS/SSR and mounted actions passed; no network.`
+            );
+            console.log(
+                `React${version.react} ESM and CJS each passed six installed filtered completion links.`
             );
         }
         return { versions, cleanup: 'completed' };

@@ -391,6 +391,10 @@ export {
     type ReadOnlyURLGalleryEntry,
     type ReadOnlyURLGalleryLabels,
 } from './ReadOnlyURLGallery.js';
+import {
+    renderMultipleRecordLinksField,
+    renderPortalGridLinkedRecordsField,
+} from './LinkedRecordsField.js';
 export {
     renderMultipleRecordLinksField,
     type LinkedRecordsFieldOptions,
@@ -3185,11 +3189,25 @@ function AirtablePortal<S extends PortalPresentationSnapshot>({
         : children(renderPortalRows(state, renderers, fallback));
 }
 
-/** Grid layout shell only. Unmount never disposes the supplied scope or owner. */
+/** Grid layout shell over supplied field hosts. Unmount never disposes them. */
 export function AirtableGrid<
     S extends PortalPresentationSnapshot = PortalRenderSnapshot,
 >(props: AirtableGridProps<S>): ReactNode {
-    return createElement(AirtablePortal<S>, props);
+    if (
+        props.renderers.renderMultipleRecordLinksField !==
+        renderMultipleRecordLinksField
+    )
+        return createElement(AirtablePortal<S>, props);
+
+    const renderers: AirtableGridProps<S>['renderers'] = Object.create(
+        props.renderers,
+        {
+            renderMultipleRecordLinksField: {
+                value: renderPortalGridLinkedRecordsField,
+            },
+        }
+    );
+    return createElement(AirtablePortal<S>, { ...props, renderers });
 }
 
 /** List layout shell over the same accepted records, hosts and action authority. */

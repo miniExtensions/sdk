@@ -246,6 +246,7 @@ import {
 } from './readonly-attachments-react-consumer-checks.mjs';
 import {
     checkLookupConsumer,
+    checkBrowserPlainTextLookupExample,
     lookupReactTypedConsumer,
 } from './lookup-consumer-checks.mjs';
 import {
@@ -4863,6 +4864,11 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
             );
         }
         if (example === 'browser') {
+            const lookupStarter = await checkBrowserPlainTextLookupExample({
+                generatedDirectory: join(directory, '.generated'),
+                happyDomModulePath: require.resolve('happy-dom'),
+            });
+            assert.equal(lookupStarter.length, 10);
             const aiTextStarter = await checkBrowserAiTextExample({
                 generatedDirectory: join(directory, '.generated'),
                 happyDomModulePath: require.resolve('happy-dom'),

@@ -173,6 +173,12 @@ button.secondary {
     color: #24446e;
     border-color: #c7d3e3;
 }
+.starter-collaborator-remove {
+    margin-inline-start: 0.5em;
+}
+.starter-collaborator-remove::before {
+    content: '×';
+}
 button.danger {
     background: #b42d3b;
     border-color: #b42d3b;
@@ -236,6 +242,27 @@ button:disabled {
     color: #61718a;
     font-size: 13px;
     font-weight: 400;
+}
+.starter-readonly-lookup-title {
+    font-size: 14px;
+    font-weight: 600;
+    margin-bottom: 6px;
+}
+.starter-readonly-lookup-values {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 4px 8px;
+}
+.starter-readonly-lookup-member,
+.starter-readonly-lookup-message {
+    min-width: 0;
+    max-width: 100%;
+    margin: 0;
+    font-size: 14px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
 }
 .field-hint {
     font-size: 11px;

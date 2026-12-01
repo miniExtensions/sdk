@@ -119,6 +119,18 @@ label {
     outline: 3px solid #3262c9;
     outline-offset: 2px;
 }
+.starter-readonly-ai-title {
+    font-size: 14px;
+    font-weight: 600;
+    margin-bottom: 6px;
+}
+.starter-readonly-ai-text {
+    margin: 0;
+    font-size: 14px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+}
 input,
 select,
 textarea,

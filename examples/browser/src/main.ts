@@ -3648,10 +3648,16 @@ const renderForm = (page: FormLoadedResult): void => {
                             )
                             ? bindingOwner.field(error.fieldId).getSnapshot()
                             : undefined;
+                        const showDetails =
+                            field != null &&
+                            (controls
+                                .get(error.fieldId)
+                                ?.canPresentValidationDetails?.(field) ??
+                                canPresentFieldValidation(field));
                         errors.append(
                             element(
                                 'li',
-                                canPresentFieldValidation(field)
+                                showDetails
                                     ? `${field!.field!.title}: ${error.errorMessage}`
                                     : 'A field needs attention before saving.'
                             )

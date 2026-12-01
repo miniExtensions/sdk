@@ -178,16 +178,27 @@ export function starterPlainTextLookupFixture(variant = 'exact') {
     const template = loaded.payload.fieldIdsToSchemas.text;
     const long =
         'Verify the stored spelling, spacing and wrap after this handoff';
+    const mixed = variant === 'omitted' || variant === 'malformed';
+    const firstValues = mixed
+        ? ['Good', 'Also good']
+        : [
+              'Ready',
+              variant === 'literal'
+                  ? '  ' + long + '\n**literal** Ω <tag>  '
+                  : long,
+          ];
     const rows = [
         {
             id: 'fld_two',
             title: 'Two-member Lookup',
-            values: [
-                'Ready',
-                variant === 'literal'
-                    ? '  ' + long + '\n**literal** Ω <tag>  '
-                    : long,
-            ],
+            values: firstValues,
+            storedValues:
+                variant === 'omitted'
+                    ? ['Good', { text: ' ' }, 'Also good']
+                    : variant === 'malformed'
+                      ? ['Good', 42, 'Also good']
+                      : firstValues,
+            malformed: variant === 'malformed',
             maskPolicy: 'obscurePassword',
         },
         {
@@ -196,7 +207,12 @@ export function starterPlainTextLookupFixture(variant = 'exact') {
             values: ['Only one result'],
             maskPolicy: 'maskPasswordOnLoginScreen',
         },
-    ].map((row) => ({ ...row, masked: variant === 'masked' }));
+    ].map((row) => ({
+        storedValues: row.values,
+        malformed: false,
+        ...row,
+        masked: variant === 'masked',
+    }));
     const note = 'Keep this existing record note.';
     const following = {
         fieldType: 'singleLineText',
@@ -240,7 +256,9 @@ export function starterPlainTextLookupFixture(variant = 'exact') {
             recordId: 'rec_local',
             tableId: 'tbl_children',
             data: {
-                ...Object.fromEntries(rows.map((row) => [row.id, row.values])),
+                ...Object.fromEntries(
+                    rows.map((row) => [row.id, row.storedValues])
+                ),
                 fld_note: note,
             },
         },
@@ -252,53 +270,71 @@ export function starterPlainTextLookupFixture(variant = 'exact') {
 
 const starterLookupMask = '••••••••';
 const lookupMemberSelector = '.starter-readonly-lookup-member';
+const lookupMessageSelector = '.starter-readonly-lookup-message';
 const readStarterLookupFields = (window, form, rows, baseline) => {
-    return rows.map(({ id, title, values, masked }) => {
-        const box = form.querySelector(`textarea[data-field-id="${id}"]`);
-        const field = form.querySelector(`div[data-field-id="${id}"]`);
-        if (baseline) {
-            assert.ok(!field, 'Expected no passive Lookup on the baseline.');
+    return rows.map(
+        ({ id, title, values, storedValues, masked, malformed }) => {
+            const box = form.querySelector(`textarea[data-field-id="${id}"]`);
+            const field = form.querySelector(`div[data-field-id="${id}"]`);
+            if (baseline) {
+                assert.ok(
+                    !field,
+                    'Expected no passive Lookup on the baseline.'
+                );
+                assert.ok(
+                    box?.disabled,
+                    'Expected the legacy disabled Lookup textarea.'
+                );
+                assert.equal(
+                    box.value,
+                    masked
+                        ? starterLookupMask
+                        : JSON.stringify(storedValues, null, 2)
+                );
+                return { id, textarea: box.value, disabled: box.disabled };
+            }
+            assert.ok(!box, 'Expected no legacy Lookup textarea.');
+            assert.ok(field, 'Expected a passive Lookup field.');
+            assert.equal(field.closest('[inert], [hidden]'), null);
             assert.ok(
-                box?.disabled,
-                'Expected the legacy disabled Lookup textarea.'
+                [...field.children].some((node) => node.textContent === title)
             );
             assert.equal(
-                box.value,
-                masked ? starterLookupMask : JSON.stringify(values, null, 2)
+                field.querySelector(
+                    'input, textarea, select, button, a, img, strong, [contenteditable], [tabindex], [role="button"]'
+                ),
+                null
             );
-            return { id, textarea: box.value, disabled: box.disabled };
-        }
-        assert.ok(!box, 'Expected no legacy Lookup textarea.');
-        assert.ok(field, 'Expected a passive Lookup field.');
-        assert.equal(field.closest('[inert], [hidden]'), null);
-        assert.ok(
-            [...field.children].some((node) => node.textContent === title)
-        );
-        assert.equal(
-            field.querySelector(
-                'input, textarea, select, button, a, img, strong, [contenteditable], [tabindex], [role="button"]'
-            ),
-            null
-        );
-        const nodes = [...field.querySelectorAll(lookupMemberSelector)];
-        const members = nodes.map((node) => node.textContent);
-        assert.deepEqual(members, masked ? [] : values);
-        for (const node of nodes) {
-            assert.equal(node.tagName, 'P');
-            assert.equal(window.getComputedStyle(node).whiteSpace, 'pre-wrap');
-            assert.equal(node.childElementCount, 0);
-        }
-        if (masked) {
-            assert.equal(
-                field.querySelector('.starter-readonly-lookup-message')
-                    ?.textContent,
-                starterLookupMask
+            const nodes = [...field.querySelectorAll(lookupMemberSelector)];
+            const members = nodes.map((node) => node.textContent);
+            assert.deepEqual(members, masked ? [] : values);
+            for (const node of nodes) {
+                assert.equal(node.tagName, 'P');
+                assert.equal(
+                    window.getComputedStyle(node).whiteSpace,
+                    'pre-wrap'
+                );
+                assert.equal(node.childElementCount, 0);
+            }
+            const items = [
+                ...field.querySelectorAll(
+                    `${lookupMemberSelector}, ${lookupMessageSelector}`
+                ),
+            ].map((node) => node.textContent);
+            assert.deepEqual(
+                items,
+                masked
+                    ? [starterLookupMask]
+                    : malformed
+                      ? [values[0], 'Value unavailable', values[1]]
+                      : values
             );
-            for (const value of values)
-                assert.equal(field.textContent.includes(value), false);
+            if (masked)
+                for (const value of values)
+                    assert.equal(field.textContent.includes(value), false);
+            return { id, title, members, items };
         }
-        return { id, title, members, masked };
-    });
+    );
 };
 
 /** Check packed starter data and presentation without provider or write access. */
@@ -316,7 +352,7 @@ export async function checkBrowserPlainTextLookupExample({
     const results = [];
     const variants = baseline
         ? ['exact', 'masked']
-        : ['exact', 'literal', 'masked'];
+        : ['exact', 'literal', 'masked', 'omitted', 'malformed'];
     for (const width of [375, 1280]) {
         for (const variant of variants) {
             const { loaded, rows, note } =

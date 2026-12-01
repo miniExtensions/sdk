@@ -657,8 +657,26 @@ describe('starter readonly plain-text Lookup', () => {
         publish({ ...current, pending: false });
         assert.equal(control.node.getAttribute('aria-busy'), 'false');
 
+        const omitted = { text: ' ' };
+        show(['Good', omitted, 'Also good']);
+        assert.deepEqual(members(control), ['Good', 'Also good']);
+        assert.equal(message(), undefined);
+        assert.equal(status.textContent, raw);
+        assert.equal(control.canPresentValidationDetails?.(current), true);
+
+        show(['Good', omitted, 42, 'Also good']);
+        assert.deepEqual(members(control), ['Good', 'Also good']);
+        assert.equal(message(), 'Value unavailable');
+        assert.equal(
+            control.node.querySelectorAll('.starter-readonly-lookup-message')
+                .length,
+            1
+        );
+        assert.equal(status.textContent, generic);
+
         show([
             'First',
+            omitted,
             42,
             null,
             { secret: 'private object' },

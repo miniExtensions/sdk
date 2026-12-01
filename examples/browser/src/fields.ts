@@ -821,36 +821,43 @@ const readOnlyLookupText = (
         };
 
     const value = state.value;
-    const items: (LookupTextItem | undefined)[] = [];
-    // Preserve occurrence indexes for native text and its omission rules. An
-    // invalid sibling must not make the public projector decline valid text.
-    const native = Array.isArray(value)
-        ? Array.from(value, (member, index) => {
-              if (member === null || typeof member === 'string') return member;
-              items[index] = unavailableLookupItem;
-              return null;
-          })
-        : value;
-    const allowDetail = items.length === 0;
-    const projection = projectLookupValues({
-        field: field.schema.airtableField,
-        value: native,
-    });
+    const project = (value: unknown) =>
+        projectLookupValues({ field: field.schema.airtableField, value });
+    const textItems = (
+        projection: ReturnType<typeof projectLookupValues>
+    ): LookupTextItem[] | null =>
+        projection.status === 'ready' &&
+        projection.shape === 'scalar-occurrences'
+            ? projection.occurrences.map(({ value }) =>
+                  typeof value === 'string'
+                      ? { text: value, member: true }
+                      : unavailableLookupItem
+              )
+            : null;
+
+    const projection = project(value);
     if (projection.status === 'empty')
         return {
             items: empty ? [{ text: empty, member: false }] : [],
-            allowDetail,
+            allowDetail: true,
         };
+    let items = textItems(projection);
+    // An invalid array member can block the whole projection. Retry by member
+    // only after confirming the field itself is admitted.
     if (
-        projection.status !== 'ready' ||
-        projection.shape !== 'scalar-occurrences'
-    )
-        return null;
-    for (const { index, value } of projection.occurrences) {
-        if (typeof value === 'string')
-            items[index] = { text: value, member: true };
+        items === null &&
+        projection.status === 'unavailable' &&
+        Array.isArray(value) &&
+        project(null).status === 'empty'
+    ) {
+        items = Array.from(
+            value,
+            (member) => textItems(project([member])) ?? [unavailableLookupItem]
+        ).flat();
     }
-    return { items: items.filter((item) => item !== undefined), allowDetail };
+    return items === null
+        ? null
+        : { items, allowDetail: items.every((item) => item.member) };
 };
 
 const isUnmaskedReadOnlyText = (schema: RuntimeFieldSchema): boolean => {
@@ -1252,7 +1259,7 @@ export function mountBoundFormField(
             initialTitle,
             'starter-readonly-lookup-title'
         );
-        const answers = element('div');
+        const answers = element('div', '', 'starter-readonly-lookup-values');
         const status = element('p', '', 'field-hint');
         status.setAttribute('role', 'status');
         node.append(title, answers, status);

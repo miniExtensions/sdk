@@ -4867,7 +4867,7 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
                 generatedDirectory: join(directory, '.generated'),
                 happyDomModulePath: require.resolve('happy-dom'),
             });
-            assert.equal(lookupStarter.length, 6);
+            assert.equal(lookupStarter.length, 10);
             const aiTextStarter = await checkBrowserAiTextExample({
                 generatedDirectory: join(directory, '.generated'),
                 happyDomModulePath: require.resolve('happy-dom'),

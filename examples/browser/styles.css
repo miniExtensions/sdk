@@ -226,8 +226,16 @@ button:disabled {
     font-weight: 600;
     margin-bottom: 6px;
 }
+.starter-readonly-lookup-values {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 4px 8px;
+}
 .starter-readonly-lookup-member,
 .starter-readonly-lookup-message {
+    min-width: 0;
+    max-width: 100%;
     margin: 0;
     font-size: 14px;
     white-space: pre-wrap;

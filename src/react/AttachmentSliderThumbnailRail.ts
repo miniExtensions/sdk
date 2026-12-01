@@ -20,6 +20,15 @@ export type AttachmentSliderThumbnailRailProps = {
     selectedIndex: number;
     /** Selection intent only. The host decides whether it can be applied. */
     onSelect(index: number): void;
+    /**
+     * Localizes the name for duplicate and unnamed rows. Include the one-based
+     * position and total, and the normalized caption when it is supplied.
+     */
+    formatThumbnailLabel?(
+        filename: string | null,
+        position: number,
+        total: number
+    ): string;
 };
 
 const rail = 'mx-sdk-attachment-thumbnail-rail';
@@ -28,9 +37,15 @@ const rail = 'mx-sdk-attachment-thumbnail-rail';
 export const AttachmentSliderThumbnailRail: ForwardRefExoticComponent<
     AttachmentSliderThumbnailRailProps & RefAttributes<HTMLDivElement>
 > = forwardRef(function AttachmentSliderThumbnailRail(
-    { rows, selectedIndex, onSelect },
+    { rows, selectedIndex, onSelect, formatThumbnailLabel },
     ref
 ) {
+    const names = rows.map(
+        ({ filename }) => filename?.replace(/\s+/g, ' ').trim() ?? ''
+    );
+    const nameCounts = new Map<string, number>();
+    for (const name of names)
+        nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
     return h(
         'div',
         { className: rail, ref, tabIndex: -1 },
@@ -41,9 +56,25 @@ export const AttachmentSliderThumbnailRail: ForwardRefExoticComponent<
                 'div',
                 { className: `${rail}__row` },
                 rows.map(({ key, filename, thumbnailUrl }, index) => {
+                    const name = names[index]!;
+                    const selected = index === selectedIndex;
+                    let label: string | undefined;
+                    if (!name || (nameCounts.get(name) ?? 0) > 1) {
+                        const position = index + 1;
+                        const prefix = name ? `${name},` : 'Attachment';
+                        label =
+                            formatThumbnailLabel?.(
+                                name || null,
+                                position,
+                                rows.length
+                            ).trim() ||
+                            `${prefix} ${position} of ${rows.length}`;
+                    }
                     const selection = {
                         className: `${rail}__select`,
-                        'data-selected': index === selectedIndex,
+                        'aria-current': selected ? true : undefined,
+                        'aria-label': label,
+                        'data-selected': selected,
                         onClick: () => onSelect(index),
                     };
                     return h(

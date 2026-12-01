@@ -1770,7 +1770,8 @@ const renderForm = (page: FormLoadedResult): void => {
                         () =>
                             ownsRetainedPanelDraft() &&
                             !ownsForm() &&
-                            editedFields.has(fieldId)
+                            editedFields.has(fieldId),
+                        page.language
                     );
         controls.set(fieldId, control);
         if (manualPages) {

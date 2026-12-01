@@ -144,6 +144,70 @@ const expectedNumberRows = Object.fromEntries(
 const currencyId = 'fld_review_currency';
 const currencyName = 'Currency amount';
 const currencyValue = 1234.56789;
+const currencyTitleEdit = 'Title edited beside read-only Currency';
+const rootCurrencyAnswers = [
+    {
+        id: 'fld_review_currency_readonly_negative',
+        name: 'Read-only Currency negative',
+        value: -1234.5,
+        display: '-$1.234,50',
+    },
+    {
+        id: 'fld_review_currency_readonly_zero',
+        name: 'Read-only Currency zero',
+        value: 0,
+        display: '$0,00',
+    },
+    {
+        id: 'fld_review_currency_readonly_blank',
+        name: 'Read-only Currency blank',
+        value: null,
+        display: 'No Value',
+    },
+    {
+        id: 'fld_review_currency_readonly_custom',
+        name: 'Read-only Currency without grouping',
+        value: 1234.5678,
+        options: { precision: 3, symbol: 'CHF ' },
+        config: {
+            numberSeparator: 'space-comma',
+            showThousandsSeparator: false,
+        },
+        display: 'CHF 1234,568',
+    },
+    {
+        id: 'fld_review_currency_editable',
+        name: 'Editable Currency',
+        value: 1234.5,
+        config: { readOnly: false },
+        display: '1234.5',
+    },
+    {
+        id: 'fld_review_currency_hidden_blank',
+        name: 'Hidden blank Currency',
+        value: null,
+        config: { hideFieldIfEmpty: true },
+    },
+];
+
+function addCurrencyAnswer(form, { id, name, value, options, config }) {
+    const schema = {
+        fieldType: 'currency',
+        airtableField: {
+            id,
+            name,
+            description: null,
+            isComputed: false,
+            isPrimaryField: false,
+            config: { type: 'currency', options },
+        },
+        miniExtConfig: config,
+    };
+    form.payload.fieldIdsInForm.push(id);
+    form.payload.fieldIdsToSchemas[id] = schema;
+    form.payload.fieldNamesToSchemas[name] = schema;
+    form.payload.formRecord.data[id] = value;
+}
 
 /** Exact installed package + copied complete starter, with synthetic transport. */
 export async function checkBrowserReviewExample({
@@ -443,6 +507,7 @@ export async function checkBrowserReviewExample({
             addAttachmentReviewAnswers(form);
         const multipagePercent = scenario === 'percent-multipage';
         const multipageTextLimit = scenario === 'text-limit-multipage';
+        const rootCurrency = scenario === 'confirmed-reload';
         const durationMode =
             scenario === 'duration-multipage'
                 ? 'multi-page'
@@ -495,28 +560,32 @@ export async function checkBrowserReviewExample({
                 form.payload.fieldNamesToSchemas[name] = schema;
                 form.payload.formRecord.data[id] = value;
             }
-            const currencySchema = {
-                fieldType: 'currency',
-                airtableField: {
-                    id: currencyId,
-                    name: currencyName,
-                    description: null,
-                    isComputed: false,
-                    isPrimaryField: false,
-                    config: {
-                        type: 'currency',
-                        options: { precision: 2, symbol: 'CHF ' },
-                    },
-                },
-                miniExtConfig: {
+            addCurrencyAnswer(form, {
+                id: currencyId,
+                name: currencyName,
+                value: currencyValue,
+                options: { precision: 2, symbol: 'CHF ' },
+                config: {
                     numberSeparator: 'period-comma',
                     showThousandsSeparator: true,
                 },
-            };
-            form.payload.fieldIdsInForm.push(currencyId);
-            form.payload.fieldIdsToSchemas[currencyId] = currencySchema;
-            form.payload.fieldNamesToSchemas[currencyName] = currencySchema;
-            form.payload.formRecord.data[currencyId] = currencyValue;
+            });
+        }
+        if (rootCurrency) {
+            for (const answer of rootCurrencyAnswers)
+                addCurrencyAnswer(form, {
+                    ...answer,
+                    options: answer.options ?? { precision: 2, symbol: '$' },
+                    config: {
+                        readOnly: true,
+                        allowPrefillingDisabledField: true,
+                        hideFieldIfEmpty: false,
+                        allowNegativeNumbers: true,
+                        numberSeparator: 'period-comma',
+                        showThousandsSeparator: true,
+                        ...answer.config,
+                    },
+                });
         }
         if (durationMode) setDurationReviewAnswers(form, durationMode);
         const initial = structuredClone(form.payload.formRecord.data);
@@ -1521,6 +1590,44 @@ export async function checkBrowserReviewExample({
                     );
             } else if (scenario.startsWith('confirmed-')) {
                 const originalControl = field('fld_review_title');
+                const readCurrencyInputs = () =>
+                    Object.fromEntries(
+                        rootCurrencyAnswers.map(({ id, display, config }) => {
+                            const input = field(id);
+                            assert.ok(input instanceof window.HTMLInputElement);
+                            const visible = input.closest('[hidden]') === null;
+                            assert.equal(
+                                visible,
+                                config?.hideFieldIfEmpty !== true,
+                                id
+                            );
+                            assert.equal(
+                                input.disabled,
+                                config?.readOnly !== false,
+                                id
+                            );
+                            if (visible) assert.equal(input.value, display, id);
+                            return [
+                                id,
+                                {
+                                    display: visible ? input.value : null,
+                                    visible,
+                                    disabled: input.disabled,
+                                },
+                            ];
+                        })
+                    );
+                const initialCurrency = rootCurrency
+                    ? readCurrencyInputs()
+                    : null;
+                const originalCurrencyInputs = rootCurrency
+                    ? rootCurrencyAnswers.map(({ id }) => field(id))
+                    : [];
+                if (rootCurrency)
+                    assert.deepEqual(
+                        fixture.state.calls.map(({ route }) => route),
+                        ['fetchExtensionForEndUser']
+                    );
                 const dialog = await open();
                 // Resolve the decision first, then change the actual starter
                 // in the same turn before its await continuation dispatches.
@@ -1580,6 +1687,26 @@ export async function checkBrowserReviewExample({
                     !scenario.endsWith('-config')
                 )
                     assert.notEqual(field('fld_review_title'), originalControl);
+                let currencyBeforeReview;
+                if (rootCurrency) {
+                    assert.ok(
+                        originalCurrencyInputs.every(
+                            (input) => !input.isConnected
+                        )
+                    );
+                    assert.deepEqual(readCurrencyInputs(), initialCurrency);
+                    edit('fld_review_title', currencyTitleEdit);
+                    assert.equal(
+                        field('fld_review_title').value,
+                        currencyTitleEdit
+                    );
+                    currencyBeforeReview = readCurrencyInputs();
+                    assert.deepEqual(currencyBeforeReview, initialCurrency);
+                    assert.deepEqual(
+                        fixture.state.calls.map(({ route }) => route),
+                        ['fetchExtensionForEndUser', 'fetchExtensionForEndUser']
+                    );
+                }
                 const fresh = await open();
                 if (
                     scenario.endsWith('-config') ||
@@ -1597,19 +1724,57 @@ export async function checkBrowserReviewExample({
                 }
                 button(fresh, 'Confirm').click();
                 await waitFor(() => saves().length === 1);
+                const expectedData = rootCurrency
+                    ? { ...initial, fld_review_title: currencyTitleEdit }
+                    : initial;
                 assert.equal(
                     saves()[0].input.formRecord.data.fld_review_title,
-                    initial.fld_review_title
+                    expectedData.fld_review_title
                 );
-                assert.deepEqual(saves()[0].input.formRecord.data, initial);
+                assert.deepEqual(
+                    saves()[0].input.formRecord.data,
+                    expectedData
+                );
                 assert.deepEqual(
                     saves()[0].input.formFieldIdsWithUnsavedChanges,
-                    scenario === 'confirmed-draft-revision'
+                    scenario === 'confirmed-draft-revision' || rootCurrency
                         ? ['fld_review_title']
                         : scenario === 'confirmed-select-revision'
                           ? ['fld_review_single']
                           : []
                 );
+                if (rootCurrency) {
+                    await settled();
+                    assert.equal(saves().length, 1);
+                    const saved = saves()[0].input;
+                    assert.deepEqual(saved.context, { type: 'direct-url' });
+                    const routes = fixture.state.calls.map(
+                        ({ route }) => route
+                    );
+                    assert.deepEqual(routes, [
+                        'fetchExtensionForEndUser',
+                        'fetchExtensionForEndUser',
+                        'saveForm',
+                    ]);
+                    console.log(
+                        '[packed root form currency] ' +
+                            JSON.stringify({
+                                mounted: initialCurrency,
+                                beforeReview: currencyBeforeReview,
+                                staleInputsDetached: true,
+                                savedTitle:
+                                    saved.formRecord.data.fld_review_title,
+                                savedCurrency: Object.fromEntries(
+                                    rootCurrencyAnswers.map(({ id }) => [
+                                        id,
+                                        saved.formRecord.data[id],
+                                    ])
+                                ),
+                                dirty: saved.formFieldIdsWithUnsavedChanges,
+                                routes,
+                            })
+                    );
+                }
             } else if (scenario === 'validation') {
                 const dialog = await open();
                 assert.equal(

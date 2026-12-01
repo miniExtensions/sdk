@@ -13,6 +13,7 @@ import {
     type MiniExtensionsClient,
     type PortalLoadedResult,
     type RuntimeSession,
+    type RuntimeLanguage,
     type SaveFormInput,
     type AirtableValue,
     type RuntimeQuery,
@@ -199,7 +200,27 @@ let connection: {
 let request: AbortController | null = null;
 const pendingChildDeleteCancels = new WeakMap<AbortSignal, () => boolean>();
 let disposeFormControls = (): void => {};
-let outerEditNavigation: DOMPortalSidePanelNavigation | null = null;
+const adjacentEditLabels = {
+    en: ['Previous record', 'Next record'],
+    es: ['Anterior', 'Siguiente'],
+    fr: ['Précédent', 'Suivant'],
+    vi: ['Trước', 'Kế tiếp'],
+    nl: ['Vorige', 'Volgende'],
+    de: ['Vorherige', 'Nächster'],
+    ja: ['前', '次へ'],
+    ko: ['이전', '다음'],
+    pt: ['Anterior', 'Próximo'],
+    cs: ['Předchozí', 'Další'],
+    he: ['קודם', 'הבא'],
+    it: ['Precedente', 'Avanti'],
+    ka: ['წინა', 'შემდეგი'],
+    'zh-Hans': ['上一个', '下一步'],
+    ca: ['Anterior', 'Següent'],
+} satisfies Record<RuntimeLanguage, readonly [string, string]>;
+let outerEditNavigation: {
+    language: RuntimeLanguage;
+    controls: DOMPortalSidePanelNavigation;
+} | null = null;
 let refreshOuterEditFrame = (): void => {};
 let updateFormActivity = (): void => {};
 const sessionKey = (client: MiniExtensionsClient): string =>
@@ -1268,16 +1289,28 @@ const renderForm = (page: FormLoadedResult): void => {
     };
     // The controller's accepted-render fence must be live before its first snapshot.
     attachForm();
-    if (adjacentEdit != null && outerPanel != null && navigationSlot != null) {
-        const controls = (outerEditNavigation ??=
-            createDOMPortalSidePanelNavigation({
-                document,
-                labels: {
-                    previous: 'Previous record',
-                    next: 'Next record',
-                    group: 'Adjacent records',
-                },
-            }));
+    if (
+        adjacentEdit != null &&
+        opening != null &&
+        outerPanel != null &&
+        navigationSlot != null
+    ) {
+        const portalLanguage = opening.root.language;
+        const language = Object.hasOwn(adjacentEditLabels, portalLanguage)
+            ? portalLanguage
+            : 'en';
+        if (outerEditNavigation?.language !== language) {
+            outerEditNavigation?.controls.dispose();
+            const [previous, next] = adjacentEditLabels[language];
+            outerEditNavigation = {
+                language,
+                controls: createDOMPortalSidePanelNavigation({
+                    document,
+                    labels: { previous, next, group: 'Adjacent records' },
+                }),
+            };
+        }
+        const { controls } = outerEditNavigation;
         const session = String(loadVersion);
         const isCurrent = (intent: PortalSidePanelNavigationRequest) =>
             currentBack() &&
@@ -1336,7 +1369,7 @@ const renderForm = (page: FormLoadedResult): void => {
         };
         refreshOuterEditFrame();
     } else {
-        outerEditNavigation?.clear();
+        outerEditNavigation?.controls.clear();
     }
     const bindingOwner =
         formClient == null || !ownsForm()
@@ -3921,7 +3954,7 @@ const render = (): void => {
     if (visitor.outerFormOpening?.page !== page)
         visitor.outerFormOpening = null;
     if (visitor.outerFormOpening?.navigation == null)
-        outerEditNavigation?.clear();
+        outerEditNavigation?.controls.clear();
     const restoration = visitor.restorationError;
     if (restoration) {
         const card = element('section', undefined, 'card');

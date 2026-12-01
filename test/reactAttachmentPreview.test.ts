@@ -15,6 +15,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { Root } from 'react-dom/client';
 import {
     AttachmentPreview,
+    AttachmentSliderBody,
     type AttachmentPreviewSource,
 } from '../src/react/index.js';
 import { renderAttachmentSlider } from '../src/react/AttachmentSlider.js';
@@ -22,6 +23,8 @@ import { htmlPresentationFixture } from './fixtures/htmlPresentationFixture.js';
 
 const word =
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const imageURL =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGOUq9jCwMAAAAXqAUyvJfauAAAAAElFTkSuQmCC';
 const source = (name: string): AttachmentPreviewSource => ({
     url: `https://preview.example.test/${name}.docx`,
     type: word,
@@ -204,6 +207,118 @@ it('server imports and renders explicit image, audio, video, PDF and localized u
         render({ url: '/legacy.doc', type: 'application/msword' }),
         /Vista previa no disponible/
     );
+});
+
+it('retires ordinary image errors across same-URL identity and owner changes', async (t) => {
+    const f = await htmlPresentationFixture(t);
+    const owner = { token: 1, isCurrent: () => true };
+    const mount = (identity: string, previewNotAvailable?: string) =>
+        f.render(
+            h(AttachmentPreview, {
+                attachment: { url: imageURL, type: 'image/png' },
+                owner,
+                identity,
+                labels: { previewNotAvailable },
+            })
+        );
+    const error = (image: NonNullable<ReturnType<typeof findImage>>) =>
+        act(async () => image.dispatchEvent(new f.window.Event('error')));
+    const status = () =>
+        [...f.container.querySelectorAll('[role=status]')].map(
+            (node) => node.textContent
+        );
+    const findImage = () => f.container.querySelector('img');
+
+    await mount('first');
+    const failed = findImage();
+    assert.ok(failed);
+    assert.equal(failed.getAttribute('src'), imageURL);
+    await error(failed);
+    assert.deepEqual(status(), ['Preview Not Available']);
+    assert.equal(findImage(), null);
+
+    await mount('first', 'Vista previa no disponible');
+    assert.deepEqual(status(), ['Vista previa no disponible']);
+    assert.equal(findImage(), null);
+
+    await mount('second');
+    const current = findImage();
+    assert.ok(current);
+    assert.equal(current.getAttribute('src'), imageURL);
+    await error(failed);
+    assert.deepEqual(status(), []);
+    assert.equal(findImage(), current);
+
+    // The host can retire a generation before the successor is rendered.
+    owner.token++;
+    await error(current);
+    assert.deepEqual(status(), []);
+    assert.equal(findImage(), current);
+    await mount('second');
+    const successor = findImage();
+    assert.ok(successor);
+    assert.notEqual(successor, current);
+    assert.equal(current.isConnected, false);
+
+    await f.render(null);
+    await error(successor);
+    assert.equal(f.container.childElementCount, 0);
+    assert.deepEqual(status(), []);
+    f.unchangedEffects();
+});
+
+it('preserves failed slider selection on reorder and releases it for a distinct same-URL row', async (t) => {
+    const f = await htmlPresentationFixture(t);
+    const first = { id: 'first', url: imageURL, type: 'image/png' };
+    const second = { ...first, id: 'second' };
+    const labels = {
+        attachments: 'Attachments',
+        previous: 'Previous',
+        next: 'Next',
+        previewNotAvailable: 'Vista previa no disponible',
+    };
+    const setCurrentIndex = t.mock.fn();
+    const mount = (rows: readonly (typeof first)[], currentIndex: number) =>
+        f.render(
+            h(AttachmentSliderBody, {
+                rows,
+                currentIndex,
+                setCurrentIndex,
+                navigationOwner: 'same-gallery',
+                thumbnailRailRef: { current: null },
+                labels,
+            })
+        );
+    const preview = () =>
+        f.container.querySelector('.mx-sdk-attachment-slider-body__preview')!;
+    await mount([first, second], 0);
+    const oldImage = preview().querySelector('img');
+    assert.ok(oldImage);
+    await act(async () => oldImage.dispatchEvent(new f.window.Event('error')));
+    assert.equal(
+        preview().querySelector('[role=status]')?.textContent,
+        labels.previewNotAvailable
+    );
+    assert.equal(preview().querySelector('img'), null);
+
+    await mount([second, first], 1);
+    assert.equal(
+        preview().querySelector('[role=status]')?.textContent,
+        labels.previewNotAvailable
+    );
+    assert.equal(preview().querySelector('img'), null);
+
+    await mount([second, first], 0);
+    const replacement = preview().querySelector('img');
+    assert.ok(replacement);
+    assert.equal(replacement.getAttribute('src'), imageURL);
+    await act(async () => oldImage.dispatchEvent(new f.window.Event('error')));
+    assert.equal(preview().querySelector('[role=status]'), null);
+    assert.equal(preview().querySelector('img'), replacement);
+    assert.equal(setCurrentIndex.mock.callCount(), 0);
+    await f.render(null);
+    assert.equal(f.container.childElementCount, 0);
+    f.unchangedEffects();
 });
 
 it('preserves the requested page of a typed PDF in the mounted iframe', async (t) => {

@@ -356,7 +356,7 @@ export const displayValue = (value: AirtableValue | undefined): string => {
     return JSON.stringify(value, null, 2);
 };
 
-const readOnlyBarcodeText = (value: AirtableValue): string => {
+export const readOnlyBarcodeText = (value: AirtableValue): string => {
     if (value == null) return '';
     if (
         typeof value !== 'object' ||

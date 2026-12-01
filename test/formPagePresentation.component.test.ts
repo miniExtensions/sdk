@@ -765,48 +765,106 @@ it('traps modal keyboard focus and returns it to the connected invoker on close'
     assert.equal(f.window.document.activeElement, f.opener);
 });
 
-it('dismisses only the top Review and preserves its invoker when a lower Review unmounts', async (t) => {
+it('dismisses only the top Review on a fresh Escape and preserves invokers across stacked closes', async (t) => {
     const f = await fixture(t);
-    let outerDismissals = 0;
-    let innerDismissals = 0;
+    const dismissals: string[] = [];
+    const unexpectedAction = () => {
+        assert.fail('Escape must not invoke Edit or Confirm');
+    };
     const outer = reviewProps({
         title: 'Outer Review',
-        onDismiss: () => outerDismissals++,
+        editLabel: 'Edit Outer',
+        onDismiss: () => dismissals.push('outer'),
+        onEdit: unexpectedAction,
+        onConfirm: unexpectedAction,
     });
     const inner = reviewProps({
         title: 'Inner Review',
-        onDismiss: () => innerDismissals++,
+        editLabel: 'Edit Inner',
+        onDismiss: () => dismissals.push('inner'),
+        onEdit: unexpectedAction,
+        onConfirm: unexpectedAction,
     });
-    await f.render(
-        h(
-            Fragment,
-            null,
-            h(CompleteFormReview, { ...outer, key: 'outer' }),
-            h(CompleteFormReview, { ...inner, key: 'inner' })
-        )
-    );
-    const dialogs = f.host.querySelectorAll('dialog');
-    assert.equal(dialogs.length, 2);
+    const render = (outerOpen: boolean, innerOpen: boolean) =>
+        f.render(
+            h(
+                Fragment,
+                null,
+                outerOpen
+                    ? h(CompleteFormReview, { ...outer, key: 'outer' })
+                    : null,
+                innerOpen
+                    ? h(CompleteFormReview, { ...inner, key: 'inner' })
+                    : null
+            )
+        );
+    const escape = async (type: 'keydown' | 'keyup', repeat = false) => {
+        const event = new f.window.KeyboardEvent(type, {
+            key: 'Escape',
+            repeat,
+            bubbles: true,
+            cancelable: true,
+        });
+        await act(async () => {
+            f.window.document.activeElement?.dispatchEvent(event);
+        });
+        return event;
+    };
+
+    await render(true, false);
+    const lower = f.host.querySelector('dialog[open]');
+    const answer = lower?.querySelector('dd');
+    const lowerEdit = f.button('Edit Outer');
+    assert.ok(lower && answer);
+    assert.equal(answer.textContent, 'First value');
+    assert.equal(f.window.document.activeElement, lowerEdit);
+    await render(true, true);
+    assert.equal(f.host.querySelectorAll('dialog[open]').length, 2);
     const labels = [...f.host.querySelectorAll('dd')].map((dd) =>
         dd.getAttribute('aria-labelledby')
     );
     assert.equal(new Set(labels).size, 2);
-    await act(async () => {
-        f.window.document.activeElement?.dispatchEvent(
-            new f.window.KeyboardEvent('keydown', {
-                key: 'Escape',
-                bubbles: true,
-                cancelable: true,
-            })
-        );
-    });
-    assert.equal(innerDismissals, 1);
-    assert.equal(outerDismissals, 0);
-    await f.render(
-        h(Fragment, null, h(CompleteFormReview, { ...inner, key: 'inner' }))
-    );
+    assert.equal(f.window.document.activeElement, f.button('Edit Inner'));
+
+    let escapedKeydowns = 0;
+    const observe = () => escapedKeydowns++;
+    const eventTarget = f.window as unknown as EventTarget;
+    eventTarget.addEventListener('keydown', observe, true);
+    t.after(() => eventTarget.removeEventListener('keydown', observe, true));
+
+    assert.equal((await escape('keydown')).defaultPrevented, true);
+    assert.deepEqual(dismissals, ['inner']);
+    await render(true, false);
+    assert.equal(f.window.document.activeElement, lowerEdit);
+
+    assert.equal((await escape('keydown', true)).defaultPrevented, true);
+    assert.deepEqual(dismissals, ['inner']);
+    assert.equal(f.host.querySelectorAll('dialog[open]').length, 1);
+    assert.equal(f.host.querySelector('dialog[open]'), lower);
+    assert.equal(lower.querySelector('dd'), answer);
+    assert.equal(answer.textContent, 'First value');
+    assert.equal(f.button('Edit Outer'), lowerEdit);
+    assert.equal(lowerEdit.isConnected, true);
+    assert.equal(f.window.document.activeElement, lowerEdit);
+
+    await escape('keyup');
+    assert.equal((await escape('keydown')).defaultPrevented, true);
+    assert.deepEqual(dismissals, ['inner', 'outer']);
+    assert.equal(escapedKeydowns, 0);
+    await render(false, false);
+    assert.equal(f.host.querySelector('dialog'), null);
+    assert.equal(f.window.document.activeElement, f.opener);
+
+    await render(true, false);
+    await render(true, true);
+    const retainedEdit = f.button('Edit Inner');
+    await render(false, true);
+    assert.equal(f.button('Edit Inner'), retainedEdit);
+    assert.equal(f.window.document.activeElement, retainedEdit);
     await f.render(null);
     assert.equal(f.window.document.activeElement, f.opener);
+    assert.deepEqual(dismissals, ['inner', 'outer']);
+    assert.equal(f.submits(), 0);
 });
 
 it('outside dismissal does not invoke Edit or Confirm', async (t) => {

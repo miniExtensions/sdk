@@ -24,7 +24,7 @@ createElement(CompleteFormHeader,{...props,preview:{showPlaceholders:true,showFi
 void nativeRenderer;
 `;
 
-const runtime = String.raw`
+export const formHeaderRuntimeConsumer = String.raw`
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -51,9 +51,9 @@ assert.equal(forms.resolveFormHeaderTitle({type:'field',field:{status:'missing'}
 assert.equal(forms.resolveFormHeaderTitle({type:'field',field:{status:'resolved',field,value:''}},'Fallback name'),'');
 const {Window}=require(process.argv[3]);let networks=0;
 const domWindow=new Window({url:'https://consumer.invalid/form',settings:{fetch:{interceptor:{beforeAsyncRequest(){networks++;throw new Error('Unexpected network');},beforeSyncRequest(){networks++;throw new Error('Unexpected network');}}}}});
-const keys=['window','document','navigator','HTMLElement','IS_REACT_ACT_ENVIRONMENT'];
+const keys=['window','document','navigator','HTMLElement','IS_REACT_ACT_ENVIRONMENT','fetch'];
 const originals=keys.map(key=>Object.getOwnPropertyDescriptor(globalThis,key));
-for(const key of keys)Object.defineProperty(globalThis,key,{configurable:true,value:key==='IS_REACT_ACT_ENVIRONMENT'?true:domWindow[key]});
+for(const key of keys)Object.defineProperty(globalThis,key,{configurable:true,value:key==='IS_REACT_ACT_ENVIRONMENT'?true:key==='fetch'?()=>{networks++;throw new Error('Unexpected network');}:domWindow[key]});
 const form = domWindow.document.createElement('form');
 let submits = 0;
 form.addEventListener('submit', event => {
@@ -145,6 +145,47 @@ try {
  assert.equal(container.querySelector('h1'), null);
  assert.deepEqual(calls, ['footer','title']);
  source={type:'field',field:{status:'missing'}};await React.act(async()=>root.render(element()));assert.equal(container.querySelector('h1').textContent,'Fallback name');
+ const choiceResult={type:'multipleSelects',options:{choices:[{id:'optA',name:'West'},{id:'optB',name:'East'}]}};
+ const regions={...field,id:'fldRegions',name:'Service regions',config:choiceResult};
+ const choiceFormula={...regions,isComputed:true,config:{type:'formula',options:{isValid:true,result:choiceResult}}};
+ const selected=(field,value)=>({type:'field',field:{status:'resolved',field,value}});
+ const notesHeader=()=>React.createElement(React.StrictMode,null,
+  React.createElement(ui.CompleteFormHeader,{identity,title:source,extensionName:'Requests',isRootPublicForm:true,testId:'root-choice-header'}),
+  React.createElement('label',{htmlFor:'choice-notes'},'Notes'),
+  React.createElement('input',{id:'choice-notes',type:'text'}));
+ const choiceTitles=[];
+ let notes;
+ for (const [caseName,title,expected] of [
+  ['ordinary', selected(regions,Object.freeze(['West','East','West'])), 'West, East, West'],
+  ['empty control', selected(choiceFormula,Object.freeze([])), ''],
+  ['missing', {type:'field',field:{status:'missing'}}, 'Requests'],
+  ['scalar Markdown', selected(formulaField,'**Requests**'), 'Requests'],
+  ['formula', selected(choiceFormula,Object.freeze(['West','East','West'])), 'West, East, West'],
+  ['formula replacement', selected(choiceFormula,Object.freeze(['East','West'])), 'East, West'],
+  ['formula cleared', selected(choiceFormula,Object.freeze([])), ''],
+ ]) {
+  source=title;
+  await React.act(async()=>root.render(notesHeader()));
+  const header=container.querySelector('[data-testid="root-choice-header"]');
+  assert(header,caseName);
+  const headings=container.querySelectorAll('h1');
+  assert.equal(headings.length,expected?1:0,caseName);
+  const heading=headings[0]?.textContent??'';
+  const label=header.nextElementSibling;
+  assert.equal(label.textContent,'Notes',caseName);
+  assert.equal(label.htmlFor,'choice-notes',caseName);
+  const input=label.nextElementSibling;
+  assert.equal(input.id,'choice-notes',caseName);
+  if(!notes){notes=input;notes.value='Unsubmitted notes';}
+  assert.equal(input,notes,caseName);
+  assert.equal(input.value,'Unsubmitted notes',caseName);
+  const resolver=forms.resolveFormHeaderTitle(source,'Requests');
+  assert.deepEqual({heading,resolver},{heading:expected,resolver:expected},caseName);
+  choiceTitles.push({caseName,heading:expected,notes:label.textContent});
+ }
+ assert.deepEqual(calls,['footer','title']);
+ assert.equal(submits,0);
+ assert.equal(networks,0);
  const sheet = new domWindow.CSSStyleSheet();
  sheet.replaceSync(readFileSync(require.resolve('@miniextensions/sdk/react/form-header.css'), 'utf8'));
  const style = selector => Array.from(sheet.cssRules).find(rule => rule.selectorText === selector)?.style;
@@ -155,7 +196,7 @@ try {
  assert.equal(style(sourceSelector + ':hover')?.background, '#e0f2fe');
  await React.act(async()=>root.unmount());root=undefined;
  assert.equal(domWindow.location.href,'https://consumer.invalid/form');assert.equal(networks,0);assert.equal(domWindow.localStorage.length,0);assert.equal(domWindow.sessionStorage.length,0);
- console.log(JSON.stringify({format,react:React.version,hydrationErrors:errors.length,effects:calls,networkRequests:networks,richTextTitles}));
+ console.log(JSON.stringify({format,react:React.version,hydrationErrors:errors.length,effects:calls,networkRequests:networks,submits,richTextTitles,choiceTitles}));
 } finally {
  if(root)await React.act(async()=>root.unmount());
  keys.forEach((key,index)=>{if(originals[index])Object.defineProperty(globalThis,key,originals[index]);else Reflect.deleteProperty(globalThis,key);});
@@ -186,7 +227,10 @@ export function checkFormHeaderReactMatrix({
                 dependencies: { '@miniextensions/sdk': `file:${archivePath}` },
             })
         );
-        writeFileSync(join(directory, 'runtime.mjs'), runtime);
+        writeFileSync(
+            join(directory, 'runtime.mjs'),
+            formHeaderRuntimeConsumer
+        );
         for (const version of [
             { react: '18.3.1', types: '18.3.12', domTypes: '18.3.1' },
             { react: '19.2.0', types: '19.2.2', domTypes: '19.2.2' },

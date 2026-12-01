@@ -410,6 +410,97 @@ export function checkSchemaAwareFormulaArithmetic(formulas, forms, ui) {
     return { results, compiled: compiled.formula, form, selectReads: reads };
 }
 
+export function checkStrictRegexReplacement({ FormulaRunner }) {
+    const source = 'Pending / PENDING / paid';
+    const record = Object.freeze({
+        id: 'recA',
+        fields: Object.freeze({ fldStatus: source }),
+    });
+    const context = {
+        record,
+        airtableFields: [
+            {
+                id: 'fldStatus',
+                name: 'Status',
+                description: null,
+                isPrimaryField: true,
+                isComputed: false,
+                config: { type: 'singleLineText' },
+            },
+        ],
+        linkedTableLoadingStates: {},
+    };
+    const makeRunner = (formula, options) => {
+        const runner = new FormulaRunner(formula, false, options);
+        runner.context = context;
+        return runner;
+    };
+    const replaceFormula = (pattern, replacement) =>
+        `REGEX_REPLACE({Status}, ${JSON.stringify(pattern)}, ${JSON.stringify(replacement)})`;
+
+    for (const [pattern, replacement, expected] of [
+        ['(?i)pending', 'Open', 'Open / Open / paid'],
+        ['(?i)archived', 'Open', source],
+        ['Pending', 'Open', 'Open / PENDING / paid'],
+        ['[Pp][Ee][Nn][Dd][Ii][Nn][Gg]', 'Open', 'Open / Open / paid'],
+        ['(?i)(pend)(ing)', '$2:$1', 'ing:Pend / ING:PEND / paid'],
+        [
+            '(?i)(?<status>pending)',
+            '<$<status>>',
+            '<Pending> / <PENDING> / paid',
+        ],
+        ['(?i)pending', '[$&] $$', '[Pending] $ / [PENDING] $ / paid'],
+        [
+            '(?i) / pending / ',
+            "[$`][$&][$']",
+            'Pending[Pending][ / PENDING / ][paid]paid',
+        ],
+    ]) {
+        const runner = makeRunner(replaceFormula(pattern, replacement));
+        assert.equal(runner.run(), expected, pattern);
+        assert.deepEqual(
+            runner.runWithOutcome(),
+            { type: 'value', value: expected },
+            pattern
+        );
+    }
+
+    const legacy = makeRunner(replaceFormula('(?i)pending', 'Open'), {
+        legacyRuntime: true,
+    });
+    assert.throws(() => legacy.run(), SyntaxError);
+    assert.deepEqual(legacy.runWithOutcome(), {
+        type: 'value',
+        value: 'Open / Open / paid',
+    });
+    assert.throws(() => legacy.run(), SyntaxError);
+
+    for (const pattern of [
+        '[',
+        '(?i)[',
+        '(?i)(?i)pending',
+        'pend(?i)ing',
+        '(?im)pending',
+        '(?m)pending',
+    ]) {
+        for (const options of [undefined, { legacyRuntime: true }]) {
+            const runner = makeRunner(replaceFormula(pattern, 'Open'), options);
+            assert.throws(() => runner.run(), SyntaxError, pattern);
+            assert.throws(() => runner.runWithOutcome(), SyntaxError, pattern);
+        }
+    }
+
+    const match = makeRunner('REGEX_MATCH({Status}, "(?i)pending")');
+    const legacyMatch = makeRunner('REGEX_MATCH({Status}, "(?i)pending")', {
+        legacyRuntime: true,
+    });
+    assert.equal(match.run(), 1);
+    assert.deepEqual(match.runWithOutcome(), { type: 'value', value: 1 });
+    assert.equal(legacyMatch.run(), '#ERROR!');
+    assert.deepEqual(legacyMatch.runWithOutcome(), { type: 'value', value: 1 });
+    assert.deepEqual(record, { id: 'recA', fields: { fldStatus: source } });
+}
+
 /** Public installed exports; separate Moment versions model a real host. */
 export async function checkFormulaCompatibilityConsumer({ consumerDirectory }) {
     const consumer = createRequire(join(consumerDirectory, 'package.json'));
@@ -455,6 +546,7 @@ export async function checkFormulaCompatibilityConsumer({ consumerDirectory }) {
             ],
         ]) {
             checkFormulaDatePrecision(api);
+            checkStrictRegexReplacement(api);
             checkSchemaAwareFormulaArithmetic(api, forms, ui);
             const alpha = { id: 'alpha', name: 'Alpha' };
             const beta = { id: 'beta', name: 'Beta' };

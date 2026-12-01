@@ -657,6 +657,74 @@ it('downloads through the shared reader, cleans URLs and retires a pending downl
     assert.equal(f.submits(), 0);
 });
 
+it('leaves all four native media timeline arrows to the focused player', async (t) => {
+    const f = await fixture(t);
+    let pauses = 0;
+    let loads = 0;
+    let reads = 0;
+    let escapedKeys = 0;
+    t.mock.method(f.window.HTMLMediaElement.prototype, 'pause', () => {
+        pauses++;
+    });
+    t.mock.method(f.window.HTMLMediaElement.prototype, 'load', () => {
+        loads++;
+    });
+    t.mock.method(globalThis, 'fetch', async () => {
+        reads++;
+        throw new Error('The media arrow must not fetch anything');
+    });
+    f.window.document.body.addEventListener('keydown', () => {
+        escapedKeys++;
+    });
+    await f.render({
+        entries: [
+            { url: 'https://files.example.test/video', type: 'video/mp4' },
+            { url: 'https://files.example.test/audio', type: 'audio/mpeg' },
+        ],
+    });
+    for (const [index, tag] of ['video', 'audio'].entries()) {
+        await f.open(index);
+        const player = f.preview()?.querySelector(`${tag}[controls]`);
+        assert.ok(player instanceof f.window.HTMLMediaElement);
+        const position = `${index + 1} / 2`;
+        const source = player.getAttribute('src');
+        assert.ok(source);
+        player.tabIndex = 0;
+        player.focus();
+        assert.equal(f.window.document.activeElement, player);
+        player.currentTime = 3;
+        const cleanupBefore = { pauses, loads };
+        for (const key of ['ArrowLeft', 'ArrowRight']) {
+            const event = new f.window.KeyboardEvent('keydown', {
+                key,
+                bubbles: true,
+                cancelable: true,
+                composed: true,
+            });
+            await act(async () => player.dispatchEvent(event));
+            assert.equal(event.defaultPrevented, false, `${tag} ${key}`);
+            assert.equal(f.index(), position);
+            assert.equal(f.preview()?.querySelector(tag), player);
+            assert.equal(player.isConnected, true);
+            assert.equal(f.window.document.activeElement, player);
+            assert.equal(player.getAttribute('src'), source);
+            assert.equal(player.currentTime, 3);
+            assert.deepEqual({ pauses, loads }, cleanupBefore);
+        }
+        const escape = new f.window.KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+        });
+        await act(async () => player.dispatchEvent(escape));
+        assert.equal(escape.defaultPrevented, true);
+        assert.equal(f.host.querySelector('[role="dialog"]'), null);
+    }
+    assert.equal(escapedKeys, 0);
+    assert.equal(f.submits(), 0);
+    assert.equal(reads, 0);
+});
+
 it('retires the real public video and pending Word leaf on navigation and empty replacement', async (t) => {
     const f = await fixture(t);
     let pauses = 0,

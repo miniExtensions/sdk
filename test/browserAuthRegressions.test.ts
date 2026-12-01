@@ -19,6 +19,7 @@ import {
     verificationSent,
 } from './authFixtures.js';
 import { loadedForm } from './formsFixtures.js';
+import { publicFormFields, publicPortalFields } from './runtimeFixtures.js';
 
 // Exercise the actual browser example and optionally its installed SDK archive.
 // All responses are synthetic; no external request is possible.
@@ -373,6 +374,7 @@ describe(
 
         it('does not continue loading when explicit login finds no record', async (test) => {
             const page = browserLoginPage();
+            page.payload.publicFields = publicFormFields();
             const routes: string[] = [];
             const window = await environment(test, async (url) => {
                 const route = new URL(String(url)).searchParams.get('route')!;
@@ -392,6 +394,8 @@ describe(
                 'loginIntoExtensionUsingLoginPageExtension',
             ]);
             assert.ok(findButton(window, 'Log in and use session'));
+            assert.equal(window.document.querySelector('dialog[open]'), null);
+            assert.equal(findButton(window, 'Sign up'), undefined);
             assert.match(
                 window.document.getElementById('status')!.textContent!,
                 /No matching login record/
@@ -2330,3 +2334,250 @@ describe(
         });
     }
 );
+
+describe('manual Form Login missing-record signup decision', () => {
+    const loadRoute = 'fetchExtensionForEndUser';
+    const lookupRoute = 'loginIntoExtensionUsingLoginPageExtension';
+    const signupRoute = 'signUpForLoginPageExtension';
+    const email = 'signup@example.com';
+    const secondary = '  Synthetic department  07  ';
+    const expectedCredentials = { Email: email, Department: secondary };
+
+    const setup = async (test: TestContext, page = browserLoginPage()) => {
+        page.language = 'es';
+        page.payload.prefillLoginRecordId = null;
+        page.payload.loginFieldNames.push('Department');
+        page.payload.loginFieldIds.push('field_department');
+        const schema = {
+            fieldType: AirtableFieldType.SINGLE_LINE_TEXT,
+            airtableField: {
+                id: 'field_department',
+                name: 'Department',
+                description: null,
+                isComputed: false,
+                isPrimaryField: false,
+                config: {
+                    type: AirtableFieldType.SINGLE_LINE_TEXT,
+                    options: null,
+                },
+            },
+        } as const;
+        page.payload.fieldNamesToSchemas.Department = schema;
+        page.payload.fieldIdsToSchemas.field_department = schema;
+        const routes: string[] = [];
+        const lookups: unknown[] = [];
+        const signups: unknown[] = [];
+        const window = await environment(test, async (url, init) => {
+            const route = new URL(String(url)).searchParams.get('route')!;
+            routes.push(route);
+            if (route === loadRoute) return jsonResponse(page);
+            const body = JSON.parse(String(init?.body));
+            if (route === lookupRoute) {
+                lookups.push(body.loginCredentials);
+                return jsonResponse({ type: 'no-record' });
+            }
+            if (route === signupRoute) {
+                signups.push(body.signUpCredentials);
+                assert.equal(body.extensionId, page.extensionId);
+                return jsonResponse({ ok: true });
+            }
+            throw new Error(`Unexpected synthetic route ${route}`);
+        });
+        await connectBrowser(window, page);
+        const form = findButton(window, 'Log in and use session')?.closest(
+            'form'
+        );
+        assert.ok(form);
+        const inputs = [...form.querySelectorAll('input')];
+        assert.equal(inputs.length, 2);
+        inputs[0]!.value = email;
+        inputs[1]!.value = secondary;
+        const directSignup = findButton(window, 'Sign up');
+        assert.ok(directSignup);
+        const prompt = async () => {
+            submitForm(window, 'Log in and use session');
+            await waitFor(
+                () =>
+                    browserIdle(window) &&
+                    window.document.querySelector('dialog[open]') !== null
+            );
+            const dialogs = window.document.querySelectorAll('dialog[open]');
+            assert.equal(dialogs.length, 1);
+            const dialog = dialogs[0]!;
+            const [back, create] = [...dialog.querySelectorAll('button')];
+            assert.equal(back?.textContent, 'Atrás');
+            assert.equal(create?.textContent, 'Crear');
+            assert.equal(window.document.activeElement, back);
+            return { dialog, back: back!, create: create! };
+        };
+        return {
+            window,
+            form,
+            inputs,
+            directSignup,
+            routes,
+            lookups,
+            signups,
+            prompt,
+        };
+    };
+
+    it('keeps the submitted draft through Back and Escape, then consumes one explicit Create', async (test) => {
+        const h = await setup(test);
+        let formSubmits = 0;
+        h.form.addEventListener('submit', () => formSubmits++);
+        for (const decision of ['back', 'escape'] as const) {
+            const { dialog, back } = await h.prompt();
+            assert.equal(dialog.getAttribute('role'), 'alertdialog');
+            assert.equal(
+                dialog.querySelector('h2')?.textContent,
+                `${email} no existe. ¿Quieres crear un nuevo registro?`
+            );
+            assert.match(
+                dialog.querySelector('p')!.textContent!,
+                /vuelve atrás para corregirlo/
+            );
+            assert.ok(!dialog.textContent!.includes(secondary.trim()));
+            assert.equal(h.directSignup.disabled, true);
+            // Dispatch directly to exercise the handler independently of
+            // native modal and disabled-button hit testing.
+            h.directSignup.dispatchEvent(
+                new h.window.Event('click', { bubbles: true })
+            );
+            assert.deepEqual(h.signups, []);
+            if (decision === 'back') back.click();
+            else
+                dialog.dispatchEvent(
+                    new h.window.Event('cancel', { cancelable: true })
+                );
+            await waitFor(() => !dialog.isConnected);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            assert.deepEqual([...h.form.querySelectorAll('input')], h.inputs);
+            assert.deepEqual(
+                h.inputs.map((input) => input.value),
+                [email, secondary]
+            );
+            h.directSignup.dispatchEvent(
+                new h.window.Event('click', { bubbles: true })
+            );
+            assert.deepEqual(h.signups, []);
+            assert.deepEqual(h.routes, [
+                loadRoute,
+                ...Array<string>(decision === 'back' ? 1 : 2).fill(lookupRoute),
+            ]);
+        }
+        const { create } = await h.prompt();
+        assert.deepEqual(h.lookups, Array(3).fill(expectedCredentials));
+        assert.deepEqual(h.signups, []);
+        // An out-of-band edit cannot change the submitted values the visitor confirmed.
+        h.inputs[0]!.value = 'unsubmitted@example.test';
+        h.inputs[1]!.value = 'unsubmitted department';
+        create.click();
+        create.click();
+        await waitFor(() => h.signups.length === 1 && browserIdle(h.window));
+        assert.deepEqual(h.signups, [expectedCredentials]);
+        assert.deepEqual(h.routes, [
+            loadRoute,
+            lookupRoute,
+            lookupRoute,
+            lookupRoute,
+            signupRoute,
+        ]);
+        assert.equal(formSubmits, 3);
+        assert.equal(h.window.document.querySelector('dialog[open]'), null);
+        assert.deepEqual([...h.form.querySelectorAll('input')], h.inputs);
+    });
+
+    it('masks the primary value and excludes the secondary value from the copy', async (test) => {
+        const page = browserLoginPage();
+        const emailSchema = page.payload.fieldNamesToSchemas.Email;
+        assert.ok(emailSchema?.fieldType === AirtableFieldType.EMAIL);
+        page.payload.fieldNamesToSchemas.Email = {
+            ...emailSchema,
+            miniExtConfig: { maskPasswordOnLoginScreen: true },
+        };
+        page.payload.fieldIdsToSchemas.field_email =
+            page.payload.fieldNamesToSchemas.Email!;
+        const h = await setup(test, page);
+        assert.equal(h.inputs[0]!.type, 'password');
+        const { dialog, back } = await h.prompt();
+        assert.equal(
+            dialog.querySelector('h2')?.textContent,
+            '•••••••• no existe. ¿Quieres crear un nuevo registro?'
+        );
+        assert.ok(!dialog.textContent!.includes(email));
+        assert.ok(!dialog.textContent!.includes(secondary.trim()));
+        back.click();
+        assert.deepEqual(
+            h.inputs.map((input) => input.value),
+            [email, secondary]
+        );
+        assert.deepEqual(h.routes, [loadRoute, lookupRoute]);
+        assert.deepEqual(h.signups, []);
+    });
+
+    for (const transition of ['visitor change', 'screen reload'] as const) {
+        it(`retires the signup decision on ${transition}`, async (test) => {
+            const h = await setup(test);
+            const { dialog, create } = await h.prompt();
+            if (transition === 'visitor change') {
+                const selector = h.window.document.getElementById('visitor');
+                assert.ok(selector instanceof h.window.HTMLSelectElement);
+                selector.value = 'B';
+                selector.dispatchEvent(
+                    new h.window.Event('change', { bubbles: true })
+                );
+                selector.value = 'A';
+                selector.dispatchEvent(
+                    new h.window.Event('change', { bubbles: true })
+                );
+            } else {
+                // Replace the screen after Create resolves the decision but
+                // before its promise continuation can dispatch the signup.
+                create.click();
+                clickById(h.window, 'reload');
+            }
+            await waitFor(() => !dialog.isConnected && browserIdle(h.window));
+            assert.equal(h.form.isConnected, false);
+            create.click();
+            h.directSignup.dispatchEvent(
+                new h.window.Event('click', { bubbles: true })
+            );
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            assert.deepEqual(h.signups, []);
+            assert.deepEqual(
+                h.routes,
+                transition === 'visitor change'
+                    ? [loadRoute, lookupRoute]
+                    : [loadRoute, lookupRoute, loadRoute]
+            );
+        });
+    }
+
+    it('keeps independent signup available before a missing Form lookup', async (test) => {
+        const h = await setup(test);
+        h.directSignup.click();
+        await waitFor(() => h.signups.length === 1 && browserIdle(h.window));
+        assert.deepEqual(h.routes, [loadRoute, signupRoute]);
+        assert.deepEqual(h.signups, [expectedCredentials]);
+        assert.equal(h.window.document.querySelector('dialog[open]'), null);
+    });
+
+    it('preserves Portal Login missing-record and independent signup behavior', async (test) => {
+        const page = browserLoginPage();
+        const portal = publicPortalFields();
+        page.payload.publicFields = {
+            ...portal,
+            state: { ...portal.state, ifRecordDoesNotExist: 'signUp' },
+        };
+        const h = await setup(test, page);
+        submitForm(h.window, 'Log in and use session');
+        await waitFor(() => h.lookups.length === 1 && browserIdle(h.window));
+        assert.equal(h.window.document.querySelector('dialog[open]'), null);
+        assert.equal(h.directSignup.disabled, false);
+        h.directSignup.click();
+        await waitFor(() => h.signups.length === 1 && browserIdle(h.window));
+        assert.deepEqual(h.routes, [loadRoute, lookupRoute, signupRoute]);
+        assert.deepEqual(h.signups, [expectedCredentials]);
+    });
+});

@@ -106,6 +106,7 @@ import {
     requestConfirmation,
     type ConfirmationOptions,
 } from './confirmation.js';
+import { missingLoginRecordCopy } from './loginSignupCopy.js';
 
 import { createRememberedSession } from './rememberedSession.js';
 import {
@@ -698,7 +699,13 @@ const renderPassword = (
 
 const renderLogin = (page: LoginPageResult): void => {
     const visitor = visitors[activeVisitor];
+    const revision = visitor.revision;
     const card = element('form', undefined, 'card');
+    const ownsLoginCard = () =>
+        card.isConnected &&
+        visitors[activeVisitor] === visitor &&
+        visitor.revision === revision &&
+        visitor.screen === page;
     card.append(element('h2', 'Visitor login'));
     const controls = new Map<string, HTMLInputElement>();
     const fields = element('div', undefined, 'fields');
@@ -734,43 +741,55 @@ const renderLogin = (page: LoginPageResult): void => {
         if (codeInput != null) codeInput.value = '';
         codeForm?.remove();
     };
-    if (settings(page.payload.publicFields).ifRecordDoesNotExist === 'signUp') {
-        actions.append(
-            button('Sign up', () => {
-                void run(
-                    'Creating a visitor account…',
-                    async ({ visitor: owner, client, signal, current }) => {
-                        if (
-                            !card.isConnected ||
-                            owner !== visitor ||
-                            owner.screen !== page
-                        )
-                            return;
-                        const signUpCredentials = credentials();
-                        retireVerification(owner);
-                        const result = await client.auth.signUp(
-                            {
-                                extensionId: page.extensionId,
-                                signUpCredentials,
-                            },
-                            { signal }
-                        );
-                        if (current())
-                            status(
-                                result.ok
-                                    ? 'Sign-up accepted. Use the configured login flow to continue.'
-                                    : 'Sign-up was not accepted.',
-                                !result.ok
-                            );
-                    }
+    const canSignUp =
+        settings(page.payload.publicFields).ifRecordDoesNotExist === 'signUp';
+    let signupRequiresDecision = false;
+    let signupDecisionPending = false;
+    const signUp = (submitted?: ReturnType<typeof credentials>) =>
+        run(
+            'Creating a visitor account…',
+            async ({ visitor: owner, client, signal, current }) => {
+                if (
+                    owner !== visitor ||
+                    !ownsLoginCard() ||
+                    (submitted === undefined && signupRequiresDecision)
+                )
+                    return;
+                const signUpCredentials = submitted ?? credentials();
+                retireVerification(owner);
+                const result = await client.auth.signUp(
+                    {
+                        extensionId: page.extensionId,
+                        signUpCredentials,
+                    },
+                    { signal }
                 );
-            })
+                if (current())
+                    status(
+                        result.ok
+                            ? 'Sign-up accepted. Use the configured login flow to continue.'
+                            : 'Sign-up was not accepted.',
+                        !result.ok
+                    );
+            }
         );
-    }
+    const signUpButton = canSignUp
+        ? button('Sign up', () => {
+              if (ownsLoginCard() && !signupRequiresDecision) void signUp();
+          })
+        : null;
+    if (signUpButton != null) actions.append(signUpButton);
     card.append(actions);
     card.addEventListener('submit', (event) => {
         event.preventDefault();
+        if (!ownsLoginCard() || signupDecisionPending) return;
         let continueLoading: (() => void) | undefined;
+        let missingRecord:
+            | {
+                  submitted: ReturnType<typeof credentials>;
+                  current: () => boolean;
+              }
+            | undefined;
         void run(
             'Checking visitor login…',
             async ({ visitor: owner, client, signal, current }) => {
@@ -804,9 +823,24 @@ const renderLogin = (page: LoginPageResult): void => {
                         signal,
                         'grant' in result ? result.grant : undefined
                     );
-                else if (result.type === 'no-record')
+                else if (result.type === 'no-record') {
                     status('No matching login record was found.', true);
-                else {
+                    if (
+                        ownsLoginCard() &&
+                        page.payload.publicFields.type === 'form' &&
+                        signUpButton != null
+                    ) {
+                        // Back returns to this Login card without making the
+                        // separate signup action a shortcut around the decision.
+                        signupRequiresDecision = true;
+                        signupDecisionPending = true;
+                        signUpButton.disabled = true;
+                        missingRecord = {
+                            submitted: loginCredentials,
+                            current,
+                        };
+                    }
+                } else {
                     owner.verification = {
                         loginPage: page,
                         verificationId:
@@ -823,7 +857,34 @@ const renderLogin = (page: LoginPageResult): void => {
                     );
                 }
             }
-        ).then(() => continueLoading?.());
+        ).then(async () => {
+            if (missingRecord === undefined) {
+                continueLoading?.();
+                return;
+            }
+            const { submitted, current } = missingRecord;
+            const ownsAttempt = () => ownsLoginCard() && current();
+            let confirmed = false;
+            if (ownsAttempt()) {
+                const primary = page.payload.loginFieldNames[0];
+                const value =
+                    primary === undefined ? '' : (submitted[primary] ?? '');
+                const masked =
+                    primary !== undefined &&
+                    value !== '' &&
+                    shouldMaskLoginFieldInput(
+                        page.payload.fieldNamesToSchemas[primary]
+                    );
+                confirmed = await confirmCurrent(
+                    missingLoginRecordCopy(
+                        page.language,
+                        masked ? '••••••••' : value
+                    )
+                );
+            }
+            signupDecisionPending = false;
+            if (confirmed && ownsAttempt()) await signUp(submitted);
+        });
     });
     screenNode.append(card);
     const verification = visitor.verification;

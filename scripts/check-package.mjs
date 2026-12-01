@@ -565,6 +565,7 @@ const browserStarterFiles = [
     'src/portal.ts',
     'src/portalDuplicate.ts',
     'src/confirmation.ts',
+    'src/loginSignupCopy.ts',
     'src/review.ts',
     'src/linkedReview.ts',
     'src/linkedPickerPresentation.ts',

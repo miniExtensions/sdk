@@ -1471,3 +1471,151 @@ it('removes one native collaborator through the current root Form binding', asyn
     assert.deepEqual(buttons(), []);
     control.destroy();
 });
+
+it('shows only the current unmasked External Sync Source as literal text and safe links', async (test) => {
+    const { window, mountBoundFormField } = await environment(test);
+    const id = 'fld_external_source_canonical';
+    const href = 'https://example.test/source';
+    const value = `Unlisted Ω <img src=x> ${href}`;
+    const schema = {
+        fieldType: 'externalSyncSource',
+        airtableField: {
+            id,
+            name: 'External source',
+            description: null,
+            isPrimaryField: false,
+            isComputed: true,
+            config: { type: 'externalSyncSource', options: { choices: [] } },
+        },
+        miniExtConfig: {},
+    } satisfies RuntimeFieldSchema;
+    const loaded = loadedForm();
+    const noteSchema = loaded.payload.fieldIdsToSchemas.fld_title!;
+    loaded.payload.fieldIdsInForm = [id, 'fld_title'];
+    loaded.payload.fieldIdsToSchemas[id] = schema;
+    loaded.payload.fieldNamesToSchemas['External source'] = schema;
+    loaded.payload.formFieldIdsWithUnsavedChanges = [];
+    loaded.payload.urlPrefilledFieldIds = [];
+    loaded.payload.formRecord = {
+        type: 'edit',
+        recordId: 'rec_source',
+        tableId: 'table_projects',
+        data: { [id]: value, fld_title: 'Keep draft' },
+    };
+    const unexpected = () =>
+        assert.fail('A source link cannot mutate the Form');
+    const owner = createFormFieldBindings({
+        client: createMiniExtensionsClient({
+            apiOrigin: 'https://sdk.example.test',
+            fetch: unexpected,
+        }),
+        loaded,
+        saveOptions: formSaveOptions(),
+        getScope: () => ({ ownerId: 'rec_source', revision: 0 }),
+    });
+    test.after(() => owner.destroy());
+    const note = mountBoundFormField(
+        owner.field('fld_title'),
+        noteSchema,
+        () => {}
+    );
+    test.after(() => note.destroy());
+    assert.ok(note.plainTextInput);
+    note.plainTextInput.value = 'Edited adjacent draft';
+    note.plainTextInput.dispatchEvent(new window.Event('input'));
+    const draft = owner.controller.getState().draft;
+    assert.deepEqual(draft?.dirtyFieldIds, ['fld_title']);
+    assert.equal(draft?.data[id], value);
+    const bound = owner.field(id);
+    const initial = bound.getSnapshot();
+    const field = initial.field;
+    assert.ok(field);
+    let snapshot = initial;
+    const listeners = new Set<(state: FormFieldSnapshot) => void>();
+    const presentation: FormFieldBinding = {
+        ...bound,
+        getSnapshot: () => snapshot,
+        setValue: unexpected,
+        subscribe(listener) {
+            listeners.add(listener);
+            listener(snapshot);
+            return () => listeners.delete(listener);
+        },
+    };
+    const control = mountBoundFormField(
+        presentation,
+        schema,
+        unexpected,
+        undefined,
+        unexpected,
+        unexpected,
+        true,
+        undefined,
+        'en',
+        true
+    );
+    test.after(() => control.destroy());
+    window.document.body.append(control.node, note.node);
+    const answer = (control.node as HTMLDivElement).querySelector(
+        `p[data-field-id="${id}"]`
+    );
+    assert.ok(answer);
+    const link = answer.querySelector('a');
+    assert.ok(link);
+    assert.equal(answer.textContent, value);
+    assert.equal(answer.querySelector('img, textarea'), null);
+    assert.equal(link.getAttribute('href'), href);
+    assert.equal(link.target, '_blank');
+    assert.equal(link.rel, 'noopener noreferrer');
+    const publish = (patch: Partial<FormFieldSnapshot>) => {
+        snapshot = Object.defineProperties(
+            { ...initial },
+            Object.getOwnPropertyDescriptors(patch)
+        );
+        for (const listener of listeners) listener(snapshot);
+        assert.equal(snapshot.revision, initial.revision);
+        assert.equal(note.plainTextInput.value, 'Edited adjacent draft');
+        assert.deepEqual(owner.controller.getState().draft, draft);
+    };
+    publish({});
+    assert.equal(answer.querySelector('a'), link);
+    const masked = { title: 'External source', obscurePassword: true };
+    const concealed = () => assert.fail('A concealed source was read');
+    publish({
+        field: { ...field, schema: { ...schema, miniExtConfig: masked } },
+        get value() {
+            return concealed();
+        },
+    });
+    assert.equal(answer.textContent, '••••••••');
+    assert.equal(answer.querySelector('a'), null);
+    assert.equal(link.getAttribute('href'), null);
+    publish({});
+    const nextLink = answer.querySelector('a');
+    assert.ok(nextLink);
+    publish({
+        visibility: { type: 'hidden', diagnostics: [] },
+        get value() {
+            return concealed();
+        },
+    });
+    assert.equal(control.node.hidden, true);
+    assert.equal(answer.textContent, '');
+    assert.equal(nextLink.getAttribute('href'), null);
+    for (const plain of [
+        'Unlisted Ω <img src=x>',
+        'ftp://example.test/source',
+        'https://example.test/%0a',
+    ]) {
+        publish({ value: plain });
+        assert.equal(answer.textContent, plain);
+        assert.equal(answer.querySelector('a, img'), null);
+    }
+    publish({});
+    const finalLink = answer.querySelector('a');
+    assert.ok(finalLink);
+    control.destroy();
+    assert.equal(finalLink.getAttribute('href'), null);
+    assert.equal(answer.textContent, '');
+    assert.equal(listeners.size, 0);
+});

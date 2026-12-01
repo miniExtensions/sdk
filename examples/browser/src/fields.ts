@@ -18,6 +18,7 @@ import {
     createAddressAutocompleteControl,
     AddressAutocompleteConfigurationError,
     formatNumberInputCompatibility,
+    projectLookupValues,
     removeCollaboratorSelection,
     type SelectFieldAvailability,
 } from '@miniextensions/sdk/ui';
@@ -776,6 +777,91 @@ export const fieldControl = (
     };
 };
 
+const isPlainTextLookup = (schema: RuntimeFieldSchema): boolean => {
+    const { fieldType, airtableField, miniExtConfig } = schema;
+    return (
+        fieldType === AirtableFieldType.MULTIPLE_LOOKUP_VALUES &&
+        airtableField.config.type ===
+            AirtableFieldType.MULTIPLE_LOOKUP_VALUES &&
+        airtableField.config.options?.isValid === true &&
+        airtableField.config.options.result?.type ===
+            AirtableFieldType.SINGLE_LINE_TEXT &&
+        (miniExtConfig == null ||
+            ![
+                'displayAsButton',
+                'displayAsAttachments',
+                'renderLookupAsAttachment',
+                'renderLookupAsHTML',
+            ].some((key) => Reflect.get(miniExtConfig, key) === true))
+    );
+};
+
+type LookupTextItem = { text: string; member: boolean };
+const unavailableLookupItem = { text: 'Value unavailable', member: false };
+
+const readOnlyLookupText = (
+    state: FormFieldSnapshot,
+    fieldId: string,
+    empty: string
+): { items: LookupTextItem[]; allowDetail: boolean } | null => {
+    const field = state.field;
+    if (
+        state.retired ||
+        state.visibility.type !== 'visible' ||
+        !state.readOnly ||
+        state.canEdit ||
+        field?.fieldId !== fieldId ||
+        field.fieldType !== AirtableFieldType.MULTIPLE_LOOKUP_VALUES ||
+        field.schema.airtableField.id !== fieldId ||
+        !isPlainTextLookup(field.schema)
+    )
+        return null;
+    if (hasMaskedValuePolicy(field.schema.miniExtConfig))
+        return {
+            items: [{ text: '••••••••', member: false }],
+            allowDetail: false,
+        };
+
+    const value = state.value;
+    const project = (value: unknown) =>
+        projectLookupValues({ field: field.schema.airtableField, value });
+    const textItems = (
+        projection: ReturnType<typeof projectLookupValues>
+    ): LookupTextItem[] | null =>
+        projection.status === 'ready' &&
+        projection.shape === 'scalar-occurrences'
+            ? projection.occurrences.map(({ value }) =>
+                  typeof value === 'string'
+                      ? { text: value, member: true }
+                      : unavailableLookupItem
+              )
+            : null;
+
+    const projection = project(value);
+    if (projection.status === 'empty')
+        return {
+            items: empty ? [{ text: empty, member: false }] : [],
+            allowDetail: true,
+        };
+    let items = textItems(projection);
+    // An invalid array member can block the whole projection. Retry by member
+    // only after confirming the field itself is admitted.
+    if (
+        items === null &&
+        projection.status === 'unavailable' &&
+        Array.isArray(value) &&
+        project(null).status === 'empty'
+    ) {
+        items = Array.from(
+            value,
+            (member) => textItems(project([member])) ?? [unavailableLookupItem]
+        ).flat();
+    }
+    return items === null
+        ? null
+        : { items, allowDetail: items.every((item) => item.member) };
+};
+
 const isUnmaskedReadOnlyText = (schema: RuntimeFieldSchema): boolean => {
     const config = schema.miniExtConfig;
     return (
@@ -1437,6 +1523,94 @@ export function mountBoundFormField(
                 link.removeAttribute('href');
                 link.textContent = '';
                 input.value = '';
+                status.textContent = '';
+            },
+        };
+    }
+    if (directRootForm && existingRecord && isPlainTextLookup(schema)) {
+        const node = element('div');
+        const fieldId = schema.airtableField.id;
+        node.dataset.fieldId = fieldId;
+        const initialTitle = initial.field?.title ?? schema.airtableField.name;
+        const title = element(
+            'div',
+            initialTitle,
+            'starter-readonly-lookup-title'
+        );
+        const answers = element('div', '', 'starter-readonly-lookup-values');
+        const status = element('p', '', 'field-hint');
+        status.setAttribute('role', 'status');
+        node.append(title, answers, status);
+        const empty =
+            formLanguage === 'en'
+                ? 'No Value'
+                : formLanguage === 'fr'
+                  ? 'Pas de Valeur'
+                  : '';
+        let destroyed = false;
+        let shown: LookupTextItem[] = [];
+        const show = (items: LookupTextItem[]) => {
+            if (
+                items.length === shown.length &&
+                items.every(
+                    (item, index) =>
+                        item.text === shown[index].text &&
+                        item.member === shown[index].member
+                )
+            )
+                return;
+            for (const answer of answers.children) answer.textContent = '';
+            answers.replaceChildren();
+            for (const { text, member } of items)
+                answers.append(
+                    element(
+                        'p',
+                        text,
+                        member
+                            ? 'starter-readonly-lookup-member'
+                            : 'starter-readonly-lookup-message'
+                    )
+                );
+            shown = items;
+        };
+        const render = (state: FormFieldSnapshot) => {
+            if (destroyed) return;
+            const visible =
+                !state.retired && state.visibility.type === 'visible';
+            node.hidden = !visible;
+            node.inert = !visible;
+            node.setAttribute('aria-busy', String(state.pending));
+            const nextTitle =
+                state.field?.fieldId === fieldId
+                    ? state.field.title
+                    : initialTitle;
+            if (title.textContent !== nextTitle) title.textContent = nextTitle;
+            const presentation = readOnlyLookupText(state, fieldId, empty);
+            show(
+                visible ? (presentation?.items ?? [unavailableLookupItem]) : []
+            );
+            status.textContent = fieldValidationText(
+                state,
+                presentation?.allowDetail === true
+            );
+        };
+        const stop = binding.subscribe(render);
+        return {
+            node,
+            editable: false,
+            canPresentValidationDetails: (state) =>
+                !destroyed &&
+                canPresentFieldValidation(state) &&
+                readOnlyLookupText(state, fieldId, empty)?.allowDetail === true,
+            read: () => null,
+            write: () => render(binding.getSnapshot()),
+            destroy() {
+                if (destroyed) return;
+                destroyed = true;
+                stop();
+                node.inert = true;
+                node.setAttribute('aria-busy', 'false');
+                show([]);
                 status.textContent = '';
             },
         };

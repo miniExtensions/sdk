@@ -503,6 +503,328 @@ describe('starter read-only Barcode presentation', () => {
     }
 });
 
+describe('starter readonly plain-text Lookup', () => {
+    const id = 'fld_lookup';
+    const lookup = {
+        fieldType: 'multipleLookupValues',
+        airtableField: {
+            id,
+            name: 'Stored lookup',
+            description: null,
+            // The runtime derives computed admission from the physical kind.
+            isComputed: false,
+            isPrimaryField: false,
+            config: {
+                type: 'multipleLookupValues',
+                options: {
+                    isValid: true,
+                    recordLinkFieldId: 'fld_links',
+                    fieldIdInLinkedTable: 'fld_source',
+                    result: { type: 'singleLineText', options: null },
+                },
+            },
+        },
+        miniExtConfig: { title: 'Existing Lookup', hideFieldIfEmpty: false },
+    } satisfies RuntimeFieldSchema;
+    const literal = '  Ω,  spaced\n**<tag>literal</tag>**  ';
+    const original = [literal, 'Repeated', 'Repeated'];
+
+    const openOwner = (recordId: string, values: AirtableValue) => {
+        const loaded = loadedForm();
+        loaded.payload.fieldIdsInForm = [id];
+        loaded.payload.fieldIdsToSchemas = { [id]: lookup };
+        loaded.payload.fieldNamesToSchemas = { 'Stored lookup': lookup };
+        loaded.payload.formRecord = {
+            type: 'edit',
+            recordId,
+            tableId: 'table_projects',
+            data: { [id]: values },
+        };
+        loaded.payload.formFieldIdsWithUnsavedChanges = [];
+        loaded.payload.urlPrefilledFieldIds = [];
+        const owner = createFormFieldBindings({
+            client: createMiniExtensionsClient({
+                apiOrigin: 'https://sdk.example.test',
+                fetch: async () =>
+                    assert.fail('Lookup presentation cannot dispatch.'),
+            }),
+            loaded,
+            saveOptions: formSaveOptions(),
+            getScope: () => ({ ownerId: recordId, revision: 0 }),
+        });
+        return { owner, loaded };
+    };
+
+    it('keeps native occurrences and field-local validation only on the current admitted root edit', async (test) => {
+        const { window, mountBoundFormField } = await environment(test);
+        const { owner, loaded } = openOwner('rec_lookup_original', original);
+        const { owner: replacement } = openOwner('rec_lookup_replacement', [
+            'Other record',
+        ]);
+        test.after(() => {
+            owner.destroy();
+            replacement.destroy();
+        });
+        const binding = owner.field(id);
+        assert.equal(binding.getSnapshot().visibility.type, 'visible');
+        assert.equal(binding.getSnapshot().dirty, false);
+        const unexpectedChange = () =>
+            assert.fail('Lookup presentation is readonly.');
+        const mount = (
+            source: FormFieldBinding,
+            schema: RuntimeFieldSchema = lookup,
+            root = true,
+            edit = true
+        ) =>
+            mountBoundFormField(
+                source,
+                schema,
+                unexpectedChange,
+                undefined,
+                undefined,
+                undefined,
+                root,
+                undefined,
+                'en',
+                edit
+            );
+        const members = (control: { node: HTMLElement }) =>
+            [
+                ...control.node.querySelectorAll(
+                    '.starter-readonly-lookup-member'
+                ),
+            ].map((member) => member.textContent);
+        const live = mount(binding);
+        test.after(() => live.destroy());
+        window.document.body.append(live.node);
+        assert.deepEqual(members(live), original);
+        assert.equal(live.node.inert, false);
+        assert.equal(live.editable, false);
+        assert.equal(
+            live.node.querySelector('input,textarea,button,a,[tabindex],tag'),
+            null
+        );
+        assert.equal(
+            live.node.querySelector('.starter-readonly-lookup-title')
+                ?.textContent,
+            'Existing Lookup'
+        );
+        const originalNode = live.node.querySelector(
+            '.starter-readonly-lookup-member'
+        );
+        assert.ok(originalNode);
+        assert.deepEqual(binding.getSnapshot().value, original);
+
+        const initial = binding.getSnapshot();
+        const field = initial.field;
+        assert.ok(field);
+        let current = initial;
+        const listeners = new Set<(snapshot: FormFieldSnapshot) => void>();
+        const bound: FormFieldBinding = {
+            ...binding,
+            getSnapshot: () => current,
+            setValue: unexpectedChange,
+            subscribe(listener) {
+                listeners.add(listener);
+                listener(current);
+                return () => listeners.delete(listener);
+            },
+        };
+        const publish = (snapshot: FormFieldSnapshot) => {
+            current = snapshot;
+            assert.equal(current.revision, initial.revision);
+            for (const listener of listeners) listener(current);
+        };
+        const control = mount(bound);
+        test.after(() => control.destroy());
+        const status = control.node.querySelector('[role="status"]');
+        assert.ok(status);
+        const raw = 'Synthetic Lookup validation';
+        const generic = 'This field needs attention before saving.';
+        const validation = [
+            { fieldId: id, fieldTitle: 'Existing Lookup', errorMessage: raw },
+        ];
+        const show = (value: unknown) =>
+            publish({ ...initial, validation, value: value as AirtableValue });
+        const message = () =>
+            control.node.querySelector('.starter-readonly-lookup-message')
+                ?.textContent;
+        show(['Replacement']);
+        assert.deepEqual(members(control), ['Replacement']);
+        assert.equal(status.textContent, raw);
+        assert.equal(control.canPresentValidationDetails?.(current), true);
+        publish({ ...current, pending: true });
+        assert.equal(control.node.getAttribute('aria-busy'), 'true');
+        publish({ ...current, pending: false });
+        assert.equal(control.node.getAttribute('aria-busy'), 'false');
+
+        const omitted = { text: ' ' };
+        show(['Good', omitted, 'Also good']);
+        assert.deepEqual(members(control), ['Good', 'Also good']);
+        assert.equal(message(), undefined);
+        assert.equal(status.textContent, raw);
+        assert.equal(control.canPresentValidationDetails?.(current), true);
+
+        show(['Good', omitted, 42, 'Also good']);
+        assert.deepEqual(members(control), ['Good', 'Also good']);
+        assert.equal(message(), 'Value unavailable');
+        assert.equal(
+            control.node.querySelectorAll('.starter-readonly-lookup-message')
+                .length,
+            1
+        );
+        assert.equal(status.textContent, generic);
+
+        show([
+            'First',
+            omitted,
+            42,
+            null,
+            { secret: 'private object' },
+            '  ',
+            literal,
+            ['private nested'],
+            'Last',
+            'Last',
+        ]);
+        assert.deepEqual(members(control), ['First', literal, 'Last', 'Last']);
+        assert.deepEqual(
+            [
+                ...control.node.querySelectorAll(
+                    '.starter-readonly-lookup-member,.starter-readonly-lookup-message'
+                ),
+            ].map((node) => node.textContent),
+            [
+                'First',
+                'Value unavailable',
+                'Value unavailable',
+                literal,
+                'Value unavailable',
+                'Last',
+                'Last',
+            ]
+        );
+        assert.doesNotMatch(control.node.textContent, /private|42/);
+        assert.equal(status.textContent, generic);
+        assert.equal(control.canPresentValidationDetails?.(current), false);
+        for (const value of ['private scalar', { error: 'private envelope' }]) {
+            show(value);
+            assert.equal(message(), 'Value unavailable');
+            assert.equal(status.textContent, generic);
+            assert.doesNotMatch(control.node.textContent, /private/);
+        }
+        for (const value of [null, undefined, []]) {
+            show(value);
+            assert.equal(message(), 'No Value');
+            assert.equal(status.textContent, raw);
+        }
+        show([null, ' \n ']);
+        assert.deepEqual(members(control), []);
+        assert.equal(message(), undefined);
+
+        const guard = (patch: Partial<FormFieldSnapshot>) =>
+            publish({
+                ...initial,
+                ...patch,
+                validation,
+                get value() {
+                    return assert.fail(
+                        'Masked or inaccessible Lookup was read.'
+                    );
+                },
+            });
+        for (const flag of ['obscurePassword', 'maskPasswordOnLoginScreen']) {
+            show(original);
+            const detached = control.node.querySelector(
+                '.starter-readonly-lookup-member'
+            );
+            assert.ok(detached);
+            guard({
+                field: {
+                    ...field,
+                    schema: { ...lookup, miniExtConfig: { [flag]: true } },
+                },
+            });
+            assert.equal(detached.textContent, '');
+            assert.equal(message(), '••••••••');
+            assert.equal(status.textContent, generic);
+            assert.equal(control.canPresentValidationDetails?.(current), false);
+        }
+
+        const numberLookup: RuntimeFieldSchema = {
+            ...lookup,
+            airtableField: {
+                ...lookup.airtableField,
+                config: {
+                    ...lookup.airtableField.config,
+                    options: {
+                        ...lookup.airtableField.config.options,
+                        result: { type: 'number', options: { precision: 0 } },
+                    },
+                },
+            },
+        };
+        for (const patch of [
+            { field: { ...field, fieldId: 'fld_other' } },
+            { field: { ...field, schema: numberLookup } },
+            { readOnly: false, canEdit: true },
+        ] satisfies Partial<FormFieldSnapshot>[]) {
+            guard(patch);
+            assert.equal(message(), 'Value unavailable');
+            assert.equal(status.textContent, generic);
+        }
+        guard({ visibility: { type: 'hidden', diagnostics: [] } });
+        assert.equal(control.node.hidden, true);
+        assert.equal(control.node.textContent.includes(literal), false);
+        assert.equal(message(), undefined);
+        assert.equal(status.textContent, '');
+        guard({ retired: true });
+        assert.equal(message(), undefined);
+        assert.equal(status.textContent, '');
+
+        for (const [schema, root, edit] of [
+            [lookup, false, true],
+            [lookup, true, false],
+            [numberLookup, true, true],
+            ...[
+                'displayAsButton',
+                'displayAsAttachments',
+                'renderLookupAsAttachment',
+                'renderLookupAsHTML',
+            ].map(
+                (flag) =>
+                    [
+                        { ...lookup, miniExtConfig: { [flag]: true } },
+                        true,
+                        true,
+                    ] as const
+            ),
+        ] as const) {
+            const outside = mount(binding, schema, root, edit);
+            assert.deepEqual(members(outside), []);
+            assert.equal(
+                outside.node.querySelector('textarea')?.value,
+                JSON.stringify(original, null, 2)
+            );
+            outside.destroy();
+        }
+        owner.destroy();
+        assert.equal(originalNode.textContent, '');
+        assert.equal(live.node.hidden, true);
+        const other = mount(replacement.field(id));
+        test.after(() => other.destroy());
+        assert.deepEqual(members(other), ['Other record']);
+        assert.deepEqual(members(live), []);
+        assert.deepEqual(loaded.payload.formRecord.data[id], original);
+
+        show(original);
+        control.destroy();
+        assert.deepEqual(members(control), []);
+        assert.equal(status.textContent, '');
+        assert.equal(listeners.size, 0);
+    });
+});
+
 describe('starter readonly AI Text', () => {
     const id = 'fld_ai_native';
     const aiSchema = {

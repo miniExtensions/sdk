@@ -32,12 +32,10 @@ export type CompleteFormPageNavigationProps = {
 };
 
 export type FormPageKeyboardFocus =
-    | { button: HTMLButtonElement; direction: 'next' }
-    | {
-          button: HTMLButtonElement;
-          direction: 'back';
-          fields: HTMLDivElement | null;
-      }
+    | ({ button: HTMLButtonElement; root: Node } & (
+          | { direction: 'next' }
+          | { direction: 'back'; fields: HTMLDivElement | null }
+      ))
     | null;
 
 export const FormPageKeyboardFocusContext: Context<FormPageKeyboardFocus> =
@@ -112,14 +110,16 @@ export function CompleteFormPageNavigation({
             canSelectTitle
         )
             return;
-        const document = keyboardFocus.button.ownerDocument;
-        const active = document.activeElement;
-        // Next can become Save, and Back disappears on the first page.
+        const { button, root } = keyboardFocus;
+        const document = button.ownerDocument;
+        const active = 'activeElement' in root ? root.activeElement : null;
+        // Next can become Save, and Back disappears on the first page. The
+        // document body cannot establish ownership for an embedded Form.
         if (
-            active === keyboardFocus.button ||
-            (active === document.body &&
-                (keyboardFocus.direction === 'next' ||
-                    !keyboardFocus.button.isConnected))
+            active === button ||
+            (root === document &&
+                active === document.body &&
+                (keyboardFocus.direction === 'next' || !button.isConnected))
         ) {
             const destination =
                 heading.current ??
@@ -129,7 +129,8 @@ export function CompleteFormPageNavigation({
                 activePage.description == null
                     ? firstEditableAnswer(keyboardFocus.fields)
                     : undefined);
-            destination?.focus({ preventScroll: true });
+            if (destination?.isConnected && destination.getRootNode() === root)
+                destination.focus({ preventScroll: true });
         }
     }, [activePageIndex, activePage, canSelectTitle, keyboardFocus]);
 

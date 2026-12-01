@@ -75,7 +75,7 @@ const reviewProps = (
     ...patch,
 });
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, embedded = false) {
     const window = new Window({
         url: 'https://form-pages.example.test/',
         settings: {
@@ -119,7 +119,12 @@ async function fixture(t: TestContext) {
     });
     const opener = window.document.createElement('button');
     opener.textContent = 'Open Review';
-    window.document.body.append(form, opener, host);
+    const shell = embedded ? window.document.createElement('div') : null;
+    const shadow = shell?.attachShadow({ mode: 'open' });
+    if (shell && shadow) {
+        window.document.body.append(opener, shell);
+        shadow.append(form, host);
+    } else window.document.body.append(form, opener, host);
     opener.focus();
     const { createRoot } = await import('react-dom/client');
     const root = createRoot(host as unknown as HTMLElement);
@@ -155,6 +160,7 @@ async function fixture(t: TestContext) {
     };
     return {
         window,
+        scope: shadow ?? window.document,
         host,
         opener,
         render,
@@ -503,6 +509,116 @@ it('focuses each accepted keyboard navigation heading through the composed page 
         'back:0',
         'next:0',
         'back:0',
+    ]);
+    assert.equal(f.submits(), 0);
+});
+
+it('hands off accepted keyboard page navigation within the Form shadow root', async (t) => {
+    const f = await fixture(t, true);
+    const formId = 'embedded-pages';
+    const titledPages = [
+        { ...pages[0]!, title: 'Profile' },
+        pages[1]!,
+        pages[3]!,
+        { ...pages[3]!, title: 'Finish' },
+    ];
+    const intents: string[] = [];
+    const draft = 'Unsaved answer';
+    let moveOutside = false;
+    const navigation = createNativeFormPages({
+        pages: titledPages,
+        owner: 'session',
+        configuration: 'form',
+        multiple: true,
+        reviewItems: [],
+        isCurrent: () => true,
+        onNext({ pageIndex, advance }) {
+            intents.push(`next:${pageIndex}`);
+            if (moveOutside) {
+                f.opener.focus();
+                f.opener.blur();
+            }
+            advance();
+        },
+        onBack: (pageIndex) => intents.push(`back:${pageIndex}`),
+    });
+    function Form() {
+        const snapshot = useSyncExternalStore(
+            navigation.subscribe,
+            navigation.getSnapshot
+        );
+        return h(CompleteFormComposition, {
+            formId,
+            onSubmit: (event) => {
+                const { submitter } = event.nativeEvent as SubmitEvent;
+                assert.equal(Object.is(submitter, f.button('Next')), true);
+                snapshot.actions.next();
+            },
+            items: [
+                {
+                    kind: 'field',
+                    key: 'answer',
+                    node: h('input', { form: formId, defaultValue: draft }),
+                },
+            ],
+            pageNavigation: snapshot,
+            back: { label: 'Back', onClick: snapshot.actions.back },
+            primary: { kind: 'next', label: 'Next' },
+        });
+    }
+    async function activate(label: string) {
+        const button = f.button(label);
+        button.focus();
+        assert.equal(f.scope.activeElement === button, true);
+        await act(async () => {
+            button.dispatchEvent(
+                new f.window.MouseEvent('click', {
+                    bubbles: true,
+                    cancelable: true,
+                    detail: 0,
+                })
+            );
+            // Happy DOM does not submit the detached Form inside this shadow
+            // root. Supply the native submitter explicitly for the focus test.
+            if (label === 'Next')
+                f.host.querySelector('form')!.dispatchEvent(
+                    new f.window.SubmitEvent('submit', {
+                        bubbles: true,
+                        cancelable: true,
+                        submitter: button,
+                    })
+                );
+        });
+    }
+    function expectHeading(title: string) {
+        const heading = f.host.querySelector('h2');
+        assert.equal(heading?.textContent, title);
+        assert.equal(heading?.tabIndex, -1);
+        assert.equal(f.scope.activeElement === heading, true);
+    }
+
+    await f.render(h(Form));
+    await activate('Next');
+    expectHeading('Contact');
+    await activate('Next');
+    expectHeading('Details');
+    await activate('Back');
+    expectHeading('Contact');
+    await activate('Back');
+    expectHeading('Profile');
+    assert.equal(f.host.querySelector('input')?.value, draft);
+
+    moveOutside = true;
+    await activate('Next');
+    assert.equal(f.host.querySelector('h2')?.textContent, 'Contact');
+    assert.equal(f.scope.activeElement, null);
+    assert.equal(f.window.document.activeElement?.tagName, 'BODY');
+    assert.deepEqual(intents, [
+        'next:0',
+        'next:1',
+        'back:1',
+        'back:0',
+        'next:0',
     ]);
     assert.equal(f.submits(), 0);
 });

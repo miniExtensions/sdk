@@ -4,6 +4,7 @@ import {
     useRef,
     useState,
     type FormEventHandler,
+    type MouseEvent as ReactMouseEvent,
     type ReactElement,
     type ReactNode,
 } from 'react';
@@ -127,6 +128,17 @@ function renderItem(item: FormCompositionItem): ReactElement {
     });
 }
 
+function keyboardPageOwner(event: ReactMouseEvent<HTMLButtonElement>) {
+    const button = event.currentTarget;
+    const root = button.getRootNode();
+    if (
+        event.detail === 0 &&
+        'activeElement' in root &&
+        root.activeElement === button
+    )
+        return { button, root };
+}
+
 /**
  * Complete layout over existing render nodes and admitted host actions.
  * Bind controls to the detached form ID and pass this view the current host
@@ -139,6 +151,7 @@ export function CompleteFormComposition<CaptchaOptions = unknown>(
     const fields = useRef<HTMLDivElement>(null);
     const keyboardClick = useRef<{
         button: HTMLButtonElement;
+        root: Node;
         event: MouseEvent;
     } | null>(null);
     const [keyboardFocus, setKeyboardFocus] =
@@ -157,13 +170,9 @@ export function CompleteFormComposition<CaptchaOptions = unknown>(
             disabled: primary.disabled,
             className: primary.className,
             onClick(event) {
-                const button = event.currentTarget;
-                if (
-                    event.detail !== 0 ||
-                    button.ownerDocument.activeElement !== button
-                )
-                    return;
-                const activation = { button, event: event.nativeEvent };
+                const owner = keyboardPageOwner(event);
+                if (!owner) return;
+                const activation = { ...owner, event: event.nativeEvent };
                 keyboardClick.current = activation;
                 // The browser can run microtasks before the click's submit
                 // default action. Expire an unsubmitted click in the next task.
@@ -196,7 +205,11 @@ export function CompleteFormComposition<CaptchaOptions = unknown>(
             !activation.event.defaultPrevented &&
             (event.nativeEvent as SubmitEvent).submitter === activation.button
         )
-            setKeyboardFocus({ direction: 'next', button: activation.button });
+            setKeyboardFocus({
+                direction: 'next',
+                button: activation.button,
+                root: activation.root,
+            });
         props.onSubmit(event);
     };
     const controls = h(
@@ -217,16 +230,11 @@ export function CompleteFormComposition<CaptchaOptions = unknown>(
                 loading: back.loading,
                 disabled: back.disabled,
                 onClick(event) {
-                    const button = event.currentTarget;
-                    if (
-                        back.onClick &&
-                        !event.defaultPrevented &&
-                        event.detail === 0 &&
-                        button.ownerDocument.activeElement === button
-                    )
+                    const owner = keyboardPageOwner(event);
+                    if (owner && back.onClick && !event.defaultPrevented)
                         setKeyboardFocus({
                             direction: 'back',
-                            button,
+                            ...owner,
                             fields: fields.current,
                         });
                     back.onClick?.(event);

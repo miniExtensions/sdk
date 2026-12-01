@@ -20,6 +20,7 @@ export default function FieldTooltipPopup(props: {
     id: string;
     onReadyChange: (ready: boolean) => void;
     anchorRef: RefObject<HTMLButtonElement>;
+    portalContainer?: ShadowRoot;
     onOpenChange: (open: boolean) => void;
     onMouseEnter: () => void;
     onMouseLeave: () => void;
@@ -87,6 +88,7 @@ export default function FieldTooltipPopup(props: {
             DatePopoverContent,
             {
                 id: props.id,
+                container: props.portalContainer,
                 role: 'tooltip',
                 side: 'bottom',
                 className: props.className ?? 'mx-sdk-field-tooltip-popup',

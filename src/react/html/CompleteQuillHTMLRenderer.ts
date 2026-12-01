@@ -7,6 +7,7 @@ import {
     useRef,
 } from 'react';
 import { CompleteHTMLRenderer } from './CompleteHTMLRenderer.js';
+import { applyQuillLinkPolicy } from './quillLinks.js';
 
 export type CompleteQuillHTMLRendererProps = {
     html: string;
@@ -23,10 +24,8 @@ export const CompleteQuillHTMLRenderer = forwardRef<
     // bridge refs by invoking a consumer callback and discarding its result.
     useImperativeHandle(ref, () => quillContainerRef.current!, []);
     useEffect(() => {
-        quillContainerRef.current?.querySelectorAll('a').forEach((element) => {
-            element.target = '_blank';
-            element.rel = 'noopener noreferrer';
-        });
+        if (quillContainerRef.current != null)
+            applyQuillLinkPolicy(quillContainerRef.current);
     }, [props.html]);
 
     return createElement(

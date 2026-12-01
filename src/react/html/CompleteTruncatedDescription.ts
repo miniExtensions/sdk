@@ -186,9 +186,15 @@ export function CompleteTruncatedDescription({
 
         for (const element of interactiveElements) {
             const elementBounds = element.getBoundingClientRect();
-            // A partially visible frame may still expose an inner control.
+            const attributes =
+                clippedInteractiveAttributes.current.get(element);
+            const originalTabIndex = attributes
+                ? attributes.tabIndex
+                : element.getAttribute('tabindex');
+            // A frame newly admitted to this pass may still expose an inner
+            // control when it intersects the visible area.
             const isClipped =
-                element.localName === 'iframe'
+                element.localName === 'iframe' && originalTabIndex === null
                     ? elementBounds.top >= viewportBounds.bottom
                     : elementBounds.bottom > viewportBounds.bottom;
             if (!isClipped) {
@@ -196,10 +202,10 @@ export function CompleteTruncatedDescription({
                 continue;
             }
 
-            if (!clippedInteractiveAttributes.current.has(element)) {
+            if (!attributes) {
                 clippedInteractiveAttributes.current.set(element, {
                     ariaHidden: element.getAttribute('aria-hidden'),
-                    tabIndex: element.getAttribute('tabindex'),
+                    tabIndex: originalTabIndex,
                 });
             }
             element.setAttribute('tabindex', '-1');

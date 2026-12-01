@@ -258,6 +258,7 @@ it('removes only clipped interactive content from focus until expansion', async 
                 '<p><a href="https://example.com/visible">Visible link</a></p>',
                 '<iframe title="Visible" src="https://example.com/visible-frame"></iframe>',
                 '<iframe title="Intersecting" src="https://example.com/intersecting-frame"></iframe>',
+                '<iframe title="Authored" src="https://example.com/authored-frame" tabindex="0" aria-hidden="false"></iframe>',
                 '<p>Middle content</p>',
                 '<p><a href="https://example.com/clipped">Clipped link</a></p>',
                 '<iframe title="Clipped" src="https://example.com/clipped-frame"></iframe>',
@@ -275,20 +276,25 @@ it('removes only clipped interactive content from focus until expansion', async 
     assert.ok(visibleLink);
     assert.ok(clippedLink);
     const frames = [...content.querySelectorAll('iframe')];
-    assert.equal(frames.length, 3);
-    const [visibleFrame, intersectingFrame, clippedFrame] = frames;
-    assert.ok(visibleFrame && intersectingFrame && clippedFrame);
+    assert.equal(frames.length, 4);
+    const [visibleFrame, intersectingFrame, authoredFrame, clippedFrame] =
+        frames;
+    assert.ok(
+        visibleFrame && intersectingFrame && authoredFrame && clippedFrame
+    );
     defineRect(content, { bottom: 72, height: 72 });
     defineRect(visibleLink, { bottom: 24, height: 16 });
     defineRect(clippedLink, { bottom: 120, height: 16 });
     defineRect(visibleFrame, { bottom: 48, height: 24 });
     defineRect(intersectingFrame, { bottom: 88, height: 40 });
+    defineRect(authoredFrame, { bottom: 88, height: 40 });
     defineRect(clippedFrame, { bottom: 104, height: 32 });
     const attributes = () =>
         [
             visibleLink,
             visibleFrame,
             intersectingFrame,
+            authoredFrame,
             clippedLink,
             clippedFrame,
         ].map((node) => [
@@ -297,15 +303,25 @@ it('removes only clipped interactive content from focus until expansion', async 
         ]);
     const original = [null, null];
     const clipped = ['-1', 'true'];
-    const collapsed = [original, original, original, clipped, clipped];
+    const collapsed = [original, original, original, clipped, clipped, clipped];
     await f.resize();
     assert.deepEqual(attributes(), collapsed);
     await f.click(readMore);
-    assert.deepEqual(
-        attributes(),
-        Array.from({ length: 5 }, () => original)
-    );
+    assert.deepEqual(attributes(), [
+        original,
+        original,
+        original,
+        ['0', 'false'],
+        original,
+        original,
+    ]);
     await f.click(toggle(f, 'Show less'));
+    assert.deepEqual(attributes(), collapsed);
+    defineRect(intersectingFrame, { bottom: 120, height: 40 });
+    await f.notifyObservers();
+    assert.deepEqual(attributes()[2], clipped);
+    defineRect(intersectingFrame, { bottom: 88, height: 40 });
+    await f.notifyObservers();
     assert.deepEqual(attributes(), collapsed);
 });
 

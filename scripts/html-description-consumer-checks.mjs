@@ -537,9 +537,10 @@ body {font-family:Arial,sans-serif;font-size:16px;line-height:24px;margin:16px;c
 .description-host[data-text-spacing="normal"] .mx-sdk-quill__editor > p {line-height:24px}
 .description-host[data-text-spacing="increased"] .mx-sdk-quill__editor > p {line-height:32px}
 .fixture-controls {display:flex;gap:12px;margin:12px 0}
-#visible-frame, #intersecting-frame, #clipped-frame, #authored-frame {display:block;width:180px;height:30px;border:0}
+#visible-frame, #intersecting-frame, #authored-intersecting-frame, #clipped-frame, #authored-frame {display:block;width:160px;height:30px;border:0}
 #visible-frame {height:23px}
-#intersecting-frame {height:56px}
+#intersecting-frames {display:flex}
+#intersecting-frame, #authored-intersecting-frame {height:56px}
 #unrelated {padding:13px;font-size:17px;line-height:25px;white-space:normal}
 `;
 
@@ -662,6 +663,7 @@ export async function checkClippedDescriptionFrames({ page, evidence }) {
     const ids = [
         'visible-frame',
         'intersecting-frame',
+        'authored-intersecting-frame',
         'clipped-frame',
         'authored-frame',
     ];
@@ -685,11 +687,14 @@ export async function checkClippedDescriptionFrames({ page, evidence }) {
     const markup =
         '<p><a id="above-frame-link" href="#owned">Visible link</a></p>' +
         frame(ids[0]) +
+        '<div id="intersecting-frames">' +
         frame(ids[1]) +
+        frame(ids[2], 'tabindex="0" aria-hidden="false"') +
+        '</div>' +
         '<p>Spacer</p>'.repeat(8) +
         '<p><a id="below-frame-link" href="#owned">Clipped link</a></p>' +
-        frame(ids[2]) +
-        frame(ids[3], 'tabindex="-2" aria-hidden="false"');
+        frame(ids[3]) +
+        frame(ids[4], 'tabindex="-2" aria-hidden="false"');
     const toggle = page.locator('.mx-sdk-description__toggle');
     const adjacent = page.locator('#adjacent');
     const control = (id) =>
@@ -697,6 +702,7 @@ export async function checkClippedDescriptionFrames({ page, evidence }) {
             .frameLocator('#' + id)
             .getByRole('button', { name: id + ' control' });
     const trace = [];
+    const resized = [];
     let detached;
     const cdp = await page.context().newCDPSession(page);
     await page.route(matchesFrame, serveFrame);
@@ -817,6 +823,27 @@ export async function checkClippedDescriptionFrames({ page, evidence }) {
                 errors: outcome.errors,
             });
         }
+        for (const [margin, tabindex] of [
+            ['45px', '-1'],
+            ['', null],
+        ]) {
+            await page
+                .locator('#intersecting-frames')
+                .evaluate((row, value) => {
+                    row.style.marginTop = value;
+                }, margin);
+            await page.waitForFunction(
+                (value) =>
+                    document
+                        .querySelector('#intersecting-frame')
+                        ?.getAttribute('tabindex') === value,
+                tabindex
+            );
+            resized.push({
+                frame: await frameHandles[1].evaluate(readFrame),
+                ax: (await accessibility())[ids[1]],
+            });
+        }
         await page.evaluate(() =>
             window.__htmlFixture.update({ visible: false })
         );
@@ -836,19 +863,21 @@ export async function checkClippedDescriptionFrames({ page, evidence }) {
         } finally {
             await page.unroute(matchesFrame, serveFrame);
             await cdp.detach();
-            Object.assign(evidence, { trace, detached, fulfilled });
+            Object.assign(evidence, { trace, resized, detached, fulfilled });
         }
     }
 
     const originals = [
         [null, null],
         [null, null],
+        ['0', 'false'],
         [null, null],
         ['-2', 'false'],
     ];
     const collapsed = [
         originals[0],
         originals[1],
+        ['-1', 'true'],
         ['-1', 'true'],
         ['-1', 'true'],
     ];
@@ -880,13 +909,15 @@ export async function checkClippedDescriptionFrames({ page, evidence }) {
             assert(phase.frames[0].bottom <= phase.cutoff);
             assert(phase.frames[1].top + phase.innerBottom <= phase.cutoff);
             assert(phase.frames[1].bottom > phase.cutoff);
-            assert(phase.frames[2].top >= phase.cutoff);
+            assert(phase.frames[2].top < phase.cutoff);
+            assert(phase.frames[2].bottom > phase.cutoff);
+            assert(phase.frames[3].top >= phase.cutoff);
         }
         const order = [
             'above-frame-link',
             ids[0],
             ids[1],
-            ...(open ? ['below-frame-link', ids[2]] : []),
+            ...(open ? [ids[2], 'below-frame-link', ids[3]] : []),
             'toggle',
         ];
         const visits = (targets) =>
@@ -910,6 +941,13 @@ export async function checkClippedDescriptionFrames({ page, evidence }) {
             [0, 0, []]
         );
     }
+    const cutoff = trace.at(-1).cutoff;
+    assert(resized[0].frame.top >= cutoff);
+    assert.deepEqual(resized[0].frame.attributes.slice(0, 2), ['-1', 'true']);
+    assert.equal(resized[0].ax, null);
+    assert(resized[1].frame.top < cutoff && resized[1].frame.bottom > cutoff);
+    assert.deepEqual(resized[1].frame.attributes.slice(0, 2), [null, null]);
+    assert.notEqual(resized[1].ax, null);
     assert.deepEqual(
         detached.map((item) => item.connected),
         ids.map(() => false)
@@ -1604,7 +1642,7 @@ export async function checkHTMLDescriptionBrowser({ page, evidence }) {
         restored,
         imageLayout,
         ownedImage: htmlDescriptionBrowserImagePath,
-        scope: 'Candidate public HTML components, CSS and private browser purifier in Chromium. The fixture serves an owned image and fulfills four exact synthetic frame documents locally.',
+        scope: 'Candidate public HTML components, CSS and private browser purifier in Chromium. The fixture serves an owned image and fulfills five exact synthetic frame documents locally.',
         cleanup:
             'Existing shared harness owns page/context/browser/server. No foreign purifier hooks are removed.',
     });

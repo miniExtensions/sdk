@@ -67,6 +67,7 @@ export async function assertSavedProgressConsumer({
         readDenied = false,
         beforeLockLookup,
         withForm = false,
+        deliverWriteResult,
     } = {}) {
         const data = new Map(
             seed == null ? [] : [['form-progress-synthetic', seed]]
@@ -138,7 +139,12 @@ export async function assertSavedProgressConsumer({
             getWriterId: () => `writer-${++ids}`,
             write(args) {
                 records.push(args.record);
-                return factory(args.shareId, args.writerId).write(args);
+                const result = factory(args.shareId, args.writerId).write(args);
+                return deliverWriteResult == null
+                    ? result
+                    : result.then((settled) =>
+                          deliverWriteResult(args, settled)
+                      );
             },
             subscribeStorage(listener) {
                 subscriptions++;
@@ -174,6 +180,7 @@ export async function assertSavedProgressConsumer({
                         submits++;
                     },
                 },
+                h('output', null, props.record.data.answer),
                 alert
             );
         }
@@ -187,6 +194,9 @@ export async function assertSavedProgressConsumer({
             container,
             get subscriptions() {
                 return subscriptions;
+            },
+            get storageListeners() {
+                return listeners.size;
             },
             get teardowns() {
                 return teardowns;
@@ -902,6 +912,192 @@ export async function assertSavedProgressConsumer({
         assert.equal(casConflict.locks.length, 0);
         await casConflict.unmount();
 
+        const lateConflictDeliveries = [];
+        for (const scenario of ['A then B', 'A-B-A', 'B then A', 'clean B']) {
+            const pending = new Map();
+            const delivered = [];
+            const crossShare = await fixture({
+                withForm: true,
+                initial: {
+                    shareId: 'A',
+                    record: { type: 'create', data: { answer: 'Initial A' } },
+                },
+                deliverWriteResult(args, result) {
+                    // Hold delivery after the real storage compare-and-set.
+                    if (result.status !== 'conflict') return result;
+                    return new Promise((resolve) => {
+                        pending.set(args.writerId, {
+                            shareId: args.shareId,
+                            result,
+                            release: () => resolve(result),
+                        });
+                    });
+                },
+            });
+            const alert = () =>
+                crossShare.container.querySelector('[role=alert]');
+            const hasAlert = () => Boolean(alert());
+            const answer = () =>
+                crossShare.container.querySelector('output')?.textContent;
+            const switchForm = (shareId, answers) =>
+                crossShare.render({
+                    shareId,
+                    record: { type: 'create', data: answers },
+                });
+            const deliver = async (writer) => {
+                const entry = pending.get(writer);
+                assert(
+                    entry,
+                    'Expected a captured real conflict from ' + writer
+                );
+                pending.delete(writer);
+                delivered.push({
+                    writer,
+                    share: entry.shareId,
+                    result: entry.result.status,
+                });
+                await act(async () => entry.release());
+            };
+            const keyA = 'form-progress-A';
+            const keyB = 'form-progress-B';
+            const foreignA = { answer: 'Other tab A' };
+            const foreignABytes = envelope('foreign-A', 1, foreignA);
+            let foreignBBytes;
+            try {
+                crossShare.data.set(keyA, foreignABytes);
+                await crossShare.publish({ answer: 'Local A conflict' });
+                assert.deepEqual(pending.get('writer-1')?.result, {
+                    status: 'conflict',
+                });
+                assert.equal(hasAlert(), false);
+                await switchForm('B', { answer: 'Initial B' });
+                assert.equal(crossShare.ids, 2);
+                assert.equal(crossShare.storageListeners, 1);
+                assert.equal(hasAlert(), false);
+
+                if (scenario === 'A-B-A') {
+                    await switchForm('A', foreignA);
+                    assert.equal(crossShare.ids, 3);
+                    await deliver('writer-1');
+                    assert.equal(
+                        hasAlert(),
+                        false,
+                        'The first A cannot warn in the new A writer'
+                    );
+                    assert.equal(answer(), foreignA.answer);
+                    assert.deepEqual(crossShare.records, [
+                        { answer: 'Local A conflict' },
+                    ]);
+                } else if (scenario === 'clean B') {
+                    await deliver('writer-1');
+                    assert.equal(hasAlert(), false);
+                    const edit = { answer: 'Genuine B edit' };
+                    await crossShare.publish(edit);
+                    assert.equal(hasAlert(), false);
+                    assert.equal(answer(), edit.answer);
+                    assert.deepEqual(crossShare.records, [
+                        { answer: 'Local A conflict' },
+                        edit,
+                    ]);
+                    assert.deepEqual(
+                        forms.parseNativeFormProgressValue(
+                            crossShare.data.get(keyB)
+                        ),
+                        {
+                            writerId: 'writer-2',
+                            revision: 1,
+                            record: edit,
+                        }
+                    );
+                } else {
+                    foreignBBytes = envelope('foreign-B', 4, {
+                        answer: 'Other tab B',
+                    });
+                    crossShare.data.set(keyB, foreignBBytes);
+                    await crossShare.publish({ answer: 'Local B conflict' });
+                    assert.deepEqual(pending.get('writer-2')?.result, {
+                        status: 'conflict',
+                    });
+                    // A later publication cannot disqualify the still-current
+                    // B writer's conflict or sneak a write past its conflict latch.
+                    await crossShare.publish({
+                        answer: 'Queued unsaved B edit',
+                    });
+                    const order =
+                        scenario === 'A then B'
+                            ? ['writer-1', 'writer-2']
+                            : ['writer-2', 'writer-1'];
+                    for (const writer of order) {
+                        await deliver(writer);
+                        if (writer === 'writer-2') {
+                            assert.match(
+                                alert()?.textContent ?? '',
+                                /Saved progress changed in another tab/
+                            );
+                            assert.match(
+                                alert()?.textContent ?? '',
+                                /Reload this page to continue saving progress from this tab\./
+                            );
+                            assert.equal(answer(), 'Queued unsaved B edit');
+                        }
+                    }
+                    assert.match(
+                        alert()?.textContent ?? '',
+                        /Saved progress changed in another tab/
+                    );
+                    assert.equal(answer(), 'Queued unsaved B edit');
+                    await crossShare.publish({
+                        answer: 'Displayed unsaved B edit',
+                    });
+                    assert.equal(answer(), 'Displayed unsaved B edit');
+                    assert.match(
+                        alert()?.textContent ?? '',
+                        /Reload this page to continue saving progress from this tab\./
+                    );
+                    assert.equal(crossShare.data.get(keyB), foreignBBytes);
+                    assert.deepEqual(crossShare.records, [
+                        { answer: 'Local A conflict' },
+                        { answer: 'Local B conflict' },
+                    ]);
+                }
+
+                assert.equal(crossShare.data.get(keyA), foreignABytes);
+                const storageWrites = crossShare.io.filter(
+                    ([operation]) => operation === 'write'
+                );
+                assert.deepEqual(
+                    storageWrites,
+                    scenario === 'clean B' ? [['write', keyB]] : []
+                );
+                assert.equal(crossShare.submits, 0);
+                assert.equal(crossShare.storageListeners, 1);
+                assert.equal(pending.size, 0);
+                const observed = {
+                    scenario,
+                    writers: crossShare.ids,
+                    delivered,
+                    answer: answer(),
+                    warning: hasAlert(),
+                    foreignAUnchanged: true,
+                    foreignBUnchanged:
+                        foreignBBytes === undefined ? null : true,
+                    attemptedWrites: crossShare.records.length,
+                    storedWrites: storageWrites.length,
+                    submits: crossShare.submits,
+                };
+                await crossShare.unmount();
+                assert.equal(crossShare.storageListeners, 0);
+                assert.equal(crossShare.subscriptions, crossShare.teardowns);
+                lateConflictDeliveries.push({
+                    ...observed,
+                    remainingListeners: crossShare.storageListeners,
+                });
+            } finally {
+                await crossShare.unmount();
+                for (const entry of pending.values()) entry.release();
+            }
+        }
+
         // A recreated draft can reuse a revision while changing its writer.
         const previousAnswers = { answer: 'previous draft' };
         const recreatedAnswers = { answer: 'recreated draft' };
@@ -995,6 +1191,7 @@ export async function assertSavedProgressConsumer({
             ssrCalls,
             directShareRetirement,
             lookupRecovery,
+            lateConflictDeliveries,
             pendingLocks: fixtures.reduce(
                 (count, f) => count + f.locks.length,
                 0

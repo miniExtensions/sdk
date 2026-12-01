@@ -212,7 +212,10 @@ export function useNativeFormProgress({
                         writerState.needsWriteRetry = true;
                     } else if (result.status === 'conflict') {
                         writerState.hasConflict = true;
-                        setConflictingShareId(shareId);
+                        // A retired writer can stop its queue, but only the
+                        // current writer owns the mounted warning.
+                        if (writerStateRef.current === writerState)
+                            setConflictingShareId(shareId);
                     }
                 }
             );

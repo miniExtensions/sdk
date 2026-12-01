@@ -140,6 +140,7 @@ console.log(JSON.stringify({format,react:React.version,...result}));
                     )
                 );
                 assert.equal(result.react, version.react);
+                assert.equal(result.lateConflictDeliveries.length, 4);
                 formats.push(result);
             }
             const css = readFileSync(
@@ -161,6 +162,9 @@ console.log(JSON.stringify({format,react:React.version,...result}));
             versions.push({ react: version.react, formats });
             console.log(
                 `Installed saved-progress React ${version.react}: ESM/CJS/types/exact optional/CSS/SSR and synthetic lifecycle controls passed.`
+            );
+            console.log(
+                `Saved-progress React ${version.react} ESM and CJS each passed four delayed conflict delivery cases.`
             );
         }
         return { versions, cleanup: 'completed' };

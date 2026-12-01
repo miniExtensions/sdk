@@ -12,10 +12,12 @@ const LexerCache = new Map<string, TokenArray>();
 const bareAmbiguities = new WeakSet<TokenArray>();
 const splitAmbiguities = new WeakSet<TokenArray>();
 const arithmeticOperator = /[+*/-]/;
+const bareEquality =
+    /^([A-Za-z][^()\s=<>!&+*\/{},'"-]*)=[A-Za-z][^()\s=<>!&+*\/{},'"-]*$/;
 
 const hasArithmeticOperator = (text: string) => arithmeticOperator.test(text);
 export const hasIdentifierDelimiter = (text: string) =>
-    hasArithmeticOperator(text) || text.includes(',');
+    hasArithmeticOperator(text) || text.includes(',') || text.includes('=');
 export const hasBareAmbiguity = (tokens: TokenArray) =>
     bareAmbiguities.has(tokens);
 export const splitsBareAmbiguity = (tokens: TokenArray) =>
@@ -83,7 +85,7 @@ export default class Lexer {
         return this.currentTokenStream;
     }
 
-    private _tokenize() {
+    private _tokenize(allowCompactEquality = true) {
         const currentChar = this.advance();
 
         if (!currentChar) {
@@ -199,7 +201,7 @@ export default class Lexer {
                 } else if (Lexer.isAlpha(currentChar)) {
                     this.currentTokenStream.push({
                         type: TokenTypes.IDENTIFIER,
-                        value: this.tokenizeIdentifier(),
+                        value: this.tokenizeIdentifier(allowCompactEquality),
                     });
                 } else {
                     throw new Error('Unknown token ' + currentChar);
@@ -316,7 +318,31 @@ export default class Lexer {
         return str;
     }
 
-    private tokenizeIdentifier() {
+    private tokenizeIdentifier(allowCompactEquality: boolean) {
+        const reference = this.scanBareReference();
+        if (!allowCompactEquality || !reference.includes('=')) return reference;
+        const left = bareEquality.exec(reference)?.[1];
+        if (left === undefined || this.isFollowedByCall()) return reference;
+
+        // Applying equality after the existing scan preserves exact operands
+        // already used by compact arithmetic or call argument parsing.
+        if (this.literalFieldNames === undefined) {
+            bareAmbiguities.add(this.currentTokenStream);
+        } else if (!this.literalFieldNames.has(reference)) {
+            this.currentCharIndex -= reference.length - left.length;
+            splitAmbiguities.add(this.currentTokenStream);
+            return left;
+        }
+        return reference;
+    }
+
+    private isFollowedByCall() {
+        let next = this.currentCharIndex;
+        while (this.isTokenWhitespace(next)) next++;
+        return this.source[next] === '(';
+    }
+
+    private scanBareReference() {
         const start = this.currentCharIndex - 1;
         if (start < this.splitReferenceEnd)
             return this.scanArithmeticIdentifier(start);
@@ -429,7 +455,8 @@ export default class Lexer {
                 const start = legacy.currentCharIndex;
                 const first = reference[start]!;
                 try {
-                    legacy._tokenize();
+                    // Recover established comma positions with the old grammar.
+                    legacy._tokenize(false);
                 } finally {
                     if (first === '{' || first === '"' || first === "'") {
                         for (

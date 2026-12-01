@@ -5,6 +5,7 @@ import {
     FunctionCall,
     Lexer,
     Parser,
+    TokenTypes,
     extractIdentifiersFromExpr,
     extractIdentifiersFromFormula,
     getReadableStringFromAirtableValue,
@@ -653,6 +654,178 @@ describe('function argument separators after bare references', () => {
         const expr = new Parser(tokens).parse({ cache: false });
         assert.ok(expr instanceof FunctionCall);
         assert.equal(expr.arguments.length, count);
+    });
+});
+
+describe('schema-aware equality between compact bare field references', () => {
+    const field = (id: string, name: string) => ({ ...numberField, id, name });
+    const packed = field('p', 'Packed');
+    const ordered = field('o', 'Ordered');
+    const rate = field('r', 'Rate');
+    const fields = [packed, ordered, rate];
+    const literalName = field('saved', 'Packed=Ordered');
+    const literalId = field('Packed=Ordered', 'Saved equality');
+    const source = 'Packed=Ordered';
+    const context = (schema = fields, counts = { p: 4, o: 4 }) =>
+        makeContext(
+            {
+                ...counts,
+                r: 16,
+                saved: 73,
+                orderedRate: 9,
+                ...(schema.includes(literalId) ? { [literalId.id]: 17 } : {}),
+            },
+            schema
+        );
+
+    it('updates values and dependencies as the same runner binds exact names or IDs', () => {
+        const runner = new FormulaRunner(source);
+        const initial = runner.expr;
+        assert.deepEqual(extractIdentifiersFromExpr(initial), [source]);
+        assert.deepEqual([source].map(extractIdentifiersFromFormula), [
+            [source],
+        ]);
+        for (const [schema, counts, value, expected] of [
+            [fields, { p: 4, o: 4 }, 1, ['Packed', 'Ordered']],
+            [fields, { p: 3, o: 4 }, 0, ['Packed', 'Ordered']],
+            [fields, { p: 3, o: 3 }, 1, ['Packed', 'Ordered']],
+            [[...fields, literalName], { p: 3, o: 4 }, 73, [source]],
+            [[...fields, literalId], { p: 3, o: 4 }, 17, [source]],
+            [fields, { p: 3, o: 4 }, 0, ['Packed', 'Ordered']],
+        ] as const) {
+            const ownedSchema = [...schema];
+            runner.context = context(ownedSchema, counts);
+            assert.equal(runner.run(), value);
+            assert.deepEqual(runner.runWithOutcome(), { type: 'value', value });
+            assert.deepEqual(extractIdentifiersFromExpr(runner.expr), expected);
+            assert.deepEqual(
+                extractIdentifiersFromFormula(source, schema),
+                expected
+            );
+            assert.deepEqual(extractIdentifiersFromExpr(initial), [source]);
+        }
+        const braced = new FormulaRunner('{Packed=Ordered}');
+        braced.context = context([...fields, literalName]);
+        assert.equal(braced.run(), 73);
+    });
+
+    it('uses the existing parser precedence and keeps exact arithmetic operands', () => {
+        const right = field('orderedRate', 'Ordered=Rate');
+        for (const [formula, schema, value, expected] of [
+            ['Packed*Ordered', fields, 16, ['Packed', 'Ordered']],
+            ['IF(Packed,1,0)', fields, 1, ['Packed']],
+            ['IF(Packed=Ordered,1,0)', fields, 1, ['Packed', 'Ordered']],
+            ['Packed*Ordered=Rate', fields, 1, ['Packed', 'Ordered', 'Rate']],
+            [
+                'Packed*Ordered=Rate',
+                [...fields, right],
+                36,
+                ['Packed', 'Ordered=Rate'],
+            ],
+            [
+                'Packed=Ordered*Rate',
+                [...fields, literalName],
+                1168,
+                [source, 'Rate'],
+            ],
+            [
+                'IF(1,Packed*Ordered=Rate,0)',
+                [...fields, right],
+                36,
+                ['Packed', 'Ordered=Rate'],
+            ],
+        ] as const) {
+            const runner = new FormulaRunner(formula);
+            runner.context = context([...schema]);
+            assert.equal(runner.run(), value, formula);
+            assert.deepEqual(
+                extractIdentifiersFromExpr(runner.expr),
+                expected,
+                formula
+            );
+            assert.deepEqual(
+                extractIdentifiersFromFormula(formula, schema),
+                expected,
+                formula
+            );
+        }
+    });
+
+    it('preserves unknown fields, other compact operators and call syntax', () => {
+        const missing = new FormulaRunner('Packed=Missing');
+        missing.context = context();
+        assert.throws(() => missing.run(), {
+            message: 'Field Missing does not exist.',
+        });
+        assert.deepEqual(
+            extractIdentifiersFromFormula('Packed=Missing', fields),
+            ['Packed', 'Missing']
+        );
+
+        for (const formula of [
+            'Packed=4',
+            'Packed!=Ordered',
+            'Packed<=Ordered',
+            'Packed>=Ordered',
+            'Packed==Ordered',
+        ]) {
+            const runner = new FormulaRunner(formula);
+            runner.context = context();
+            assert.throws(() => runner.run(), {
+                message: `Field ${formula} does not exist.`,
+            });
+            assert.deepEqual(extractIdentifiersFromFormula(formula, fields), [
+                formula,
+            ]);
+        }
+        for (const gap of ['', ' ', '\n', '\r\n']) {
+            const runner = new FormulaRunner(`Packed=TRUE${gap}()`);
+            runner.context = context();
+            assert.throws(() => runner.run(), /Unexpected: Packed=TRUE/);
+        }
+
+        const quoted = new FormulaRunner('"Packed=Ordered"');
+        assert.equal(quoted.run(), source);
+        assert.deepEqual(
+            extractIdentifiersFromFormula('"Packed=Ordered"', fields),
+            []
+        );
+        const seen: string[] = [];
+        const host = new FormulaRunner(source, false, {
+            resolveFieldReference(reference) {
+                seen.push(String(reference));
+                return { nativeValue: 53, toPrimitive: () => 53 };
+            },
+        });
+        host.context = context();
+        assert.equal(host.run(), 53);
+        assert.deepEqual(seen, [source]);
+    });
+
+    it('uses the existing token budget and leaves default lexer caching isolated', () => {
+        const original = new Lexer(source).tokenize({ maxTokens: 1 });
+        const names = new Set<string>();
+        const tokens = new Lexer(source, [], names).tokenize({ maxTokens: 3 });
+        assert.deepEqual(tokens, [
+            { type: TokenTypes.IDENTIFIER, value: 'Packed' },
+            { type: TokenTypes.EQUAL_TO },
+            { type: TokenTypes.IDENTIFIER, value: 'Ordered' },
+        ]);
+        assert.throws(
+            () => new Lexer(source, [], names).tokenize({ maxTokens: 2 }),
+            {
+                name: 'RangeError',
+                message: 'Formula token limit exceeded',
+            }
+        );
+        assert.deepEqual(
+            new Lexer(source, [], new Set([source])).tokenize({ maxTokens: 1 }),
+            original
+        );
+        assert.strictEqual(
+            new Lexer(source).tokenize({ maxTokens: 1 }),
+            original
+        );
     });
 });
 

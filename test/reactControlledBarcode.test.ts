@@ -257,3 +257,73 @@ it('retires a late scanner decode after owner ABA and admits a successor scan pr
     assert.equal(allocations, 2);
     assert.equal(stream.stops(), 2);
 });
+
+it('admits the first explicit scan for a replacement record within the previous record throttle', async (t) => {
+    const f = await fixture(t);
+    const a = Symbol('A');
+    const b = Symbol('B');
+    let owner: symbol = a;
+    const valueA = { text: 'old-A', type: 'qr', metadata: { source: 'A' } };
+    const valueB = { text: 'old-B', type: 'pdf417', metadata: { source: 'B' } };
+    const writesB: typeof f.writes = [];
+    const scans = [deferred<Result>(), deferred<Result>(), deferred<Result>()];
+    const stream = cameraStream();
+    let decodes = 0;
+    let now = 10_000;
+    t.mock.method(Date, 'now', () => now);
+    t.mock.method(
+        BrowserMultiFormatReader.prototype,
+        'listVideoInputDevices',
+        async () => [{ kind: 'videoinput' } as MediaDeviceInfo]
+    );
+    t.mock.method(f.mediaDevices, 'getUserMedia', async () => stream.stream);
+    t.mock.method(
+        BrowserMultiFormatReader.prototype,
+        'decodeOnceFromStream',
+        () => scans[decodes++].promise
+    );
+    const deliver = (index: number, text: string) =>
+        act(async () =>
+            scans[index].resolve({ getText: () => text } as Result)
+        );
+    const open = () => f.click('Scan barcode or QR code');
+
+    await f.render({
+        owner: { token: a, isCurrent: () => owner === a },
+        value: valueA,
+    });
+    await open();
+    await deliver(0, '00000123');
+    assert.deepEqual(f.writes, [{ ...valueA, text: '00000123' }]);
+    assert.equal(f.document.querySelector('video'), null);
+
+    await open();
+    assert.equal(decodes, 2);
+    owner = b;
+    const propsB: Partial<ControlledBarcodeFieldProps> = {
+        owner: { token: b, isCurrent: () => owner === b },
+        value: valueB,
+        onChange: (value) => writesB.push(value),
+    };
+    await f.render(propsB);
+    assert.equal(f.document.querySelector('video'), null);
+    assert.equal(decodes, 2);
+    assert.equal(f.input().value, 'old-B');
+    await open();
+    const scannerB = f.document.querySelector('video');
+    assert.ok(scannerB);
+    assert.equal(decodes, 3);
+    now = 10_400;
+    await deliver(1, 'stale-A');
+    assert.equal(f.document.querySelector('video'), scannerB);
+    assert.deepEqual(writesB, []);
+
+    now = 10_450;
+    await deliver(2, '00000456');
+    assert.deepEqual(writesB, [{ ...valueB, text: '00000456' }]);
+    assert.deepEqual(f.writes, [{ ...valueA, text: '00000123' }]);
+    assert.equal(f.document.querySelector('video'), null);
+    await f.render({ ...propsB, value: writesB[0] });
+    assert.equal(f.input().value, '00000456');
+    assert.equal(stream.stops(), 3);
+});

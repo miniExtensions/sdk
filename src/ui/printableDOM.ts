@@ -310,6 +310,8 @@ export async function preparePrintableDOM(
         body.style.cssText = host.body.style.cssText;
         const bodyDirection = host.body.getAttribute('dir');
         if (bodyDirection !== null) body.setAttribute('dir', bodyDirection);
+        const bodyLanguage = host.body.getAttribute('lang');
+        if (bodyLanguage !== null) body.setAttribute('lang', bodyLanguage);
         document.title = options.title ?? host.title;
         const base = document.createElement('base');
         base.href = host.baseURI;

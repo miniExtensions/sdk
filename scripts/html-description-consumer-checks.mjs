@@ -704,6 +704,7 @@ export async function checkClippedDescriptionFrames({ page, evidence }) {
     const trace = [];
     const resized = [];
     let detached;
+    let pendingTab;
     const cdp = await page.context().newCDPSession(page);
     await page.route(matchesFrame, serveFrame);
     try {
@@ -763,24 +764,36 @@ export async function checkClippedDescriptionFrames({ page, evidence }) {
                 )
             );
         };
-        const traverse = async (from, key, to) => {
+        const traverse = async (state, from, key, targets) => {
             await page.locator('#' + from).focus();
             const visited = [];
-            for (let count = 0; count < 9; count++) {
+            for (const target of targets) {
+                pendingTab = { state, key, target, visited };
                 await page.keyboard.press(key);
-                const target = await page.evaluate(() => {
-                    const active = document.activeElement;
-                    return active?.matches('.mx-sdk-description__toggle')
-                        ? 'toggle'
-                        : active?.id || active?.tagName;
-                });
+                // A remote frame's focus can settle after the keyboard
+                // command returns. Wait for this key's destination before
+                // sending another key, including focus inside the frame.
+                await page.waitForFunction(
+                    (expected) => {
+                        const active = document.activeElement;
+                        return expected === 'toggle'
+                            ? active?.matches('.mx-sdk-description__toggle')
+                            : active?.id === expected;
+                    },
+                    target,
+                    { timeout: 4000 }
+                );
+                if (ids.includes(target))
+                    await control(target)
+                        .and(page.frameLocator('#' + target).locator(':focus'))
+                        .waitFor({ state: 'attached', timeout: 4000 });
                 const inner = ids.includes(target)
                     ? await control(target).evaluate(
                           (node) => node.ownerDocument.activeElement === node
                       )
                     : null;
                 visited.push({ target, inner });
-                if (target === to) break;
+                pendingTab = undefined;
             }
             return visited;
         };
@@ -804,8 +817,23 @@ export async function checkClippedDescriptionFrames({ page, evidence }) {
                 (node) => node.getBoundingClientRect().bottom
             );
             const ax = await accessibility();
-            const forward = await traverse('before', 'Tab', 'after');
-            const reverse = await traverse('after', 'Shift+Tab', 'before');
+            const order = [
+                'above-frame-link',
+                ids[0],
+                ids[1],
+                ...(expanded ? [ids[2], 'below-frame-link', ids[3]] : []),
+                'toggle',
+            ];
+            const forward = await traverse(state, 'before', 'Tab', [
+                ...order,
+                'after',
+            ]);
+            const reverse = await traverse(
+                state,
+                'after',
+                'Shift+Tab',
+                [...order].reverse().concat('before')
+            );
             const outcome = await page.evaluate(() =>
                 window.__nativeProbe.snapshot()
             );
@@ -863,7 +891,13 @@ export async function checkClippedDescriptionFrames({ page, evidence }) {
         } finally {
             await page.unroute(matchesFrame, serveFrame);
             await cdp.detach();
-            Object.assign(evidence, { trace, resized, detached, fulfilled });
+            Object.assign(evidence, {
+                trace,
+                resized,
+                detached,
+                fulfilled,
+                pendingTab,
+            });
         }
     }
 

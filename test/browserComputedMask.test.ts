@@ -40,6 +40,7 @@ before(async () => {
         logLevel: 'silent',
     });
 });
+
 after(async () => {
     if (!compiler.canCleanup())
         throw new Error('Compiler did not close; output directory retained.');
@@ -810,4 +811,173 @@ describe('starter readonly AI Text', () => {
         assert.equal(updated.canPresentValidationDetails?.(state), false);
         assert.equal(listeners.size, 0);
     });
+});
+
+it('refreshes a read-only root Form creator without editing the neighboring draft', async (test) => {
+    const { window, mountBoundFormField } = await environment(test);
+    const id = 'fld_creator';
+    const schema = {
+        fieldType: 'createdBy',
+        airtableField: {
+            id,
+            name: 'Record creator',
+            description: null,
+            isComputed: true,
+            isPrimaryField: false,
+            config: { type: 'createdBy', options: { choices: [] } },
+        },
+        miniExtConfig: {},
+    } satisfies RuntimeFieldSchema;
+    const actor = {
+        id: 'usr_synthetic',
+        name: '<Literal creator>',
+        email: 'creator@example.invalid',
+        profilePicUrl: '/synthetic-avatar.png',
+    };
+    const loaded = loadedForm();
+    const title = loaded.payload.fieldIdsToSchemas.fld_title!;
+    loaded.payload.fieldIdsInForm = [id, 'fld_title'];
+    loaded.payload.fieldIdsToSchemas = { [id]: schema, fld_title: title };
+    loaded.payload.fieldNamesToSchemas = {
+        'Record creator': schema,
+        Title: title,
+    };
+    loaded.payload.formRecord = {
+        type: 'edit',
+        recordId: 'rec_creator',
+        tableId: 'table_projects',
+        data: { [id]: actor, fld_title: 'Keep draft' },
+    };
+    loaded.payload.formFieldIdsWithUnsavedChanges = [];
+    loaded.payload.urlPrefilledFieldIds = [];
+    const owner = createFormFieldBindings({
+        client: createMiniExtensionsClient({
+            apiOrigin: 'https://sdk.example.test',
+            fetch: async () => assert.fail('Unexpected transport'),
+        }),
+        loaded,
+        saveOptions: formSaveOptions(),
+        getScope: () => ({ ownerId: 'rec_creator', revision: 0 }),
+    });
+    test.after(() => owner.destroy());
+    const nameBinding = owner.field('fld_title');
+    const name = mountBoundFormField(nameBinding, title, () => {});
+    test.after(() => name.destroy());
+    assert.ok(name.plainTextInput);
+    name.plainTextInput.value = 'Edited creator draft';
+    name.plainTextInput.dispatchEvent(new window.Event('input'));
+    const draft = owner.controller.getState().draft;
+    assert.deepEqual(draft?.dirtyFieldIds, ['fld_title']);
+    assert.equal(draft?.data.fld_title, 'Edited creator draft');
+    const bound = owner.field(id);
+    const initial = bound.getSnapshot();
+    const field = initial.field;
+    assert.ok(field);
+
+    // Independently deliver accepted presentation snapshots at this draft revision.
+    const listeners = new Set<(snapshot: FormFieldSnapshot) => void>();
+    let snapshot = initial;
+    const readOnly = () => assert.fail('The creator must not write');
+    const control = mountBoundFormField(
+        {
+            ...bound,
+            getSnapshot: () => snapshot,
+            setValue: readOnly,
+            subscribe(listener: (snapshot: FormFieldSnapshot) => void) {
+                listeners.add(listener);
+                listener(snapshot);
+                return () => listeners.delete(listener);
+            },
+        },
+        schema,
+        readOnly,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        'en',
+        true
+    );
+    test.after(() => control.destroy());
+    window.document.body.append(control.node, name.node);
+    const answer = control.node.querySelector(`p[data-field-id="${id}"]`);
+    assert.ok(answer);
+    assert.equal(answer.textContent, actor.name);
+    assert.equal(control.editable, false);
+    assert.equal(control.read(), null);
+    assert.equal(
+        control.node.querySelector('input, textarea, img, button, a'),
+        null
+    );
+
+    const publish = (patch: Partial<FormFieldSnapshot>, text: string) => {
+        snapshot = Object.defineProperties(
+            { ...initial },
+            Object.getOwnPropertyDescriptors(patch)
+        );
+        for (const listener of listeners) listener(snapshot);
+        assert.equal(answer.textContent, text);
+        assert.equal(snapshot.revision, nameBinding.getSnapshot().revision);
+        assert.equal(name.plainTextInput?.value, 'Edited creator draft');
+        assert.deepEqual(owner.controller.getState().draft, draft);
+    };
+    const replacement = {
+        ...actor,
+        id: 'usr_second',
+        name: 'Replacement creator',
+    };
+    publish({ value: replacement }, replacement.name);
+    publish({ value: { ...replacement, name: '' } }, actor.email);
+    publish(
+        { value: { id: replacement.id, email: actor.email } as AirtableValue },
+        actor.email
+    );
+    for (const value of [
+        { name: 'Missing ID', email: actor.email },
+        { ...actor, id: 42 },
+        { id: actor.id, name: 'Missing email' },
+        { ...actor, email: false },
+        [actor],
+    ])
+        publish({ value: value as AirtableValue }, 'Value unavailable');
+    const concealed = {
+        get value(): AirtableValue {
+            return assert.fail('An unavailable creator value was read');
+        },
+    };
+    const maskedConfig = { title: 'Record creator', obscurePassword: true };
+    publish({ value: replacement }, replacement.name);
+    publish(
+        {
+            field: {
+                ...field,
+                schema: { ...schema, miniExtConfig: maskedConfig },
+            },
+            get value() {
+                return concealed.value;
+            },
+        },
+        '••••••••'
+    );
+    publish(
+        {
+            visibility: { type: 'hidden', diagnostics: [] },
+            get value() {
+                return concealed.value;
+            },
+        },
+        ''
+    );
+    assert.equal(control.node.hidden, true);
+    assert.equal(control.node.inert, true);
+    publish(
+        { field: { ...field, fieldId: 'fld_other' }, value: replacement },
+        ''
+    );
+    publish({ retired: true, value: replacement }, '');
+    publish({ value: replacement }, replacement.name);
+    control.destroy();
+    assert.equal(answer.textContent, '');
+    assert.equal(listeners.size, 0);
 });

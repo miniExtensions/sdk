@@ -54,7 +54,7 @@ const markup=renderToString(element());assert(markup.includes('Download'));asser
 const {Window}=require(process.argv[3]);const window=new Window({settings:{disableCSSFileLoading:true,disableJavaScriptFileLoading:true,disableIframePageLoading:true}});
 const globals={window,document:window.document,navigator:window.navigator,HTMLElement:window.HTMLElement,HTMLDialogElement:window.HTMLDialogElement,IS_REACT_ACT_ENVIRONMENT:true};const originals=Object.keys(globals).map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]);for(const[key,value]of Object.entries(globals))Object.defineProperty(globalThis,key,{value,writable:true,configurable:true});
 const errors=[],recoverable=[];const oldError=console.error;console.error=(...args)=>errors.push(args.map(String).join(' '));
-let root, confirmationResources, rollupDownload, formulaLinksDownload, formulaCollectionsDownload, richTextDownload;
+let root, confirmationResources, rollupDownload, peopleRollupDownload, formulaLinksDownload, formulaCollectionsDownload, richTextDownload;
 
 const Papa = createRequire(require.resolve('@miniextensions/sdk/portals'))('papaparse');
 const parseRows = (text) => {
@@ -270,6 +270,113 @@ async function checkMountedRollup(container, trigger) {
         return { ...actual, linkedRecords, formLinkedRecords: { ...formLinkedRecords, networkRequests } };
     } finally {
         globalThis.fetch = originalFetch;
+    }
+}
+
+async function checkMountedPeopleRollup(container, trigger) {
+    const project = { id: 'fldProject', name: 'Project', config: { type: 'singleLineText' } };
+    const roster = { id: 'fldRoster', name: 'People', config: { type: 'rollup', options: {
+        isValid: true,
+        recordLinkFieldId: 'fldProjects',
+        fieldIdInLinkedTable: 'fldStaff',
+        referencedFieldIds: [],
+        result: { type: 'multipleCollaborators', options: { choices: [] } },
+    } } };
+    const ada = { id: 'usrA', name: 'Ada', email: 'ada@example.invalid' };
+    const bo = { id: 'usrB', name: 'Bo', email: 'bo@example.invalid' };
+    const people = [ada, bo, ada];
+    const empty = [];
+    const original = structuredClone({ people, empty });
+    let hiddenReads = 0;
+    let networkRequests = 0;
+    const hidden = {
+        field: { id: 'fldHidden', name: 'Private', config: { type: 'singleLineText' } },
+        get value() {
+            hiddenReads++;
+            throw Error('Unexpected People Rollup hidden read');
+        },
+    };
+    const row = (name, value) => ({
+        status: 'loaded', viewType: 'list',
+        fields: [{ field: project, value: name }, { field: roster, value }, hidden],
+    });
+    const input = {
+        admission: { cohort: 'portal-grid', allowed: true, borrowedRecords: false },
+        columns: [
+            { key: 'Project', title: 'Project' },
+            { key: 'People', title: 'People' },
+            { key: 'Private', title: 'Private', isHidden: true },
+        ],
+        rows: [row('Atlas', people), row('Boreal', empty)],
+    };
+    const withAtlas = (value) => ({ ...input, rows: [row('Atlas', value), input.rows[1]] });
+    const originalFetch = globalThis.fetch;
+    const originalWindowFetch = window.fetch;
+    const rejectNetwork = async () => {
+        networkRequests++;
+        throw Error('Unexpected People Rollup network request');
+    };
+    globalThis.fetch = window.fetch = rejectNetwork;
+    try {
+        const filename = 'Synthetic People Rollup.csv';
+        const downloaded = await clickMountedCSV(container, trigger, input, filename);
+        assert.deepEqual(downloaded, {
+            outcome: { status: 'delivered' },
+            blobs: 1,
+            createdUrls: ['blob:synthetic'],
+            filenames: [filename],
+            revoked: ['blob:synthetic'],
+            csv: ['Project,People\nAtlas,"Ada, Bo, Ada"\nBoreal,\n'],
+            alert: null,
+        });
+        const rows = parseRows(downloaded.csv[0]);
+        assert.deepEqual(rows, [['Project', 'People'], ['Atlas', 'Ada, Bo, Ada'], ['Boreal', '']]);
+        const blankName = api.projectCSVExport(withAtlas([{ ...ada, name: '' }]));
+        assert.equal(blankName.status, 'ready');
+        assert.equal(blankName.document.rows[0][1].readableValue, '');
+        const overrides = [];
+        const hostFormatted = api.projectCSVExport({
+            ...input,
+            formatField({ field, value }) {
+                if (field === project) return value;
+                assert.equal(field, roster);
+                overrides.push(value);
+                return 'Host text';
+            },
+        });
+        assert.equal(hostFormatted.status, 'ready');
+        assert.equal(overrides.length, 2);
+        assert.equal(overrides[0], people);
+        assert.equal(overrides[1], empty);
+        const formLinked = api.projectCSVExport({
+            ...input, admission: { ...input.admission, cohort: 'form-linked-grid' },
+        });
+        assert.equal(formLinked.status, 'blocked');
+        assert.equal(formLinked.failure.reason, 'unexpected');
+        const malformedDownloads = [];
+        for (const [kind, member] of [
+            ['numeric name', { ...ada, name: 42 }],
+            ['missing name', { id: ada.id, email: ada.email }],
+        ]) {
+            const badInput = withAtlas([member]);
+            const projection = api.projectCSVExport(badInput);
+            assert.equal(projection.status, 'blocked');
+            assert.equal(projection.failure.reason, 'unexpected');
+            const blocked = await clickMountedCSV(container, trigger, badInput, filename);
+            assert.deepEqual(blocked, {
+                outcome: { status: 'blocked', reason: 'unexpected' },
+                blobs: 0, createdUrls: [], filenames: [], revoked: [], csv: [],
+                alert: 'Unexpected',
+            }, kind);
+            malformedDownloads.push({ kind, ...blocked });
+        }
+        assert.deepEqual({ people, empty }, original);
+        assert.equal(hiddenReads, 0);
+        assert.equal(networkRequests, 0);
+        return { ...downloaded, rows, malformedDownloads, hiddenReads, networkRequests };
+    } finally {
+        globalThis.fetch = originalFetch;
+        window.fetch = originalWindowFetch;
     }
 }
 
@@ -611,13 +718,14 @@ async function checkMountedRichText(container, trigger) {
 try{const container=window.document.createElement('div');window.document.body.append(container);container.innerHTML=markup;const{hydrateRoot}=await import('react-dom/client');await act(async()=>{root=hydrateRoot(container,element(),{onRecoverableError:error=>recoverable.push(error.name)});});const trigger=container.querySelector('button');assert.equal(trigger.type,'button');await act(async()=>trigger.click());const dialog=container.querySelector('dialog');assert(dialog.open);const cancel=[...dialog.querySelectorAll('button')].find(button=>button.textContent==='Cancel');assert.equal(window.document.activeElement,cancel);await act(async()=>cancel.click());assert.equal(resources,0);await act(async()=>trigger.click());props={...props,request:{...props.request,input:makeInput(1,'Current'),filename:'Current filename'}};await act(async()=>root.render(element()));const confirm=[...container.querySelectorAll('dialog button')].find(button=>button.textContent==='Continue');await act(async()=>{confirm.click();await clicked;});assert.deepEqual(texts,["'=Header\nCurrent\n"]);assert.deepEqual(filenames,['Current filename']);assert.deepEqual(revoked,['blob:synthetic']);assert.equal(container.querySelector('dialog'),null);
     confirmationResources = resources;
     rollupDownload = await checkMountedRollup(container, trigger);
+    peopleRollupDownload = await checkMountedPeopleRollup(container, trigger);
     formulaLinksDownload = await checkMountedFormulaLinks(container, trigger);
     formulaCollectionsDownload = await checkMountedFormulaCollections(container, trigger);
     richTextDownload = await checkMountedRichText(container, trigger);
     assert.deepEqual(recoverable,[]);
     assert.deepEqual(errors,[]);
 }finally{if(root)await act(async()=>root.unmount());console.error=oldError;for(const[key,value]of originals){if(value)Object.defineProperty(globalThis,key,value);else Reflect.deleteProperty(globalThis,key);}await window.happyDOM.close();}
-console.log(JSON.stringify({format,react:React.version,hydrationErrors:recoverable.length,resources:confirmationResources,rollupDownload,formulaLinksDownload,formulaCollectionsDownload,richTextDownload,cleanup:'completed'}));
+console.log(JSON.stringify({format,react:React.version,hydrationErrors:recoverable.length,resources:confirmationResources,rollupDownload,peopleRollupDownload,formulaLinksDownload,formulaCollectionsDownload,richTextDownload,cleanup:'completed'}));
 `;
 
 export function assertCSVBrowserInputs(metafile) {

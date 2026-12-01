@@ -1007,6 +1007,131 @@ export async function checkBrowserPortalExample({
     });
     try {
         await check(
+            'formats read-only physical Barcode cells as literal text in the installed starter',
+            async () => {
+                const portal = makePortal();
+                Object.assign(
+                    portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig,
+                    {
+                        allowEditingRecords: false,
+                        allowCreatingRecords: false,
+                        allowUsersToUnlinkRecords: false,
+                    }
+                );
+                const markup = '<em>部品 & lot</em>';
+                const cases = [
+                    [
+                        'leading_zeroes',
+                        { text: '00001234', type: 'ean13' },
+                        '00001234',
+                    ],
+                    ['unicode', { text: '部品-A/07' }, '部品-A/07'],
+                    ['markup', { text: markup }, markup],
+                    ['symbology_only', { type: 'pdf417' }, ''],
+                    ['empty_object', {}, ''],
+                    ['empty_text', { text: '' }, ''],
+                    ['null', null, ''],
+                    ['omitted', undefined, ''],
+                    [
+                        'malformed',
+                        { text: 123, secret: 'hidden payload' },
+                        'Unavailable',
+                    ],
+                ];
+                const [title] =
+                    portal.payload.linkedRecordFieldIdToDetailFields
+                        .fld_children;
+                const loaded = page(
+                    cases.map(([name, value]) => ({
+                        id: `rec_${name}`,
+                        fields: {
+                            fld_title: `Keep ${name}`,
+                            ...(value === undefined
+                                ? {}
+                                : { fldBarcode: value }),
+                        },
+                    })),
+                    null,
+                    {
+                        customViewDetailFields: {
+                            fld_children: [
+                                title,
+                                {
+                                    fieldId: 'fldBarcode',
+                                    fieldName: 'Barcode',
+                                    titleOverride: null,
+                                    isHidden: false,
+                                    fieldIsInEditingChildForm: false,
+                                    childFormField: null,
+                                },
+                            ],
+                        },
+                    }
+                );
+                loaded.tableIdsToLinkedTableStates.tbl_children.airtableFields[1] =
+                    {
+                        id: 'fldBarcode',
+                        name: 'Barcode',
+                        isComputed: false,
+                        config: { type: 'barcode', options: null },
+                    };
+                const original = structuredClone({ portal, loaded });
+                const h = await mount({
+                    portal,
+                    handlers: { list: () => loaded },
+                });
+                let submits = 0;
+                h.view.node.addEventListener('submit', (event) => {
+                    submits++;
+                    event.preventDefault();
+                });
+                try {
+                    assert.deepEqual(h.calls, []);
+                    await h.click('Load records');
+                    assert.deepEqual(
+                        h.calls.map(({ operation, input }) => [
+                            operation,
+                            input.portalFieldId,
+                        ]),
+                        [['list', 'fld_children']]
+                    );
+                    const table = h.view.node.querySelector('table');
+                    assert(table);
+                    assert.deepEqual(
+                        rowIds(table),
+                        cases.map(([name]) => `rec_${name}`)
+                    );
+                    assert.deepEqual(
+                        [...table.querySelectorAll('tbody td:first-child')].map(
+                            (cell) => cell.textContent
+                        ),
+                        cases.map(([name]) => `Keep ${name}`)
+                    );
+                    const barcodeCells = [
+                        ...table.querySelectorAll('tbody td:nth-child(2)'),
+                    ];
+                    assert.deepEqual(
+                        barcodeCells.map((cell) => cell.textContent),
+                        cases.map(([, , expected]) => expected)
+                    );
+                    assert(
+                        barcodeCells.every((cell) => cell.children.length === 0)
+                    );
+                    assert.equal(
+                        h.view.node.querySelector('dialog, video, form'),
+                        null
+                    );
+                    assert.deepEqual(h.handoffs, []);
+                    assert.deepEqual(h.failures, []);
+                    assert.deepEqual(h.networkAttempts, []);
+                    assert.equal(submits, 0);
+                    assert.deepEqual({ portal, loaded }, original);
+                } finally {
+                    await h.dispose();
+                }
+            }
+        );
+        await check(
             'formats physical DateTime columns across daylight saving in the installed starter',
             async () => {
                 const portal = editablePortal();

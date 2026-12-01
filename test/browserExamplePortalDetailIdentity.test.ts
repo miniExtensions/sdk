@@ -1695,6 +1695,37 @@ describe('read-only Portal Grid Website buttons', () => {
         assert.deepEqual(returned, before);
     });
 
+    for (const example of [
+        {
+            language: 'fr',
+            configured: '  Open project website \t',
+            expected: caption,
+        },
+        { language: 'en', configured: '  ', expected: 'Open link' },
+        { language: 'fr', configured: undefined, expected: 'Ouvrir le lien' },
+    ] as const) {
+        it(`uses the ${example.configured?.trim() ? 'trimmed' : example.language + ' fallback'} Website caption`, async (test) => {
+            const returned = websiteList();
+            const { validUrlButtonLabel: _caption, ...config } = buttonConfig;
+            details(returned)[0]!.miniExtConfig =
+                example.configured === undefined
+                    ? config
+                    : { ...config, validUrlButtonLabel: example.configured };
+            const before = structuredClone(returned);
+            const page = portalPage({ disableInlineEdit: true });
+            page.language = example.language;
+            const fixture = await mount(test, returned, page);
+            const link = fixture.view.node.querySelector('tbody td a[href]');
+            assert.equal(link?.textContent, example.expected);
+            assert.equal(link?.getAttribute('href'), address);
+            assert.deepEqual(fixture.routes, [
+                'fetchRecordsForLinkedTableOnPortal',
+            ]);
+            assert.deepEqual(fixture.saves, []);
+            assert.deepEqual(returned, before);
+        });
+    }
+
     const fallbacks: readonly {
         name: string;
         expected: string | null;
@@ -1729,11 +1760,6 @@ describe('read-only Portal Grid Website buttons', () => {
         {
             name: 'invalid address',
             value: 'not a website',
-            expected: 'Value unavailable',
-        },
-        {
-            name: 'blank caption',
-            config: { ...buttonConfig, validUrlButtonLabel: '  ' },
             expected: 'Value unavailable',
         },
         {

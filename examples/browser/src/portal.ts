@@ -114,6 +114,26 @@ type DetailField = {
 const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value != null && !Array.isArray(value);
 
+const websiteOpenLabels = {
+    en: 'Open link',
+    es: 'Abrir enlace',
+    fr: 'Ouvrir le lien',
+    vi: 'Mở liên kết',
+    nl: 'Link openen',
+    de: 'Link öffnen',
+    ja: 'リンクを開く',
+    ko: '링크 열기',
+    pt: 'Abrir link',
+    cs: 'Otevřít odkaz',
+    he: 'פתח קישור',
+    it: 'Apri link',
+    ka: 'ბმულის გახსნა',
+    'zh-Hans': '打开链接',
+    ca: 'Obre l’enllaç',
+} satisfies Record<PortalLoadedResult['language'], string>;
+
+const websiteLinkClass = 'portal-grid-website-link';
+
 const portalCollaboratorDisplayValue = (
     value: AirtableValue
 ): AirtableValue => {
@@ -136,7 +156,7 @@ const portalCollaboratorDisplayValue = (
 // Keep native value access lazy so a concealed value is never formatted first.
 const portalCellSummary = (
     displayConfig: unknown,
-    format: (websiteCaption?: string) => string | HTMLAnchorElement,
+    format: (websiteCaption?: string | null) => string | HTMLAnchorElement,
     isCurrent: () => boolean,
     allowWebsiteButton: boolean
 ): string | HTMLAnchorElement => {
@@ -179,14 +199,13 @@ const portalCellSummary = (
                 (flags[4] === undefined || flags[4] === false)
             ) {
                 const caption = displayConfig.validUrlButtonLabel;
-                if (
-                    typeof caption !== 'string' ||
-                    caption.trim() === '' ||
-                    !sameFlags(flags, readFlags(displayConfig)) ||
-                    !isCurrent()
-                )
+                if (!sameFlags(flags, readFlags(displayConfig)) || !isCurrent())
                     return null;
-                return { type: 'website-button', flags, caption };
+                return {
+                    type: 'website-button',
+                    flags,
+                    caption: typeof caption === 'string' ? caption : null,
+                };
             }
             return {
                 type: flags
@@ -466,6 +485,12 @@ export const createPortalView = (options: {
     // Configuration stays detached; accepted parent data advances after a
     // successful child Save without changing this view's identity or settings.
     const page = structuredClone(options.page);
+    const defaultWebsiteCaption = Object.hasOwn(
+        websiteOpenLabels,
+        page.language
+    )
+        ? websiteOpenLabels[page.language]
+        : websiteOpenLabels.en;
     const eligibilityByField = new Map<
         string,
         ReturnType<typeof customViews>
@@ -604,11 +629,20 @@ export const createPortalView = (options: {
         cleanupPanel.replaceChildren();
     };
     let rowOpeners = new Map<string, PortalFormOpener>();
+    const revokeWebsiteLinks = (): void => {
+        for (const link of results.querySelectorAll<HTMLAnchorElement>(
+            `a.${websiteLinkClass}[href]`
+        )) {
+            link.removeAttribute('href');
+            link.inert = true;
+        }
+    };
     const retireCollection = (): void => {
         // Retire eligibility before abort callbacks can reenter.
         const previous = collection;
         collection = null;
         readRequired = true;
+        revokeWebsiteLinks();
         next.disabled = true;
         create.disabled = true;
         retireCriteriaEditors();
@@ -904,6 +938,7 @@ export const createPortalView = (options: {
         // Cleanup is not an empty successful read and grants no actions.
         criteriaReadRequired = true;
         readRequired = true;
+        revokeWebsiteLinks();
         next.disabled = true;
         create.disabled = true;
         closeEditor();
@@ -1709,6 +1744,7 @@ export const createPortalView = (options: {
     const renderRecords = (): void => {
         rowOpeners = new Map();
         const openers = new Map<string, PortalFormOpener>();
+        revokeWebsiteLinks();
         results.replaceChildren();
         if (!selectionAvailable()) return;
         const linkedTableId = tableId();
@@ -1829,7 +1865,12 @@ export const createPortalView = (options: {
                                         ? getValidFormUrlHref(value)
                                         : null;
                                 if (href === null) return 'Value unavailable';
-                                const link = element('a', websiteCaption);
+                                const link = element(
+                                    'a',
+                                    websiteCaption?.trim() ||
+                                        defaultWebsiteCaption,
+                                    websiteLinkClass
+                                );
                                 link.setAttribute('href', href);
                                 link.target = '_blank';
                                 link.rel = 'noopener noreferrer';
@@ -1990,6 +2031,7 @@ export const createPortalView = (options: {
                             );
                         },
                         isGrid &&
+                            renderedCollection !== null &&
                             !canInlineEdit &&
                             !recordField.isComputed &&
                             recordField.config.type === AirtableFieldType.URL
@@ -2404,6 +2446,7 @@ export const createPortalView = (options: {
                     // The helper owns failure/cancellation recovery. Keep any
                     // last accepted next-page rows for display only.
                     if (collection === owner) {
+                        revokeWebsiteLinks();
                         next.disabled = true;
                         create.disabled = true;
                     }

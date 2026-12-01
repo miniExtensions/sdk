@@ -1957,11 +1957,30 @@ export async function checkBrowserPortalExample({
                         expected: '42',
                     },
                     {
-                        config: websiteButton,
+                        config: {
+                            ...websiteButton,
+                            validUrlButtonLabel: `  ${caption}  `,
+                        },
                         value: address,
                         website: true,
                         href: address,
                         expected: caption,
+                        refresh: true,
+                    },
+                    {
+                        config: { ...websiteButton, validUrlButtonLabel: ' ' },
+                        value: address,
+                        website: true,
+                        href: address,
+                        expected: 'Open link',
+                    },
+                    {
+                        config: { readOnly: true, displayAsButton: true },
+                        language: 'fr',
+                        value: address,
+                        website: true,
+                        href: address,
+                        expected: 'Ouvrir le lien',
                     },
                     {
                         config: { readOnly: true },
@@ -1984,6 +2003,8 @@ export async function checkBrowserPortalExample({
                 ];
                 for (const example of cases) {
                     const portal = editablePortal();
+                    if (example.language !== undefined)
+                        portal.language = example.language;
                     const detail =
                         portal.payload.linkedRecordFieldIdToDetailFields
                             .fld_children[0];
@@ -2008,9 +2029,18 @@ export async function checkBrowserPortalExample({
                         loaded.tableIdsToLinkedTableStates.tbl_children.airtableFields[0].config =
                             { type: 'url', options: null };
                     const untouched = structuredClone({ portal, loaded });
+                    let listReads = 0;
                     const h = await mount({
                         portal,
-                        handlers: { list: () => loaded },
+                        handlers: {
+                            list: () => {
+                                if (++listReads === 2 && example.refresh)
+                                    throw new Error(
+                                        'Synthetic failed Portal refresh'
+                                    );
+                                return loaded;
+                            },
+                        },
                     });
                     await h.click('Load records');
                     const cell = h.view.node.querySelector('tbody td');
@@ -2043,6 +2073,37 @@ export async function checkBrowserPortalExample({
                         'Display must preserve native values and child configuration.'
                     );
                     assert.deepEqual(h.failures, []);
+                    if (example.refresh) {
+                        await h.click('Load records');
+                        assert.equal(h.failures.length, 1);
+                        assert.equal(
+                            h.failures[0].message,
+                            'Synthetic failed Portal refresh'
+                        );
+                        assert.equal(link.isConnected, true);
+                        assert.equal(link.getAttribute('href'), null);
+                        assert.equal(link.getAttribute('tabindex'), null);
+                        assert.equal(link.inert, true);
+                        assert.equal(cell.querySelector('a[href]'), null);
+                        await h.click('Load records');
+                        const fresh =
+                            h.view.node.querySelector('tbody td a[href]');
+                        assert.ok(fresh && fresh !== link);
+                        assert.equal(fresh.textContent, example.expected);
+                        assert.equal(fresh.getAttribute('href'), example.href);
+                        assert.equal(fresh.inert, false);
+                        assert.equal(fresh.tabIndex, 0);
+                        assert.equal(link.isConnected, false);
+                        assert.equal(link.getAttribute('href'), null);
+                        assert.equal(h.failures.length, 1);
+                        assert.deepEqual(
+                            h.calls.map(({ operation }) => operation),
+                            ['list', 'list', 'list']
+                        );
+                        assert.deepEqual(h.handoffs, []);
+                        assert.deepEqual(h.networkAttempts, []);
+                        assert.deepEqual({ portal, loaded }, untouched);
+                    }
                     await h.dispose();
                 }
             }

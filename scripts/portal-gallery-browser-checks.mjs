@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import { realpathSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkGalleryUnlinkPresentation } from './portal-gallery-unlink-browser-checks.mjs';
+import {
+    checkGalleryUnlinkPresentation,
+    checkGalleryUnlinkTooltipRoots,
+    portalGalleryUnlinkTooltipEntry,
+} from './portal-gallery-unlink-browser-checks.mjs';
 
 export const portalGalleryBrowserEntry = String.raw`
 import React,{createElement as h,StrictMode,useLayoutEffect,useState} from 'react';
@@ -65,10 +69,12 @@ function GalleryTextDetails() {
     }));
     return h(PortalGallery, { label: 'Gallery text', columns: 2, content: { status: 'rows', rows, emptyLabel: null } });
 }
+${portalGalleryUnlinkTooltipEntry}
 const parameters = new URLSearchParams(location.search);
 const pagingLanguage = parameters.get('paging');
+const unlinkTooltip = parameters.has('unlinkTooltip');
 let mount = document.querySelector('#root');
-if (pagingLanguage && parameters.has('embedded')) {
+if ((pagingLanguage || unlinkTooltip) && parameters.has('embedded')) {
     const shadow = mount.attachShadow({ mode: 'open' });
     const styles = document.createElement('link');
     styles.rel = 'stylesheet';
@@ -78,6 +84,7 @@ if (pagingLanguage && parameters.has('embedded')) {
 }
 const root = createRoot(mount);
 if (pagingLanguage) mountPagingAppearance(root, pagingLanguage, mount);
+else if (unlinkTooltip) mountGalleryUnlinkTooltip(root);
 else if (parameters.has('textDetails')) root.render(h(GalleryTextDetails));
 else root.render(h(StrictMode,null,h(App)));
 `;
@@ -848,6 +855,8 @@ export async function checkPortalGalleryBrowser({ page, evidence, output }) {
         output,
         react: end.react,
     });
+    unlinkPresentation.tooltipRoots =
+        await checkGalleryUnlinkTooltipRoots(page);
     const textUrl = new URL('/portal-gallery-layout.html', page.url());
     textUrl.searchParams.set('textDetails', '1');
     await page.goto(textUrl.href);

@@ -8,6 +8,290 @@ const minus =
 const spinner =
     'M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z';
 
+export const portalGalleryUnlinkTooltipEntry = String.raw`
+function mountGalleryUnlinkTooltip(root) {
+    const calls = { opens: [], unlinks: [], submits: 0, pages: 0 };
+    let mounted = true;
+    const rows = ['A', 'B'].map((title) => ({
+        key: title,
+        recordId: title,
+        accessibleLabel: title,
+        projection: {
+            status: 'present', layout: 'gallery', primary: title, primaryIsEmpty: false,
+            fields: [], language: 'en', images: [], shouldRenderThumbnail: false,
+            imageHeight: 112, imageFit: 'cover', thumbnailLocation: 'left', fieldsPerCardRow: 1,
+            labels: { previousImage: 'Previous', nextImage: 'Next', viewImage: 'View image {index}', noImage: 'No image' },
+        },
+        open: { label: 'Open ' + title, activate() { calls.opens.push(title); } },
+        requestUnlink: {
+            label: 'Unlink ' + title,
+            description: 'Unlink this record',
+            activate() { calls.unlinks.push(title); },
+        },
+    }));
+    const render = (pending) => root.render(h(StrictMode, null, h('form', {
+        onSubmit(event) { event.preventDefault(); calls.submits++; },
+    }, h(PortalGallery, {
+        label: 'Unlink Gallery',
+        content: { status: 'rows', rows, emptyLabel: null },
+        columns: 3,
+        width: 'full',
+        unlinkingRecordId: pending,
+        paging: {
+            canRequestMore: true, showSpinner: false,
+            requestLabel: 'Load more', loadingLabel: 'Loading records',
+            requestMore() { calls.pages++; },
+        },
+    }))));
+    window.galleryUnlinkTooltip = {
+        snapshot: () => ({ ...calls }),
+        setPending: render,
+        unmount() {
+            if (!mounted) return;
+            mounted = false;
+            root.unmount();
+        },
+    };
+    render(null);
+}
+`;
+
+export async function checkGalleryUnlinkTooltipRoots(page) {
+    const results = [];
+    const tooltipText = 'Unlink this record';
+    const tooltip = page.getByRole('tooltip');
+    const popup = page.locator('[role="tooltip"]');
+    // Prove the tooltip survives longer than the pointer-leave grace period.
+    const waitThroughPointerLeave = () => page.waitForTimeout(200);
+    const snapshot = () =>
+        page.evaluate(() => window.galleryUnlinkTooltip.snapshot());
+    const label = (name) => page.getByRole('button', { name, exact: true });
+    const expectFocus = async (button) => {
+        const focus = await button.evaluate((node) => {
+            const root = node.getRootNode();
+            return {
+                local: root.activeElement === node,
+                document:
+                    node.ownerDocument.activeElement === (root.host ?? node),
+            };
+        });
+        assert.deepEqual(focus, { local: true, document: true });
+    };
+    const expectDismissed = async (button) => {
+        await popup.waitFor({ state: 'detached' });
+        assert.equal(await button.getAttribute('aria-describedby'), null);
+    };
+    const expectTooltip = async (button, embedded) => {
+        await tooltip.waitFor();
+        await button.and(page.locator('[aria-describedby]')).waitFor();
+        assert.equal(await tooltip.count(), 1);
+        assert.equal(await tooltip.textContent(), tooltipText);
+        const relationship = await button.evaluate((node) => {
+            const root = node.getRootNode();
+            const ids = node
+                .getAttribute('aria-describedby')
+                .trim()
+                .split(/\s+/);
+            const targets = ids.flatMap((id) =>
+                [...root.querySelectorAll('#' + CSS.escape(id))].map(
+                    (target) => ({
+                        role: target.getAttribute('role'),
+                        text: target.textContent,
+                    })
+                )
+            );
+            return { shadow: root instanceof ShadowRoot, ids, targets };
+        });
+        assert.equal(relationship.shadow, embedded);
+        assert.equal(relationship.ids.length, 1);
+        assert.deepEqual(relationship.targets, [
+            { role: 'tooltip', text: tooltipText },
+        ]);
+        const anchor = await button.elementHandle();
+        assert.ok(anchor);
+        try {
+            await page.waitForFunction(
+                ({ anchor, id }) => {
+                    const target = anchor.getRootNode().getElementById(id);
+                    return (
+                        target &&
+                        target.getBoundingClientRect().top >=
+                            anchor.getBoundingClientRect().bottom
+                    );
+                },
+                { anchor, id: relationship.ids[0] },
+                { timeout: 2000 }
+            );
+        } finally {
+            await anchor.dispose();
+        }
+        const paint = await tooltip.evaluate((node) => {
+            const style = getComputedStyle(node);
+            return {
+                color: style.color,
+                background: style.backgroundColor,
+                padding: style.padding,
+            };
+        });
+        assert.deepEqual(paint, {
+            color: 'rgb(255, 255, 255)',
+            background: 'rgb(17, 24, 39)',
+            padding: '4px 8px',
+        });
+        const [buttonBox, tooltipBox] = await Promise.all([
+            button.boundingBox(),
+            tooltip.boundingBox(),
+        ]);
+        assert.ok(buttonBox && tooltipBox);
+        const gap = tooltipBox.y - (buttonBox.y + buttonBox.height);
+        const centerOffset =
+            tooltipBox.x +
+            tooltipBox.width / 2 -
+            (buttonBox.x + buttonBox.width / 2);
+        assert.ok(Math.abs(gap - 8) <= 1, `Tooltip gap: ${gap}`);
+        assert.ok(
+            Math.abs(centerOffset) <= 1,
+            `Tooltip center offset: ${centerOffset}`
+        );
+        return {
+            id: relationship.ids[0],
+            description: tooltipText,
+            gap,
+            centerOffset,
+        };
+    };
+
+    await page.setViewportSize({ width: 980, height: 640 });
+    for (const embedded of [false, true]) {
+        const url = new URL(
+            '/portal-gallery-layout.html?unlinkTooltip',
+            page.url()
+        );
+        if (embedded) url.searchParams.set('embedded', '1');
+        await page.mouse.move(0, 0);
+        await page.goto(url.href);
+        if (embedded)
+            await page.waitForFunction(
+                () =>
+                    !!document
+                        .querySelector('#root')
+                        .shadowRoot?.querySelector('link').sheet
+            );
+        const grid = page.getByRole('list', {
+            name: 'Unlink Gallery',
+            exact: true,
+        });
+        await grid.waitFor();
+        assert.equal(await grid.locator('li[data-record-id]').count(), 2);
+        const openA = label('Open A');
+        const openB = label('Open B');
+        const unlinkA = label('Unlink A');
+        const unlinkB = label('Unlink B');
+        const requests = [];
+        const onRequest = (request) => requests.push(request.url());
+        page.on('request', onRequest);
+        const untouched = { opens: [], unlinks: [], submits: 0, pages: 0 };
+        try {
+            await openA.focus();
+            await page.keyboard.press('Tab');
+            await expectFocus(unlinkA);
+            const first = await expectTooltip(unlinkA, embedded);
+
+            await unlinkA.hover();
+            await tooltip.hover();
+            await page.mouse.move(0, 0);
+            await waitThroughPointerLeave();
+            await expectFocus(unlinkA);
+            assert.deepEqual(await expectTooltip(unlinkA, embedded), first);
+            await page.keyboard.press('Escape');
+            await expectDismissed(unlinkA);
+            await expectFocus(unlinkA);
+
+            await page.keyboard.press('Tab');
+            await expectFocus(openB);
+            await page.keyboard.press('Tab');
+            await expectFocus(unlinkB);
+            const second = await expectTooltip(unlinkB, embedded);
+            assert.notEqual(second.id, first.id);
+            assert.equal(await unlinkA.getAttribute('aria-describedby'), null);
+            await page.keyboard.press('Shift+Tab');
+            await expectFocus(openB);
+            await expectDismissed(unlinkB);
+
+            await unlinkB.hover();
+            assert.equal(
+                (await expectTooltip(unlinkB, embedded)).id,
+                second.id
+            );
+            await tooltip.hover();
+            await waitThroughPointerLeave();
+            await expectFocus(openB);
+            assert.equal(
+                (await expectTooltip(unlinkB, embedded)).id,
+                second.id
+            );
+            await page.mouse.move(0, 0);
+            await expectDismissed(unlinkB);
+            assert.deepEqual(await snapshot(), untouched);
+
+            await openA.focus();
+            await page.keyboard.press('Tab');
+            await expectFocus(unlinkA);
+            await expectTooltip(unlinkA, embedded);
+            await page.keyboard.press('Space');
+            await expectDismissed(unlinkA);
+            const afterActivation = { ...untouched, unlinks: ['A'] };
+            assert.deepEqual(await snapshot(), afterActivation);
+
+            await unlinkB.hover();
+            await expectTooltip(unlinkB, embedded);
+            await page.evaluate(() =>
+                window.galleryUnlinkTooltip.setPending('B')
+            );
+            await expectDismissed(unlinkB);
+            assert.equal(await unlinkB.isDisabled(), true);
+            assert.equal(await unlinkB.getAttribute('aria-busy'), 'true');
+            assert.equal(
+                await unlinkB
+                    .locator('.mx-sdk-portal-gallery-unlink-spinner')
+                    .isVisible(),
+                true
+            );
+            assert.deepEqual(await snapshot(), afterActivation);
+            await page.mouse.move(0, 0);
+            await page.evaluate(() =>
+                window.galleryUnlinkTooltip.setPending(null)
+            );
+            await unlinkB.and(page.locator(':enabled')).waitFor();
+
+            await unlinkB.hover();
+            await expectTooltip(unlinkB, embedded);
+            await page.mouse.move(0, 0);
+            await page.evaluate(() => window.galleryUnlinkTooltip.unmount());
+            await waitThroughPointerLeave();
+            assert.equal(await grid.count(), 0);
+            assert.equal(await unlinkB.count(), 0);
+            assert.equal(await popup.count(), 0);
+            assert.deepEqual(await snapshot(), afterActivation);
+            assert.deepEqual(requests, []);
+            results.push({
+                root: embedded ? 'shadow' : 'document',
+                first,
+                second,
+                exploration: untouched,
+                activation: afterActivation,
+                pendingTooltipClosed: true,
+                requests,
+                unmounted: true,
+            });
+        } finally {
+            page.off('request', onRequest);
+            await page.evaluate(() => window.galleryUnlinkTooltip.unmount());
+        }
+    }
+    return results;
+}
+
 // e6bdbec0 Native Gallery controls on the same synthetic card and document.
 async function mountNativeReference(page) {
     await page.evaluate(

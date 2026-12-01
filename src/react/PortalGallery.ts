@@ -304,6 +304,13 @@ function GalleryUnlinkButton({
     const [open, setOpen] = useState(false);
     const [ready, setReady] = useState(false);
     const showTooltip = open && !disabled && action.description !== '';
+    const tooltipRoot = button.current?.getRootNode();
+    const ShadowRootType =
+        button.current?.ownerDocument.defaultView?.ShadowRoot;
+    const portalContainer =
+        tooltipRoot && ShadowRootType && tooltipRoot instanceof ShadowRootType
+            ? tooltipRoot
+            : undefined;
     useEffect(() => () => clearTimeout(closeTimer.current), []);
     useEffect(() => {
         if (disabled) setOpen(false);
@@ -319,10 +326,12 @@ function GalleryUnlinkButton({
     }
     function leave() {
         clearTimeout(closeTimer.current);
-        if (button.current?.ownerDocument.activeElement !== button.current) {
-            // Keep the description reachable across the gap to its portal.
-            closeTimer.current = setTimeout(hide, 150);
-        }
+        const anchor = button.current;
+        const root = anchor?.getRootNode();
+        if (root && 'activeElement' in root && root.activeElement === anchor)
+            return;
+        // Keep the description reachable across the gap to its portal.
+        closeTimer.current = setTimeout(hide, 150);
     }
 
     return h(
@@ -400,6 +409,7 @@ function GalleryUnlinkButton({
                       {
                           id,
                           anchorRef: button,
+                          portalContainer,
                           onReadyChange: setReady,
                           onOpenChange: setOpen,
                           onMouseEnter: show,

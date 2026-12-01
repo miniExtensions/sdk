@@ -12,6 +12,7 @@ import {
 import type { FieldRendererProps } from '../ui/rendererRegistry.js';
 import { portalLinkedPills } from '../ui/portalLinkedPills.js';
 import { FieldRendererSource } from './fieldRendererSource.js';
+import { PortalGridReadonlyLinkedPills } from './PortalGridReadonlyLinkedPills.js';
 
 export type LinkedRecordsFieldOptions = {
     /** Optional wrapper class; default styles are component-specific. */
@@ -26,6 +27,14 @@ const masked = (config: unknown): boolean =>
     (('obscurePassword' in config && config.obscurePassword === true) ||
         ('maskPasswordOnLoginScreen' in config &&
             config.maskPasswordOnLoginScreen === true));
+const fieldTitle = (props: Props): string =>
+    props.title.trim() ? props.title : props.field.name;
+const showsTitle = (props: Props): boolean =>
+    !(
+        props.displayConfig &&
+        'showTitle' in props.displayConfig &&
+        props.displayConfig.showTitle === false
+    );
 
 /** Never recover a filtered selected label from candidates or cached option names. */
 function selectedLabels(props: Props): readonly (string | null)[] {
@@ -126,7 +135,7 @@ function LinkedRecordsControl({
             finish(true);
         }
     };
-    const title = props.title.trim() ? props.title : props.field.name;
+    const title = fieldTitle(props);
     const password = masked(props.displayConfig) || masked(props.writeConfig);
     const selection =
         props.capability.type === 'editable'
@@ -187,11 +196,7 @@ function LinkedRecordsControl({
         : busy || state?.loading || form?.state.pending
           ? 'Loading linked records…'
           : '';
-    const showTitle = !(
-        props.displayConfig &&
-        'showTitle' in props.displayConfig &&
-        props.displayConfig.showTitle === false
-    );
+    const showTitle = showsTitle(props);
     return h(
         'fieldset',
         {
@@ -394,4 +399,37 @@ export function renderMultipleRecordLinksField(
     options: LinkedRecordsFieldOptions = {}
 ): ReactNode {
     return h(LinkedRecordsControl, { field: props, ...options });
+}
+
+/** AirtableGrid uses the passive presenter for its stock, admitted detail cell. */
+export function renderPortalGridLinkedRecordsField(props: Props): ReactNode {
+    const linked = props.linkedRecords;
+    if (
+        props.context !== 'portal-detail' ||
+        props.capability.type !== 'readonly' ||
+        props.presentation.type !== 'physical' ||
+        props.computed ||
+        linked?.source !== 'portal-pills' ||
+        masked(props.displayConfig) ||
+        masked(props.writeConfig)
+    )
+        return renderMultipleRecordLinksField(props);
+
+    const title = fieldTitle(props);
+    const showTitle = showsTitle(props);
+    return h(
+        'fieldset',
+        {
+            className: 'mx-sdk-linked-records-field',
+            'aria-label': showTitle ? undefined : title,
+        },
+        showTitle ? h('legend', null, title) : null,
+        h(PortalGridReadonlyLinkedPills, {
+            labels: linked.items.map((item) =>
+                item.state === 'resolved' && item.label.trim() !== ''
+                    ? item.label
+                    : null
+            ),
+        })
+    );
 }

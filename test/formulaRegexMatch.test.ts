@@ -56,10 +56,19 @@ describe('formula REGEX_MATCH inline case insensitivity', () => {
         }
     });
 
-    it('preserves REGEX_REPLACE handling of a leading case flag', () => {
-        const runner = new FormulaRunner(
-            'REGEX_REPLACE("INV", "(?i)inv", "PO")'
-        );
-        assert.throws(() => runner.run(), SyntaxError);
+    it('uses the leading case flag for strict global REGEX_REPLACE', () => {
+        const formula = 'REGEX_REPLACE("INV / inv", "(?i)inv", "PO")';
+        const runner = new FormulaRunner(formula);
+        const legacy = new FormulaRunner(formula, false, {
+            legacyRuntime: true,
+        });
+
+        assert.equal(runner.run(), 'PO / PO');
+        const outcome = { type: 'value', value: 'PO / PO' };
+        assert.deepEqual(runner.runWithOutcome(), outcome);
+
+        assert.throws(() => legacy.run(), SyntaxError);
+        assert.deepEqual(legacy.runWithOutcome(), outcome);
+        assert.throws(() => legacy.run(), SyntaxError);
     });
 });

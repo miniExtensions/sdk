@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -169,6 +170,280 @@ export function lookupLoadedFixture() {
         loaded,
         expected: data.map(([id, , , expected]) => [id, expected]),
     };
+}
+
+/** Match the shipped starter's root record editor with synthetic transport. */
+export function starterPlainTextLookupFixture(variant = 'exact') {
+    const { loaded } = lookupLoadedFixture();
+    const template = loaded.payload.fieldIdsToSchemas.text;
+    const long =
+        'Verify the stored spelling, spacing and wrap after this handoff';
+    const rows = [
+        {
+            id: 'fld_two',
+            title: 'Two-member Lookup',
+            values: [
+                'Ready',
+                variant === 'literal'
+                    ? '  ' + long + '\n**literal** Ω <tag>  '
+                    : long,
+            ],
+            maskPolicy: 'obscurePassword',
+        },
+        {
+            id: 'fld_one',
+            title: 'One-member Lookup',
+            values: ['Only one result'],
+            maskPolicy: 'maskPasswordOnLoginScreen',
+        },
+    ].map((row) => ({ ...row, masked: variant === 'masked' }));
+    const note = 'Keep this existing record note.';
+    const following = {
+        fieldType: 'singleLineText',
+        airtableField: {
+            id: 'fld_note',
+            name: 'Delivery note',
+            isComputed: false,
+            config: { type: 'singleLineText', options: null },
+        },
+    };
+    const idEntries = [['fld_note', following]];
+    const titleEntries = [['Delivery note', following]];
+    for (const [index, row] of rows.entries()) {
+        const lookup = structuredClone(template);
+        Object.assign(lookup.airtableField, {
+            id: row.id,
+            name: row.title,
+            isComputed: true,
+            isPrimaryField: false,
+        });
+        lookup.airtableField.config.options.recordLinkFieldId = [
+            'fld_link_a',
+            'fld_link_b',
+        ][index];
+        lookup.miniExtConfig = {
+            readOnly: true,
+            hideFieldIfEmpty: false,
+            ...(row.masked ? { [row.maskPolicy]: true } : {}),
+        };
+        idEntries.push([row.id, lookup]);
+        titleEntries.push([row.title, lookup]);
+    }
+    Object.assign(loaded, { language: 'en', themeColor: 'blue' });
+    loaded.payload.publicFields.state.multiPageFormMode = 'one-page';
+    Object.assign(loaded.payload, {
+        fieldIdsInForm: [...rows.map((row) => row.id), 'fld_note'],
+        fieldIdsToSchemas: Object.fromEntries(idEntries),
+        fieldNamesToSchemas: Object.fromEntries(titleEntries),
+        formRecord: {
+            type: 'edit',
+            recordId: 'rec_local',
+            tableId: 'tbl_children',
+            data: {
+                ...Object.fromEntries(rows.map((row) => [row.id, row.values])),
+                fld_note: note,
+            },
+        },
+        formFieldIdsWithUnsavedChanges: [],
+        urlPrefilledFieldIds: [],
+    });
+    return { loaded, rows, note };
+}
+
+const starterLookupMask = '••••••••';
+const lookupMemberSelector = '.starter-readonly-lookup-member';
+const readStarterLookupFields = (window, form, rows, baseline) => {
+    return rows.map(({ id, title, values, masked }) => {
+        const box = form.querySelector(`textarea[data-field-id="${id}"]`);
+        const field = form.querySelector(`div[data-field-id="${id}"]`);
+        if (baseline) {
+            assert.ok(!field, 'Expected no passive Lookup on the baseline.');
+            assert.ok(
+                box?.disabled,
+                'Expected the legacy disabled Lookup textarea.'
+            );
+            assert.equal(
+                box.value,
+                masked ? starterLookupMask : JSON.stringify(values, null, 2)
+            );
+            return { id, textarea: box.value, disabled: box.disabled };
+        }
+        assert.ok(!box, 'Expected no legacy Lookup textarea.');
+        assert.ok(field, 'Expected a passive Lookup field.');
+        assert.equal(field.closest('[inert], [hidden]'), null);
+        assert.ok(
+            [...field.children].some((node) => node.textContent === title)
+        );
+        assert.equal(
+            field.querySelector(
+                'input, textarea, select, button, a, img, strong, [contenteditable], [tabindex], [role="button"]'
+            ),
+            null
+        );
+        const nodes = [...field.querySelectorAll(lookupMemberSelector)];
+        const members = nodes.map((node) => node.textContent);
+        assert.deepEqual(members, masked ? [] : values);
+        for (const node of nodes) {
+            assert.equal(node.tagName, 'P');
+            assert.equal(window.getComputedStyle(node).whiteSpace, 'pre-wrap');
+            assert.equal(node.childElementCount, 0);
+        }
+        if (masked) {
+            assert.equal(
+                field.querySelector('.starter-readonly-lookup-message')
+                    ?.textContent,
+                starterLookupMask
+            );
+            for (const value of values)
+                assert.equal(field.textContent.includes(value), false);
+        }
+        return { id, title, members, masked };
+    });
+};
+
+/** Check packed starter data and presentation without provider or write access. */
+export async function checkBrowserPlainTextLookupExample({
+    generatedDirectory,
+    happyDomModulePath,
+    baseline = false,
+}) {
+    const { Window } = await import(pathToFileURL(happyDomModulePath));
+    const html = readFileSync(join(generatedDirectory, 'index.html'), 'utf8');
+    const css = readFileSync(join(generatedDirectory, 'styles.css'), 'utf8');
+    const moduleUrl =
+        'data:text/javascript;base64,' +
+        readFileSync(join(generatedDirectory, 'main.js')).toString('base64');
+    const results = [];
+    const variants = baseline
+        ? ['exact', 'masked']
+        : ['exact', 'literal', 'masked'];
+    for (const width of [375, 1280]) {
+        for (const variant of variants) {
+            const { loaded, rows, note } =
+                starterPlainTextLookupFixture(variant);
+            const original = structuredClone(loaded.payload.formRecord);
+            const routes = [];
+            let submits = 0;
+            const window = new Window({
+                url: 'https://example.test',
+                width,
+                height: 900,
+                settings: {
+                    disableCSSFileLoading: true,
+                    disableJavaScriptFileLoading: true,
+                },
+            });
+            const { document } = window;
+            const globals = {
+                document,
+                location: window.location,
+                Node: window.Node,
+                HTMLElement: window.HTMLElement,
+                HTMLInputElement: window.HTMLInputElement,
+                HTMLSelectElement: window.HTMLSelectElement,
+                HTMLButtonElement: window.HTMLButtonElement,
+                fetch: async (input) => {
+                    const route = new URL(String(input)).searchParams.get(
+                        'route'
+                    );
+                    routes.push(route);
+                    assert.deepEqual(routes, ['fetchExtensionForEndUser']);
+                    return Response.json(loaded);
+                },
+            };
+            const previous = Object.keys(globals).map((key) => [
+                key,
+                Object.getOwnPropertyDescriptor(globalThis, key),
+            ]);
+            try {
+                document.write(
+                    html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '')
+                );
+                const style = document.createElement('style');
+                style.textContent = css;
+                document.head.append(style);
+                Object.assign(globalThis, globals);
+                await import(`${moduleUrl}#plain-lookup-${width}-${variant}`);
+                document.getElementById('api-origin').value =
+                    'https://sdk.example.test';
+                document.getElementById('share-id').value = 'share_example';
+                document.getElementById('connection-form').dispatchEvent(
+                    new window.Event('submit', {
+                        bubbles: true,
+                        cancelable: true,
+                    })
+                );
+                const noteSelector = 'input[data-field-id="fld_note"]';
+                for (
+                    let turn = 0;
+                    turn < 200 && !document.querySelector(noteSelector);
+                    turn++
+                )
+                    await new Promise((resolve) => setImmediate(resolve));
+                const draft = document.querySelector(noteSelector);
+                assert.ok(draft, 'Packed Lookup Form did not mount.');
+                const form = draft.closest('form');
+                assert.ok(form);
+                if (baseline) {
+                    const walker = document.createTreeWalker(
+                        form,
+                        window.NodeFilter.SHOW_TEXT
+                    );
+                    const expected = rows.flatMap((row) => row.values);
+                    while (walker.nextNode())
+                        assert.ok(
+                            !expected.includes(walker.currentNode.textContent),
+                            'Baseline exposed a standalone Lookup member.'
+                        );
+                }
+                form.addEventListener('submit', (event) => {
+                    event.preventDefault();
+                    submits++;
+                });
+                assert.equal(draft.value, note);
+                const fields = readStarterLookupFields(
+                    window,
+                    form,
+                    rows,
+                    baseline
+                );
+                draft.focus();
+                assert.equal(document.activeElement, draft);
+                draft.value = 'Updated delivery note.';
+                draft.dispatchEvent(
+                    new window.Event('input', { bubbles: true })
+                );
+                await new Promise((resolve) => setImmediate(resolve));
+                const editedDraft = document.querySelector(noteSelector)?.value;
+                assert.equal(editedDraft, 'Updated delivery note.');
+                assert.deepEqual(
+                    readStarterLookupFields(window, form, rows, baseline),
+                    fields
+                );
+                assert.deepEqual(loaded.payload.formRecord, original);
+                assert.deepEqual(routes, ['fetchExtensionForEndUser']);
+                assert.equal(submits, 0);
+                results.push({
+                    width,
+                    variant,
+                    fields,
+                    originalNote: note,
+                    editedDraft,
+                    originalRecordUnchanged: true,
+                    routes,
+                    submits,
+                });
+            } finally {
+                for (const [key, descriptor] of previous) {
+                    if (descriptor)
+                        Object.defineProperty(globalThis, key, descriptor);
+                    else Reflect.deleteProperty(globalThis, key);
+                }
+                await window.happyDOM.close();
+            }
+        }
+    }
+    return results;
 }
 
 export async function checkLookupConsumer({

@@ -221,6 +221,19 @@ button:disabled {
     font-size: 13px;
     font-weight: 400;
 }
+.starter-readonly-lookup-title {
+    font-size: 14px;
+    font-weight: 600;
+    margin-bottom: 6px;
+}
+.starter-readonly-lookup-member,
+.starter-readonly-lookup-message {
+    margin: 0;
+    font-size: 14px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+}
 .field-hint {
     font-size: 11px;
     color: #61718a;

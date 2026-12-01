@@ -1,0 +1,66 @@
+name: SDK 8668 browser-free Ubuntu bundle evidence
+
+on:
+  push:
+    branches: [codex/eight-8668-same-kit-ubuntu-bundles]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: sdk-8668-same-kit-ubuntu
+  cancel-in-progress: false
+
+jobs:
+  capture:
+    if: ${{ github.repository == 'miniExtensions/sdk' && github.repository_id == '1396673399' && github.event_name == 'push' && github.ref == 'refs/heads/codex/eight-8668-same-kit-ubuntu-bundles' && github.event.created == true && github.event.deleted == false && github.event.forced == false && github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.3
+      - name: Verify creation event and source
+        id: preflight
+        run: bash .github/diagnostics/sdk-8668-bundles/run.sh preflight
+      - name: Admit immutable artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/diagnostics/sdk-8668-bundles/run.sh inputs
+      - name: Prepare historical builders and pinned esbuild
+        run: bash .github/diagnostics/sdk-8668-bundles/run.sh setup
+      - name: Capture baseline and candidate emissions
+        run: |
+          for arm in baseline candidate; do
+            for lane in react18 react19; do
+              bash .github/diagnostics/sdk-8668-bundles/run.sh build "$arm" "$lane"
+            done
+          done
+      - name: Compare raw bytes and exercise resealed mutations
+        id: verify
+        run: bash .github/diagnostics/sdk-8668-bundles/run.sh verify
+      - name: Package and reread the complete evidence
+        id: pack
+        if: ${{ always() && (steps.verify.outcome == 'success' || steps.verify.outcome == 'failure') }}
+        run: bash .github/diagnostics/sdk-8668-bundles/run.sh pack
+      - name: Clean run-owned scratch
+        if: ${{ always() && steps.preflight.outcome == 'success' }}
+        run: bash .github/diagnostics/sdk-8668-bundles/run.sh cleanup
+      - name: Retain verified evidence transport
+        if: ${{ always() && steps.pack.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: sdk-8668-bundle-evidence-${{ github.run_id }}-attempt-1
+          path: ${{ runner.temp }}/sdk-8668-bundles-${{ github.run_id }}-1/transport/sdk-8668-bundles.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

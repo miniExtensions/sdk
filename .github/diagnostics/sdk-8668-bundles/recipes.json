@@ -1,0 +1,1323 @@
+{
+  "source": "63dec05aa23c2b0e0445645a6f618441e45740f7",
+  "kit": "d956ebf25bc9216d270849cb473c7640c459c6e0fd6cfb6213f5f3178777c8fc",
+  "fixture": "7bdf8643dd84108bf15423a76b60e23d65bd50376aeb5bfea3597677de310393",
+  "cases": {
+    "addressField": {
+      "script": "scripts/complete-address-browser-checks.mjs",
+      "fn": "checkCompleteAddressBrowser",
+      "scriptHash": "e91678dacf2cde59ee68ce65abc6f778bb133651645ad6de91e0f9ddda4da59e",
+      "blob": "e9a4115d716ef4dcd9cfa6227e7f1616124b53f4",
+      "prefix": ".complete-address-browser-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 6926,
+        "mode": "js",
+        "options": [
+          6953,
+          7171
+        ]
+      },
+      "receiptPath": [
+        "addressField",
+        "bundleSha256"
+      ]
+    },
+    "addressFieldCommonJS": {
+      "script": "scripts/complete-address-browser-checks.mjs",
+      "fn": "checkCompleteAddressBrowser",
+      "scriptHash": "e91678dacf2cde59ee68ce65abc6f778bb133651645ad6de91e0f9ddda4da59e",
+      "blob": "e9a4115d716ef4dcd9cfa6227e7f1616124b53f4",
+      "prefix": ".complete-address-browser-",
+      "entry": "@fixture/host.cjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.cjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 6926,
+        "mode": "js",
+        "options": [
+          6953,
+          7171
+        ]
+      },
+      "receiptPath": [
+        "addressFieldCommonJS",
+        "bundleSha256"
+      ]
+    },
+    "calendar-complete": {
+      "script": "scripts/calendar-browser-checks.mjs",
+      "fn": "prepareCalendarBrowser",
+      "scriptHash": "0e19bf463a663f84e0ef91a0ee12198b6c14d5983dc57ba3a124e3dfe5183e3b",
+      "blob": "dd5646d0051e0c49a0be409e231b0c43f04ebc82",
+      "prefix": ".calendar-browser-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 15157,
+        "mode": "js",
+        "options": [
+          15184,
+          15402
+        ]
+      },
+      "receiptPath": [
+        "calendar",
+        "completePackage",
+        "scriptSha256"
+      ]
+    },
+    "calendar-grid": {
+      "script": "scripts/calendar-browser-checks.mjs",
+      "fn": "prepareCalendarBrowser",
+      "scriptHash": "0e19bf463a663f84e0ef91a0ee12198b6c14d5983dc57ba3a124e3dfe5183e3b",
+      "blob": "dd5646d0051e0c49a0be409e231b0c43f04ebc82",
+      "prefix": ".calendar-browser-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 15157,
+        "mode": "js",
+        "options": [
+          15184,
+          15402
+        ]
+      },
+      "receiptPath": [
+        "calendar",
+        "package",
+        "scriptSha256"
+      ]
+    },
+    "canonicalRichText": {
+      "script": "scripts/canonical-rich-text-browser-checks.mjs",
+      "fn": "checkCanonicalRichTextBrowser",
+      "scriptHash": "f6fa35b7412c740838349c1786e5694b7ed4ec804698dca036503937a2baa001",
+      "blob": "84abeb099caac499c5f1f8e3dc85d46a4fd365b3",
+      "prefix": ".canonical-rich-text-native-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "absWorkingDir": ".",
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "outfile": "@fixture/proof.js",
+        "write": false,
+        "metafile": true,
+        "define": {
+          "process.env.NODE_ENV": "\"production\""
+        }
+      },
+      "projection": {
+        "end": 6203,
+        "mode": "js",
+        "options": [
+          6230,
+          6562
+        ]
+      },
+      "receiptPath": [
+        "canonicalRichText",
+        "bundleSha256"
+      ]
+    },
+    "completeAddress": {
+      "script": "scripts/complete-address-browser-checks.mjs",
+      "fn": "checkCompleteAddressBrowser",
+      "scriptHash": "e91678dacf2cde59ee68ce65abc6f778bb133651645ad6de91e0f9ddda4da59e",
+      "blob": "e9a4115d716ef4dcd9cfa6227e7f1616124b53f4",
+      "prefix": ".complete-address-browser-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 6926,
+        "mode": "js",
+        "options": [
+          6953,
+          7171
+        ]
+      },
+      "receiptPath": [
+        "completeAddress",
+        "bundleSha256"
+      ]
+    },
+    "completeAddressCommonJS": {
+      "script": "scripts/complete-address-browser-checks.mjs",
+      "fn": "checkCompleteAddressBrowser",
+      "scriptHash": "e91678dacf2cde59ee68ce65abc6f778bb133651645ad6de91e0f9ddda4da59e",
+      "blob": "e9a4115d716ef4dcd9cfa6227e7f1616124b53f4",
+      "prefix": ".complete-address-browser-",
+      "entry": "@fixture/host.cjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.cjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 6926,
+        "mode": "js",
+        "options": [
+          6953,
+          7171
+        ]
+      },
+      "receiptPath": [
+        "completeAddressCommonJS",
+        "bundleSha256"
+      ]
+    },
+    "completeCalendly": {
+      "script": "scripts/complete-calendly-browser-checks.mjs",
+      "fn": "checkCompleteCalendlyBrowser",
+      "scriptHash": "c9c47c6b9fe6b2ad193076768de2fe9bb4cfa357719ef5f9752272ecd84f3284",
+      "blob": "2918e69c4a2543bdfa83cc47cbe6c26ebd65a038",
+      "prefix": ".complete-calendly-browser-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 9154,
+        "mode": "js",
+        "options": [
+          9181,
+          9421
+        ]
+      },
+      "receiptPath": [
+        "completeCalendly",
+        "bundleSha256"
+      ]
+    },
+    "completeDate": {
+      "script": "scripts/complete-date-browser-checks.mjs",
+      "fn": "prepareCompleteDateBrowser",
+      "scriptHash": "b096460101e530d01b6527bcfe5abdeb8239d2de35f8bfa61d47f817f52a2664",
+      "blob": "06e9203ff08dd55af1ae8a69ef397842d0d3c9ae",
+      "prefix": ".complete-date-browser-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 4334,
+        "mode": "js",
+        "options": [
+          4361,
+          4579
+        ]
+      },
+      "receiptPath": [
+        "completeDate",
+        "package",
+        "scriptSha256"
+      ]
+    },
+    "completeDuration": {
+      "script": "scripts/complete-duration-browser-checks.mjs",
+      "fn": "checkCompleteDurationBrowser",
+      "scriptHash": "0fdb2d3f419360d692aa300d1b47230bc1e5d7c30d866decf6195417da27b138",
+      "blob": "2d8a0ada0328206fa7c5cfc840ac3193cf2310bc",
+      "prefix": ".complete-duration-native-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 6341,
+        "mode": "js",
+        "options": [
+          6368,
+          6608
+        ]
+      },
+      "receiptPath": [
+        "completeDuration",
+        "bundleSha256"
+      ]
+    },
+    "completeLocalizedNumeric": {
+      "script": "scripts/browser-complete-localized-numeric-checks.mjs",
+      "fn": "checkCompleteLocalizedNumericBrowser",
+      "scriptHash": "1ac435c4efd7298b29fe4c4944c830f9610f5b399ecf773d507040e35a096a37",
+      "blob": "489af18d471e997306a1bf84d4248cf7603a44e0",
+      "prefix": ".localized-numeric-native-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 10456,
+        "mode": "js",
+        "options": [
+          10483,
+          10723
+        ]
+      },
+      "receiptPath": [
+        "completeLocalizedNumeric",
+        "bundleSha256"
+      ]
+    },
+    "completeVerification": {
+      "script": "scripts/complete-verification-browser-checks.mjs",
+      "fn": "checkCompleteVerificationBrowser",
+      "scriptHash": "ddf558802722adfb895a33086f58fa17a79f6114cd35d4bfabd739d0f7d6b21d",
+      "blob": "7b075a47a9000db83357fec9cb0515cc8d87435d",
+      "prefix": ".complete-verification-browser-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 5659,
+        "mode": "js",
+        "options": [
+          5686,
+          5926
+        ]
+      },
+      "receiptPath": [
+        "completeVerification",
+        "bundleSha256"
+      ]
+    },
+    "createdTime": {
+      "script": "scripts/created-time-controlled-browser-checks.mjs",
+      "fn": "prepareCreatedTimeBrowser",
+      "scriptHash": "bfab40450a22d113baf464a75c6a9b5439871c9642c64884256f209c42c05824",
+      "blob": "ccfa85acaf32dcc3d50559194ce5da86a6a5e429",
+      "prefix": ".created-time-browser-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 10228,
+        "mode": "css"
+      },
+      "receiptPath": [
+        "createdTime",
+        "package",
+        "scriptSha256"
+      ]
+    },
+    "createdTime-style": {
+      "script": "scripts/created-time-controlled-browser-checks.mjs",
+      "fn": "prepareCreatedTimeBrowser",
+      "scriptHash": "bfab40450a22d113baf464a75c6a9b5439871c9642c64884256f209c42c05824",
+      "blob": "ccfa85acaf32dcc3d50559194ce5da86a6a5e429",
+      "prefix": ".created-time-browser-",
+      "entry": "@fixture/styles.css",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/styles.css"
+        ],
+        "bundle": true,
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 10228,
+        "mode": "css"
+      },
+      "receiptPath": [
+        "createdTime",
+        "package",
+        "cssSha256"
+      ]
+    },
+    "createdTimeDocuments-cjs": {
+      "script": "scripts/document-thumbnail-browser-checks.mjs",
+      "fn": "prepareDocumentThumbnailBrowser",
+      "scriptHash": "7f51a5cf4f596db2d680e36c34bde517a4ca941a575d070c99aec287920753e4",
+      "blob": "251df0417837cc5c14011ee5bc408572277d7f9c",
+      "prefix": ".document-thumbnail-browser-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 7791,
+        "mode": "js",
+        "options": [
+          7819,
+          8037
+        ]
+      },
+      "receiptPath": [
+        "createdTimeDocuments",
+        "profiles",
+        "1",
+        "package",
+        "scriptSha256"
+      ]
+    },
+    "createdTimeDocuments-esm": {
+      "script": "scripts/document-thumbnail-browser-checks.mjs",
+      "fn": "prepareDocumentThumbnailBrowser",
+      "scriptHash": "7f51a5cf4f596db2d680e36c34bde517a4ca941a575d070c99aec287920753e4",
+      "blob": "251df0417837cc5c14011ee5bc408572277d7f9c",
+      "prefix": ".document-thumbnail-browser-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 7791,
+        "mode": "js",
+        "options": [
+          7819,
+          8037
+        ]
+      },
+      "receiptPath": [
+        "createdTimeDocuments",
+        "profiles",
+        "0",
+        "package",
+        "scriptSha256"
+      ]
+    },
+    "formCaptcha": {
+      "script": "scripts/form-captcha-browser-checks.mjs",
+      "fn": "checkFormCaptchaBrowser",
+      "scriptHash": "fb70d4a57e9ce4e63cdd5a2ea84a577ffe8c41d78037808220b0f37dad06990c",
+      "blob": "42393212bae2d35a1f392da9d0834e978629bf3f",
+      "prefix": ".form-captcha-browser-",
+      "entry": "@fixture/proof.mjs",
+      "options": {
+        "entryPoints": [
+          "@fixture/proof.mjs"
+        ],
+        "absWorkingDir": ".",
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true,
+        "logLevel": "silent"
+      },
+      "projection": {
+        "end": 1968,
+        "mode": "js",
+        "options": [
+          1995,
+          2245
+        ]
+      },
+      "receiptPath": [
+        "formCaptcha",
+        "bundleSha256"
+      ]
+    },
+    "formRecordActions": {
+      "script": "scripts/form-record-actions-browser-checks.mjs",
+      "fn": "checkFormRecordActionsBrowser",
+      "scriptHash": "229bfb6a3bb544903cca1c6ef170e58ab41247a5e2ee100d3df857252c5203cd",
+      "blob": "a5ac4fb8c1f560851016b037ec92e4d7a2733d64",
+      "prefix": ".form-record-actions-browser-",
+      "entry": "@fixture/proof.mjs",
+      "options": {
+        "entryPoints": [
+          "@fixture/proof.mjs"
+        ],
+        "absWorkingDir": ".",
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 18591,
+        "mode": "js",
+        "options": [
+          18618,
+          18836
+        ]
+      },
+      "receiptPath": [
+        "formRecordActions",
+        "bundleSha256"
+      ]
+    },
+    "formSubmit": {
+      "script": "scripts/form-submit-browser-checks.mjs",
+      "fn": "checkFormSubmitBrowser",
+      "scriptHash": "58d9d8254e0fe8bb371936d247b7bd53e0d4c068d09bff72a5f1d023b74782a3",
+      "blob": "f0c19ef281d2b2c974e98637f98524f33de20a51",
+      "prefix": ".form-submit-browser-",
+      "entry": "@fixture/proof.mjs",
+      "options": {
+        "entryPoints": [
+          "@fixture/proof.mjs"
+        ],
+        "absWorkingDir": ".",
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true,
+        "logLevel": "silent"
+      },
+      "projection": {
+        "end": 1772,
+        "mode": "js",
+        "options": [
+          1799,
+          2049
+        ]
+      },
+      "receiptPath": [
+        "formSubmit",
+        "bundleSha256"
+      ]
+    },
+    "formTracking": {
+      "script": "scripts/form-tracking-browser-checks.mjs",
+      "fn": "checkFormTrackingBrowser",
+      "scriptHash": "ca802f83dfeba1e0b07e45d899a30b65847cae9955be381db26c7890894393f1",
+      "blob": "f735c8bdb19bbd79673e98a25043d7df9ed1ce22",
+      "prefix": ".tracking-browser-",
+      "entry": "@fixture/proof.mjs",
+      "options": {
+        "entryPoints": [
+          "@fixture/proof.mjs"
+        ],
+        "absWorkingDir": ".",
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true,
+        "logLevel": "silent"
+      },
+      "projection": {
+        "end": 2452,
+        "mode": "js",
+        "options": [
+          2479,
+          2729
+        ]
+      },
+      "receiptPath": [
+        "formTracking",
+        "bundleSha256"
+      ]
+    },
+    "lastModifiedTime": {
+      "script": "scripts/created-time-controlled-browser-checks.mjs",
+      "fn": "prepareCreatedTimeBrowser",
+      "scriptHash": "bfab40450a22d113baf464a75c6a9b5439871c9642c64884256f209c42c05824",
+      "blob": "ccfa85acaf32dcc3d50559194ce5da86a6a5e429",
+      "prefix": ".created-time-browser-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 10228,
+        "mode": "css"
+      },
+      "receiptPath": [
+        "lastModifiedTime",
+        "package",
+        "scriptSha256"
+      ]
+    },
+    "lastModifiedTime-style": {
+      "script": "scripts/created-time-controlled-browser-checks.mjs",
+      "fn": "prepareCreatedTimeBrowser",
+      "scriptHash": "bfab40450a22d113baf464a75c6a9b5439871c9642c64884256f209c42c05824",
+      "blob": "ccfa85acaf32dcc3d50559194ce5da86a6a5e429",
+      "prefix": ".created-time-browser-",
+      "entry": "@fixture/styles.css",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/styles.css"
+        ],
+        "bundle": true,
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 10228,
+        "mode": "css"
+      },
+      "receiptPath": [
+        "lastModifiedTime",
+        "package",
+        "cssSha256"
+      ]
+    },
+    "lastModifiedTimeDocuments-cjs": {
+      "script": "scripts/document-thumbnail-browser-checks.mjs",
+      "fn": "prepareDocumentThumbnailBrowser",
+      "scriptHash": "7f51a5cf4f596db2d680e36c34bde517a4ca941a575d070c99aec287920753e4",
+      "blob": "251df0417837cc5c14011ee5bc408572277d7f9c",
+      "prefix": ".document-thumbnail-browser-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 7791,
+        "mode": "js",
+        "options": [
+          7819,
+          8037
+        ]
+      },
+      "receiptPath": [
+        "lastModifiedTimeDocuments",
+        "profiles",
+        "1",
+        "package",
+        "scriptSha256"
+      ]
+    },
+    "lastModifiedTimeDocuments-esm": {
+      "script": "scripts/document-thumbnail-browser-checks.mjs",
+      "fn": "prepareDocumentThumbnailBrowser",
+      "scriptHash": "7f51a5cf4f596db2d680e36c34bde517a4ca941a575d070c99aec287920753e4",
+      "blob": "251df0417837cc5c14011ee5bc408572277d7f9c",
+      "prefix": ".document-thumbnail-browser-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 7791,
+        "mode": "js",
+        "options": [
+          7819,
+          8037
+        ]
+      },
+      "receiptPath": [
+        "lastModifiedTimeDocuments",
+        "profiles",
+        "0",
+        "package",
+        "scriptSha256"
+      ]
+    },
+    "radioInput": {
+      "script": "scripts/browser-radio-input-checks.mjs",
+      "fn": "checkRadioInputBrowser",
+      "scriptHash": "18209798f49049c390b193628ae92742c0b43007d0151d6134f8726566e44679",
+      "blob": "88254239d3e42b3dde037801b14a36fc756a3665",
+      "prefix": ".radio-input-native-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 4660,
+        "mode": "js",
+        "options": [
+          4687,
+          4927
+        ]
+      },
+      "receiptPath": [
+        "radioInput",
+        "bundleSha256"
+      ]
+    },
+    "recordComments": {
+      "script": "scripts/complete-record-comments-browser-checks.mjs",
+      "fn": "checkRecordCommentsBrowser",
+      "scriptHash": "15190639b3accdc1cafac865c98c283493a081047b3087ed9c2df13bcce10314",
+      "blob": "977814db75730609102ea66660ee71a2d4cb7177",
+      "prefix": ".record-comments-browser-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 6872,
+        "mode": "js",
+        "options": [
+          6899,
+          7139
+        ]
+      },
+      "receiptPath": [
+        "recordComments",
+        "bundleSha256"
+      ]
+    },
+    "searchGate": {
+      "script": "scripts/search-gate-browser-checks.mjs",
+      "fn": "checkSearchGateBrowser",
+      "scriptHash": "93ab3754320c2739c7d8fbe03aaaf2c766a37de66a0c853de23b0098fba7b5eb",
+      "blob": "cb9fe870b3f6a165006168090e3508d052eb73b8",
+      "prefix": ".search-gate-browser-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 3985,
+        "mode": "js",
+        "options": [
+          4012,
+          4252
+        ]
+      },
+      "receiptPath": [
+        "searchGate",
+        "bundleSha256"
+      ]
+    },
+    "signaturecjs": {
+      "script": "scripts/signature-browser-checks.mjs",
+      "fn": "checkSignatureBrowser",
+      "scriptHash": "8a3a4f97beb22961dc03b237f874a7437a9db131c16f58aabed170d939f045ce",
+      "blob": "29e6e89b6febaca0464f7a32cb6f2a3f16320600",
+      "prefix": ".signature-browser-",
+      "entry": "@fixture/host.cjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.cjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 18237,
+        "mode": "js",
+        "options": [
+          18265,
+          18487
+        ],
+        "preinstalledSignature": [
+          16305,
+          17196
+        ]
+      },
+      "receiptPath": [
+        "signaturecjs",
+        "bundleSha256"
+      ]
+    },
+    "signatureesm": {
+      "script": "scripts/signature-browser-checks.mjs",
+      "fn": "checkSignatureBrowser",
+      "scriptHash": "8a3a4f97beb22961dc03b237f874a7437a9db131c16f58aabed170d939f045ce",
+      "blob": "29e6e89b6febaca0464f7a32cb6f2a3f16320600",
+      "prefix": ".signature-browser-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 18237,
+        "mode": "js",
+        "options": [
+          18265,
+          18487
+        ],
+        "preinstalledSignature": [
+          16305,
+          17196
+        ]
+      },
+      "receiptPath": [
+        "signatureesm",
+        "bundleSha256"
+      ]
+    },
+    "textareaInput": {
+      "script": "scripts/browser-textarea-input-checks.mjs",
+      "fn": "checkTextareaInputBrowser",
+      "scriptHash": "8ad1b5e441b26d3a2224bc74c5efb705b01ec2b337b71f010ea8d2f03ec122a9",
+      "blob": "f99bf098247dcbff296192ad0aef5bc624b8a40d",
+      "prefix": ".textarea-input-",
+      "entry": "@fixture/host.mjs",
+      "options": {
+        "absWorkingDir": ".",
+        "entryPoints": [
+          "@fixture/host.mjs"
+        ],
+        "bundle": true,
+        "platform": "browser",
+        "format": "esm",
+        "write": false,
+        "metafile": true
+      },
+      "projection": {
+        "end": 2958,
+        "mode": "js",
+        "options": [
+          2985,
+          3203
+        ]
+      },
+      "receiptPath": [
+        "textareaInput",
+        "bundleSha256"
+      ]
+    }
+  },
+  "lanes": {
+    "react18": {
+      "lock": "8301af582043c23a4a930bda070e9cd0b1bf619a42dbbebacf883637764f6ee6",
+      "outputs": {
+        "addressField": {
+          "normalized": "0c2961a5bc6a004f70ec66d19bc4828644a6107a8de7d242165a3016f2ea2627",
+          "bytes": 9711928,
+          "inputCount": 1222,
+          "inputSet": "eeeab1352d218bde70c9f1177c096eec8b35a676d985d27422177f3b8aa64907"
+        },
+        "addressFieldCommonJS": {
+          "normalized": "fff54c29ca718922fb6ffddd86ce7bedf4b39cec2b603881cb3812bd4b2683a5",
+          "bytes": 15617661,
+          "inputCount": 1223,
+          "inputSet": "cc1d311d54f159ccf536d10359152658284bc4aee4f0f899cf8c9fd96f0e1526"
+        },
+        "calendar-complete": {
+          "normalized": "ba60e6bde10a8a8b7dfb456085235879cb432d8492815229720ed2635b227651",
+          "bytes": 8039926,
+          "inputCount": 893,
+          "inputSet": "5da9efe9fa48c17cf194f1b42c864245a3a22a983669b28eb55448eee32a97a8"
+        },
+        "calendar-grid": {
+          "normalized": "b8e7dbe4f8fd1f615926d6a447e8e2e715d8230a4c5d5a6535e314a6329fb958",
+          "bytes": 7825812,
+          "inputCount": 893,
+          "inputSet": "e4fcbd62e2df8e7fa09ba676fa16bd5b7af9910c359641c55db93155a6f4c953"
+        },
+        "canonicalRichText": {
+          "normalized": "bfdd8c3bc067a447b60a8147b4e0c523aaf53a4e73945e53a8e3a963020cb432",
+          "bytes": 8856338,
+          "inputCount": 1215,
+          "inputSet": "876152b217b1663e899e51ea54d276b7c23c787abd6f562a9c5cae8472994ba7"
+        },
+        "completeAddress": {
+          "normalized": "58a219c2dffc4242fbda6cc79f32048721a8e5f7ed130f2a4633f2a75e24efc6",
+          "bytes": 9711974,
+          "inputCount": 1222,
+          "inputSet": "e3b03e44c0fc2caf8821d07f4224e1c222f1f90d7ae914fc3db5c6126f03b087"
+        },
+        "completeAddressCommonJS": {
+          "normalized": "553bb0baa5af116ceaf39058a5ed1fed9ceaef359dc54132a4e817dfb8132987",
+          "bytes": 15617677,
+          "inputCount": 1223,
+          "inputSet": "4f13522cf85af270329ac619377828e9f399836c01e7a4d74204f2458411f733"
+        },
+        "completeCalendly": {
+          "normalized": "96f62db3cbeb08f40e8370bdf5ae98a1e96fb507f6bf6c9463691dd88dca17f8",
+          "bytes": 9721682,
+          "inputCount": 1222,
+          "inputSet": "b7b48b38b855b8ed2daf5b4fe60113314ec5a6f848061bd4579c30cac04b1d48"
+        },
+        "completeDate": {
+          "normalized": "7c1fd828e74f6248bd75a98ec9e4d97a3a1edb2bf6682dfe20a5043d9255c774",
+          "bytes": 2783522,
+          "inputCount": 27,
+          "inputSet": "c57dbea7ce634ec04c66383bd407928a1b6a0249ddd95e5ed9b79dfd9b5e49fe"
+        },
+        "completeDuration": {
+          "normalized": "89f3ac750fb4bb26f0dd321a3b23f83db8c5420142f2a1ccbdf8a87fbe306bbb",
+          "bytes": 9763102,
+          "inputCount": 1230,
+          "inputSet": "21d3ecbca9fb9699d1df9b525aba8ee91d380fa247645d11373c6aee1292b06f"
+        },
+        "completeLocalizedNumeric": {
+          "normalized": "7941eb82af0fda41f6e30fb3f7ab496cb357e6a8533b0b5a0f2ca6b6ca328c6a",
+          "bytes": 9756663,
+          "inputCount": 1222,
+          "inputSet": "5a0d70cbaaa65867c5b990e49039313c8a42b6415cac1e9e344f40de74f60baa"
+        },
+        "completeVerification": {
+          "normalized": "6bf1ab9faf395fae37b1b7c36c63c3b60c2e87795f234da2c728e77c52908a07",
+          "bytes": 9715436,
+          "inputCount": 1222,
+          "inputSet": "d7259df405f478b5fbd1291f5216a8408501a2e147581555263d2b3d8b0ec05e"
+        },
+        "createdTime": {
+          "normalized": "f9a602d2acdb0558c5f91e0d769fa2c0d7e4c1d4518e77ad4c1e0bff03f3ad3b",
+          "bytes": 10108379,
+          "inputCount": 1279,
+          "inputSet": "453be2fec95e4fcdd84d0eb9207fdf2329d23e681bba017db05f4fabae849b87"
+        },
+        "createdTime-style": {
+          "normalized": "5e12eda1e593b1e012720306e5de5d989fd0a32ffb6ca25e6ea89a8001df668a",
+          "bytes": 70590,
+          "inputCount": 10,
+          "inputSet": "be836bd8c891ffd3c3d09b8ee40e752efe2e42128a0309426ccaa3398d97dba7"
+        },
+        "createdTimeDocuments-cjs": {
+          "normalized": "48028ab08f45cbaae12b2bf8adf939e102b4bc443f63ad66d7610f2fc28a98bf",
+          "bytes": 15625826,
+          "inputCount": 1223,
+          "inputSet": "feb2f0c815ce4ef853ce4c0a3bca1288a5b8da51e133a209f39272eb9f011dc4"
+        },
+        "createdTimeDocuments-esm": {
+          "normalized": "94aa339299e93630182a12078f56251aecfccf42387781f8070da10d8c8de3d5",
+          "bytes": 9724316,
+          "inputCount": 1222,
+          "inputSet": "af1cb3bf918abab555c8b4c438ed8dd8e6286b518388d3be6402bbce17c82b91"
+        },
+        "formCaptcha": {
+          "normalized": "b5bb673a8c3067f20811276fe81a803f52c8badd641eaff17f2e794fd82eb499",
+          "bytes": 9721709,
+          "inputCount": 1222,
+          "inputSet": "040f94676fc8bc935f672562228fb103ea8f45a6cfee0d89a01992b1f1feddad"
+        },
+        "formRecordActions": {
+          "normalized": "6ffb37b575143508e8e6d0258273fc64f2bdbb74f56def909b085c2e2b42e23c",
+          "bytes": 9729883,
+          "inputCount": 1279,
+          "inputSet": "f83814613333ec4f72a3beba0e34b101db1c2cb3dc813ca1812bd64a6c8418ec"
+        },
+        "formSubmit": {
+          "normalized": "afca267d93c3022bc157a05d7c37d4ed3ac2ef49f83dca12462d1abedc6fd04a",
+          "bytes": 9707243,
+          "inputCount": 1222,
+          "inputSet": "b684184d644e152809c8c2a262a27d5558bd036f72bad94daaafba560f8db888"
+        },
+        "formTracking": {
+          "normalized": "f84589b989d3c5880ac41f7995746e2f4e672f36b18a5ed62684bd6b2e34c740",
+          "bytes": 9714654,
+          "inputCount": 1279,
+          "inputSet": "bd29cafa4c8f195535b93416ddb02ff68e95b0fe41b4c44f157ec702a814410d"
+        },
+        "lastModifiedTime": {
+          "normalized": "c741024bfee7e84382dd76dbc2f17a387395c3371b260e0ba1f0154669197d92",
+          "bytes": 10108924,
+          "inputCount": 1279,
+          "inputSet": "3f3330fe0315010ea455a29bd7f3d95e7d906521dc497a7580777f7834edb523"
+        },
+        "lastModifiedTime-style": {
+          "normalized": "5e12eda1e593b1e012720306e5de5d989fd0a32ffb6ca25e6ea89a8001df668a",
+          "bytes": 70590,
+          "inputCount": 10,
+          "inputSet": "be836bd8c891ffd3c3d09b8ee40e752efe2e42128a0309426ccaa3398d97dba7"
+        },
+        "lastModifiedTimeDocuments-cjs": {
+          "normalized": "252f09b32b19ece732f2ab0ca8b6c873d3978eade2c8c601efccc871e6f39df6",
+          "bytes": 15625863,
+          "inputCount": 1223,
+          "inputSet": "37ee201f0fe7fe1d74273523509ed287a492dc5e6f968f5159e58bf9ec4ef5de"
+        },
+        "lastModifiedTimeDocuments-esm": {
+          "normalized": "0845b9a3bdb0fd5815d0fb69431d0d85c34db73d7bfb9b5fdc59ffd62f8a5085",
+          "bytes": 9724754,
+          "inputCount": 1222,
+          "inputSet": "cb0749bb32a960e8ac96725e4a9846e8dbd2061e4e7ceb8e6b41cfbcab5a37fe"
+        },
+        "radioInput": {
+          "normalized": "e3407989cd0fc55cd85e7e63312bf7d66ac076f0672833072d20a2e48aa00ca2",
+          "bytes": 9710034,
+          "inputCount": 1222,
+          "inputSet": "bf04124378f4aa01ae8d992df3f2a4a1b6d277537e6990c19dc7d9e98c9b2d25"
+        },
+        "recordComments": {
+          "normalized": "373a4fa764cb0b01f20d476dddc2b425abcc6185c776342a81ea4ef11c89b25d",
+          "bytes": 9753866,
+          "inputCount": 1342,
+          "inputSet": "19791a3e52ce941cbddf00a17ee7ae38042b747eaff5fbbb45e55a2c7197f5cd"
+        },
+        "searchGate": {
+          "normalized": "a0e3aaacd536558e1aa899077b8e060cecab69f95ae9c03b6ae9c8faca22a32f",
+          "bytes": 9738917,
+          "inputCount": 1302,
+          "inputSet": "78315c490362ad998fc3b1a12efd7759782e2110fa1b2e89fa64d6ff196a9d16"
+        },
+        "signaturecjs": {
+          "normalized": "c4e797156d551321e5041e26abf7afb82d79f8d8f75333ae1c4c04f1f3198801",
+          "bytes": 15624124,
+          "inputCount": 1224,
+          "inputSet": "b0939174810f177119239febe8a22de5355350b6ca54e92f4f0d463290cf290d"
+        },
+        "signatureesm": {
+          "normalized": "453760572492df011b1d6e6b67be68d495b438e0cb88747d65c2349ef2bf68ee",
+          "bytes": 9730856,
+          "inputCount": 1223,
+          "inputSet": "6dc2506c548116fd8810fdca3a0cf65f1ec70b6dd1cddda72f78e7fb9959e0e3"
+        },
+        "textareaInput": {
+          "normalized": "51f815e66d03c579e60646a0ecbc3395453aea07ecbeeea5f9c9247f36ed4b81",
+          "bytes": 9708415,
+          "inputCount": 1222,
+          "inputSet": "488a4b8d9dffff8953b569551c6526f19673d6805c4670efde1d4e3a5bad7686"
+        }
+      }
+    },
+    "react19": {
+      "lock": "ece0c81482b7f403003c7d5f0a6553f0f2a5c17bdf5e35f6f206653f4208d7aa",
+      "outputs": {
+        "addressField": {
+          "normalized": "2a97c8498d4a2de6f1c33d7f183671febc94d063c33d00a73d3e4b6090247be9",
+          "bytes": 9744275,
+          "inputCount": 1223,
+          "inputSet": "7baf799f2a0f8ac9f5ab3cc20342f6846cd6653d14ec9d1c04ce9e9f279e08e8"
+        },
+        "addressFieldCommonJS": {
+          "normalized": "9284db72dcb7331197558e3d00053ff5b684e1b5352c438b99d52bb4083f33c4",
+          "bytes": 15650064,
+          "inputCount": 1224,
+          "inputSet": "19e9397c1bf61d1f821e79b0b2d261a2e7bb85fde928cccfd9bc604c07faf04f"
+        },
+        "calendar-complete": {
+          "normalized": "dbdf588eea4e82d2023593cb16e4c01374ae4c5af39f230155dc191980f460d9",
+          "bytes": 8096826,
+          "inputCount": 894,
+          "inputSet": "a0be659aab16566a0a0b8e9bb5dad2b9ee3f8d99049098e1487112c1bdd8386e"
+        },
+        "calendar-grid": {
+          "normalized": "9c581d2384ed27ad5807ddbc41504f5d8cc32fd006b2e831b78126b31a02d692",
+          "bytes": 7882711,
+          "inputCount": 894,
+          "inputSet": "4ad688cdbd126b4cb2704e363c72f24cbba1f8284ccd3d242f465bb15d5319a8"
+        },
+        "canonicalRichText": {
+          "normalized": "c3d585df7c6483ea53acaf0b3cfb01b582bc2814dddfc26847bfade9c02c8163",
+          "bytes": 9178154,
+          "inputCount": 1216,
+          "inputSet": "3b2269588ce488e48b476e97671e88906e6fd89795f6edad51b81935f8349ffc"
+        },
+        "completeAddress": {
+          "normalized": "8b4745db6973ab38d96547a69f488f87792fc65f3cd09348e1ca2a96cb098909",
+          "bytes": 9744321,
+          "inputCount": 1223,
+          "inputSet": "50186e80efa94880bf05d1c047c817c830ceb11800897f7630db3ade2e90eac8"
+        },
+        "completeAddressCommonJS": {
+          "normalized": "985dd2d77ee4312c482c652e9fe9bb1e9c42a526ac6c7598f65b13ed4f8b645a",
+          "bytes": 15650080,
+          "inputCount": 1224,
+          "inputSet": "7cba0b0bff8883eb9ccb21d52d37239daecc6da867484ac9459161b8a21b14ee"
+        },
+        "completeCalendly": {
+          "normalized": "4698ee5d52cd2b04038a2295e6e181e9a73c2ff8cfc75ac15fb20bbd0cc449cb",
+          "bytes": 9754026,
+          "inputCount": 1223,
+          "inputSet": "5330e152fe3cc417fd67eb9deb6ce15ab238090985014a4ff66a06470bbbd26a"
+        },
+        "completeDate": {
+          "normalized": "d1bdb43f6c7241cdfc0763917c6930ca42e96c1021290f271abc00359b8c8a26",
+          "bytes": 2816125,
+          "inputCount": 28,
+          "inputSet": "f14951b9bad7300ac9fb7449259c7fc238f631de22cf0e8a4a394ed6cce39012"
+        },
+        "completeDuration": {
+          "normalized": "47e361e1a8fb0371ef62ded6e560416fc34bc8299d63e297aed9d1f48d6813c0",
+          "bytes": 9795446,
+          "inputCount": 1231,
+          "inputSet": "5070fbe3a17042f44c2703f9e9609ffbacd9ce783fa51abaafac7e9d66e80508"
+        },
+        "completeLocalizedNumeric": {
+          "normalized": "7e4b1837de2532d9574be6fbba65c3f6f867ec9d072730e22fa763431aaffab1",
+          "bytes": 9789007,
+          "inputCount": 1223,
+          "inputSet": "05072463baa358bdb42e19e3f7811b2dfbca7c9d27da87f5ebff1c96c55bc758"
+        },
+        "completeVerification": {
+          "normalized": "97fb5b1f12aac2933b821ae130cd3b260063c3c3ed15cccde20633cdb9a6fbff",
+          "bytes": 9747780,
+          "inputCount": 1223,
+          "inputSet": "044f54bd6e30536c9012745a4d74e6ebec96d89601f6a1db0e7103e5aff20dc9"
+        },
+        "createdTime": {
+          "normalized": "d9203e6ee499678fb5b8bb5e592554dbe6d5b4dd4d705c0d67d567a3311d813c",
+          "bytes": 10140706,
+          "inputCount": 1280,
+          "inputSet": "a94d72ac6361544ef19cf8b9028624def28832fc16460446c5620c6927f4d80e"
+        },
+        "createdTime-style": {
+          "normalized": "5e12eda1e593b1e012720306e5de5d989fd0a32ffb6ca25e6ea89a8001df668a",
+          "bytes": 70590,
+          "inputCount": 10,
+          "inputSet": "be836bd8c891ffd3c3d09b8ee40e752efe2e42128a0309426ccaa3398d97dba7"
+        },
+        "createdTimeDocuments-cjs": {
+          "normalized": "034c1b116b59903ff2c373271ec07279526011291dd28bf3660e6dcde3c5f593",
+          "bytes": 15658224,
+          "inputCount": 1224,
+          "inputSet": "72cdc5ac59eb9a16a45e6007ce1e954d0f1187a07af95de76f544dc70793c20d"
+        },
+        "createdTimeDocuments-esm": {
+          "normalized": "8830be70b508024788c034d5bc2749355e3b851ff742f5f9b1880c79ed7acd3a",
+          "bytes": 9756662,
+          "inputCount": 1223,
+          "inputSet": "04c5e623aef8e8e843e5283ce3ddf5d4599ee66bcd4d78c460f20f76af483af2"
+        },
+        "formCaptcha": {
+          "normalized": "92027f7cfb478801824eab9c813d5c5be95008ca452f5843780e0e21950ec461",
+          "bytes": 9754069,
+          "inputCount": 1223,
+          "inputSet": "3e4e4d4186c947219727cc4f34053ac70829dfeaa2fe7cb044294653047fdaac"
+        },
+        "formRecordActions": {
+          "normalized": "f4290f2dfd6d415c392db60d6021e061e7b3f2959137534d75f480f0778c1bc7",
+          "bytes": 9762183,
+          "inputCount": 1280,
+          "inputSet": "84098e465210408866dc16cf0138bd760228067afb243839c3dcc32126b00352"
+        },
+        "formSubmit": {
+          "normalized": "eb4ce2fd2de3cdf54024f90fa6ef68c72dce8fab30d5ead3517d74ebebe27a83",
+          "bytes": 9739600,
+          "inputCount": 1223,
+          "inputSet": "7f5d6a8acde5c62acf6ada1bb9e5555d617fecf4f18252770b97498175a50ceb"
+        },
+        "formTracking": {
+          "normalized": "27a0ade9d47beb42c5c9caccdccad30dff39b1359f1a936af01a756b90e86888",
+          "bytes": 9747011,
+          "inputCount": 1280,
+          "inputSet": "b76ec19c37f471301ae48a1826d7b159db6ca632e1c381eb5e20f2e6a655ecda"
+        },
+        "lastModifiedTime": {
+          "normalized": "b82952f84e4fb8d6812c8e48d031312aa80854f0e503ab1d97708923287c74b3",
+          "bytes": 10141251,
+          "inputCount": 1280,
+          "inputSet": "7ba5e7d0425e544a7f356178b2d8127f54abdad2a56a6d3f879a1f1049456821"
+        },
+        "lastModifiedTime-style": {
+          "normalized": "5e12eda1e593b1e012720306e5de5d989fd0a32ffb6ca25e6ea89a8001df668a",
+          "bytes": 70590,
+          "inputCount": 10,
+          "inputSet": "be836bd8c891ffd3c3d09b8ee40e752efe2e42128a0309426ccaa3398d97dba7"
+        },
+        "lastModifiedTimeDocuments-cjs": {
+          "normalized": "6523e94708578ec0a72c3322e2457e892914baa0e0e6f2c29b728ec2995ef568",
+          "bytes": 15658261,
+          "inputCount": 1224,
+          "inputSet": "50c7ac09036e83cfa1caf71e5a0c2a5ee0fd3b8501417c962039fa60f7b677ae"
+        },
+        "lastModifiedTimeDocuments-esm": {
+          "normalized": "017f1351c36a6f85daad3b70df1a675ff9f730966ab350f3958f012fcda7c5f1",
+          "bytes": 9757100,
+          "inputCount": 1223,
+          "inputSet": "33a1609c59b78a09588b4afb5ae22fb14aac266fdf04207ff9e5435523653282"
+        },
+        "radioInput": {
+          "normalized": "0d5e40dc60c07024c240215fa6938a8a076a6f2fe857dc102575c1cbfeb86b78",
+          "bytes": 9742388,
+          "inputCount": 1223,
+          "inputSet": "d76cfd5c935c4a02dbf33cc74790b4a188e73061fe2927f595e0671bac2ac636"
+        },
+        "recordComments": {
+          "normalized": "60ff6d7595ff3f5719fd83c64f79e86d4ca77f4bc58456e4e01905bbc1d33b4c",
+          "bytes": 9786207,
+          "inputCount": 1343,
+          "inputSet": "3b56e1a2e4da84d8b06beb1800a09a1cb6ddfa2675040400b8e675352c2074fe"
+        },
+        "searchGate": {
+          "normalized": "96b66b012a2bf8878b0fc6abd0ad074e5a191025e84263690710b8c804c71334",
+          "bytes": 9771274,
+          "inputCount": 1303,
+          "inputSet": "780030b347ad9f333de0894a2f026c07afcb07a83a21414e27043567b074d976"
+        },
+        "signaturecjs": {
+          "normalized": "4759ffa102ca8501efcd2b4e2567b01b23f3a2316044d2e192eaa1623fb960f3",
+          "bytes": 15648769,
+          "inputCount": 1224,
+          "inputSet": "ff99babb7f8fa34357e10dc04069683bf2b8f34b7eb878ed780258b7901d39db"
+        },
+        "signatureesm": {
+          "normalized": "1d39f0be101b934c440ff7925f01558387a3da80ca6f93d8a7c6b57710489192",
+          "bytes": 9756209,
+          "inputCount": 1223,
+          "inputSet": "e69fb712f8a9ba99a9aec57fd462c2074a76f3982db05ee7dabae39c8b515333"
+        },
+        "textareaInput": {
+          "normalized": "d101820573ee7e11078745e6c8b352ea1281d98b2d63b358efe51138a433d436",
+          "bytes": 9740718,
+          "inputCount": 1223,
+          "inputSet": "028502b0b922cb6b5372a5f1991c803ffbb8b4a51384a331f528257374e1678d"
+        }
+      }
+    }
+  }
+}

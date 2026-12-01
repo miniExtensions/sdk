@@ -192,6 +192,7 @@ export function CompleteFormCompletion(
         start: projection.duration,
         onComplete: () => {
             const action = projection.action;
+            if (action === 'none') return;
             void dispatch(
                 action === 'close'
                     ? 'close'

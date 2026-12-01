@@ -116,20 +116,17 @@ export function CompleteReadOnlyTextField(
 export function ReadOnlyEmailTextField(
     props: CompleteReadOnlyTextFieldProps
 ): ReactElement {
-    return renderReadOnlyTextField(props, true);
+    return renderReadOnlyTextField(props);
 }
 
-function renderReadOnlyTextField(
-    {
-        value,
-        language,
-        textSize,
-        layout,
-        className,
-        emptyLabel,
-    }: CompleteReadOnlyTextFieldProps,
-    encodeEmailRecipient = false
-): ReactElement {
+function renderReadOnlyTextField({
+    value,
+    language,
+    textSize,
+    layout,
+    className,
+    emptyLabel,
+}: CompleteReadOnlyTextFieldProps): ReactElement {
     const layoutAttributes =
         layout === undefined ? {} : { 'data-layout': layout };
     return createElement(LiteralText, {
@@ -179,7 +176,6 @@ function renderReadOnlyTextField(
                     // A generated recipient is data. An authored mailto URI
                     // already has its own structure and escaping.
                     const href =
-                        encodeEmailRecipient &&
                         token.t === 'email' &&
                         link.formattedHref === `mailto:${link.formatted}`
                             ? `mailto:${link.formatted.replace(/[%/?#[\]&;=]/g, encodeURIComponent)}`

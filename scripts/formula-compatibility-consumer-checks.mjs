@@ -7,10 +7,22 @@ export const formulaCompatibilityTypedConsumer = `
 import formulaHostMoment from 'host-moment';
 import {
     FormulaRunner as HostedFormulaRunner, Interpreter as HostedInterpreter,
+    extractIdentifiersFromFormula as extractHostedIdentifiers,
     Identifier as HostedIdentifier, type FormulaInterpreterOptions as HostedInterpreterOptions,
     type FormulaDateRuntime as HostedDateRuntime, type FormulaDateValue as HostedDateValue,
     type FormulaFieldReferenceResolution as HostedFieldResolution,
 } from '@miniextensions/sdk/formulas';
+const formulaHostSchema=[{id:'fldPrice',name:'Price'}] as const;
+const formulaHostIdentifiers:string[]=extractHostedIdentifiers('Price*Quantity', formulaHostSchema);
+const formulaHostMapped:string[][]=['Price','Net-Price'].map(extractHostedIdentifiers);
+const formulaHostWithoutSchema:string[]=extractHostedIdentifiers('Net-Price', undefined);
+const extractWithOptionalSchema=(schema:typeof formulaHostSchema | undefined):string[]=>
+    extractHostedIdentifiers('Price*Quantity',schema);
+const forwardLegacyExtraction=(...args:Parameters<typeof extractHostedIdentifiers>)=>extractHostedIdentifiers(...args);
+const formulaHostForwarded:string[]=forwardLegacyExtraction('Price');
+void [formulaHostIdentifiers,formulaHostMapped,formulaHostWithoutSchema,extractWithOptionalSchema,formulaHostForwarded];
+// @ts-expect-error the incidental callback index is not a schema argument
+extractHostedIdentifiers('Price', 0);
 const formulaHostDateRuntime:HostedDateRuntime=formulaHostMoment;
 const formulaHostDateValue:HostedDateValue=formulaHostMoment.utc('2026-05-04');
 const formulaHostField:HostedFieldResolution={nativeValue:3,toPrimitive:()=>3};
@@ -86,6 +98,318 @@ export function checkFormulaDatePrecision({ FormulaRunner }, receipt = {}) {
     }
 }
 
+/** The public schema and runner must pick the same dependencies. */
+export function checkSchemaAwareFormulaArithmetic(formulas, forms, ui) {
+    const {
+        FormulaRunner,
+        extractIdentifiersFromExpr,
+        extractIdentifiersFromFormula,
+    } = formulas;
+    assert.deepEqual(
+        ['Price', 'Net-Price'].map(extractIdentifiersFromFormula),
+        [['Price'], ['Net-Price']]
+    );
+    assert.deepEqual(extractIdentifiersFromFormula('Net-Price', undefined), [
+        'Net-Price',
+    ]);
+    const field = (id, name, type = 'number', options = { precision: 0 }) => ({
+        id,
+        name,
+        description: null,
+        isPrimaryField: false,
+        isComputed: false,
+        config: { type, options },
+    });
+    const price = field('p', 'Price');
+    const quantity = field('q', 'Quantity');
+    const net = field('n', 'Net');
+    const literal = field('product', 'Price*Quantity');
+    const byId = field('Price*Quantity', 'Stored product');
+    const netPrice = field('np', 'Net-Price');
+    const fields = [price, quantity, net];
+    const values = Object.freeze({
+        p: 4,
+        q: 3,
+        n: 10,
+        product: 73,
+        np: 91,
+    });
+    const makeContext = (schema) => ({
+        record: {
+            id: 'recOrder',
+            fields: schema.includes(byId)
+                ? Object.freeze({ ...values, [byId.id]: 77 })
+                : values,
+        },
+        airtableFields: schema,
+        linkedTableLoadingStates: {},
+    });
+    const rows = [
+        [
+            'Price*Quantity',
+            fields,
+            12,
+            ['Price', 'Quantity'],
+            ['Price*Quantity'],
+        ],
+        [
+            'Price*Quantity',
+            [...fields, literal],
+            73,
+            ['Price*Quantity'],
+            ['Price*Quantity'],
+        ],
+        ['Price*Quantity', [byId], 77, ['Price*Quantity'], ['Price*Quantity']],
+        ['Net-Price', [netPrice], 91, ['Net-Price'], ['Net-Price']],
+        ['Net-Price', [...fields, netPrice], 91, ['Net-Price'], ['Net-Price']],
+        ['Net-Price', fields, 6, ['Net', 'Price'], ['Net-Price']],
+        [
+            '{Net-Price}',
+            [...fields, netPrice],
+            91,
+            ['Net-Price'],
+            ['Net-Price'],
+        ],
+        ['Price', fields, 4, ['Price'], ['Price']],
+        ['R&D', [field('p', 'R&D')], 4, ['R&D'], ['R&D']],
+        ['Sku.Q1_2', [field('p', 'Sku.Q1_2')], 4, ['Sku.Q1_2'], ['Sku.Q1_2']],
+        [
+            'Price * Quantity',
+            [...fields, literal],
+            12,
+            ['Price', 'Quantity'],
+            ['Price', 'Quantity'],
+        ],
+        [
+            '{Price}*{Quantity}',
+            [...fields, literal],
+            12,
+            ['Price', 'Quantity'],
+            ['Price', 'Quantity'],
+        ],
+        [
+            '{Price*Quantity}',
+            [...fields, literal],
+            73,
+            ['Price*Quantity'],
+            ['Price*Quantity'],
+        ],
+        ['Quantity+1', fields, 4, ['Quantity'], ['Quantity+1']],
+        [
+            'Price-Quantity',
+            fields,
+            1,
+            ['Price', 'Quantity'],
+            ['Price-Quantity'],
+        ],
+        [
+            'Price/Quantity',
+            fields,
+            1,
+            ['Price', 'Quantity'],
+            ['Price/Quantity'],
+        ],
+        [
+            'Price+Quantity*2',
+            fields,
+            10,
+            ['Price', 'Quantity'],
+            ['Price+Quantity*2'],
+        ],
+        ['Quantity/2*2', fields, 4, ['Quantity'], ['Quantity/2*2']],
+        [
+            'Price--Quantity',
+            fields,
+            7,
+            ['Price', 'Quantity'],
+            ['Price--Quantity'],
+        ],
+        [
+            'Net-Price * Quantity+1',
+            [...fields, netPrice],
+            274,
+            ['Net-Price', 'Quantity'],
+            ['Net-Price', 'Quantity+1'],
+        ],
+        [
+            'Price+{Net-Price}',
+            [...fields, netPrice],
+            95,
+            ['Price', 'Net-Price'],
+            ['Price+{Net-Price}'],
+        ],
+        ['"Price*Quantity + /-"', fields, 'Price*Quantity + /-', [], []],
+    ];
+    const results = [];
+    for (const [source, schema, value, references, legacy] of rows) {
+        for (const options of [{}, { legacyRuntime: true }]) {
+            const runner = new FormulaRunner(source, false, options);
+            assert.deepEqual(
+                extractIdentifiersFromExpr(runner.expr),
+                legacy,
+                source
+            );
+            runner.context = makeContext(schema);
+            assert.equal(runner.run(), value, source);
+            assert.deepEqual(
+                runner.runWithOutcome(),
+                { type: 'value', value },
+                source
+            );
+            assert.deepEqual(
+                extractIdentifiersFromExpr(runner.expr),
+                references,
+                source
+            );
+            assert.deepEqual(
+                extractIdentifiersFromFormula(source, schema),
+                references,
+                source
+            );
+            assert.deepEqual(
+                extractIdentifiersFromFormula(source),
+                legacy,
+                source
+            );
+        }
+        results.push({ source, value, references, legacy });
+    }
+
+    const rebound = new FormulaRunner('Price*Quantity');
+    assert.throws(() => rebound.run(), /Interpreter context must be set/);
+    for (const [schema, expected] of [
+        [fields, 12],
+        [[...fields, literal], 73],
+        [fields, 12],
+    ]) {
+        rebound.context = makeContext(schema);
+        assert.equal(rebound.run(), expected);
+    }
+    const missing = new FormulaRunner('Price*Missing');
+    missing.context = makeContext(fields);
+    const error = { message: 'Field Missing does not exist.' };
+    assert.throws(() => missing.run(), error);
+    assert.throws(() => missing.runWithOutcome(), error);
+    assert.deepEqual(extractIdentifiersFromFormula('Price*Missing', fields), [
+        'Price',
+        'Missing',
+    ]);
+    const incomplete = new FormulaRunner('Price+');
+    incomplete.context = makeContext(fields);
+    assert.throws(() => incomplete.run(), {
+        message: 'Field Price+ does not exist.',
+    });
+    assert.throws(() => new FormulaRunner('Price +'), /Expected an expression/);
+    const quoted = new FormulaRunner('Price+" 1"');
+    quoted.context = makeContext(fields);
+    assert.equal(quoted.run(), 5);
+    assert.throws(
+        () => extractIdentifiersFromFormula('Price+" 1"'),
+        /Unterminated string/
+    );
+
+    const target = field('target', 'Target', 'singleLineText', null);
+    const conditions = {
+        logicalOperator: 'and',
+        conditions: [
+            {
+                id: 'condition',
+                type: 'singleCondition',
+                setting: {
+                    type: 'equals',
+                    fieldType: 'number',
+                    idOrName: { type: 'name', name: 'Net-Price' },
+                    value: 91,
+                },
+            },
+        ],
+    };
+    const formField = {
+        fieldType: 'singleLineText',
+        airtableField: target,
+        miniExtConfig: { conditionalFields: conditions },
+    };
+    const common = {
+        airtableFields: [...fields, netPrice, target],
+        invalidConditionMode: 'strict',
+    };
+    const compiled = forms.compileRuntimeConditions({ ...common, conditions });
+    assert.equal(compiled.type, 'compiled');
+    assert.equal(compiled.formula, '{Net-Price} = 91');
+    assert.deepEqual(
+        extractIdentifiersFromFormula(compiled.formula, common.airtableFields),
+        ['Net-Price']
+    );
+    const form = [];
+    for (const stored of [91, 6]) {
+        const drivers = { ...values, np: stored };
+        const data = Object.freeze({ ...drivers, target: 'present' });
+        const visibility = forms.evaluateFormFieldVisibility({
+            ...common,
+            data,
+            field: formField,
+            formRecordType: 'edit',
+            evaluationMode: 'runtime',
+        });
+        const projection = forms.createScalarFormRecordProjection({
+            ...common,
+            data,
+            fieldIds: [target.id],
+            fieldIdsToSchemas: { target: formField },
+            recordId: 'recOrder',
+        });
+        assert.equal(visibility.type, stored === 91 ? 'visible' : 'hidden');
+        assert.equal(projection.type, 'available');
+        assert.deepEqual(
+            projection.record.fields,
+            stored === 91 ? data : drivers
+        );
+        assert.deepEqual(
+            projection.hiddenFieldIds,
+            stored === 91 ? [] : ['target']
+        );
+        form.push({
+            stored,
+            visibility: visibility.type,
+            hidden: projection.hiddenFieldIds,
+        });
+    }
+
+    const linked = field('p', 'Price', 'multipleRecordLinks', {
+        linkedTableId: 'tblPrice',
+    });
+    const context = makeContext([linked, quantity, literal]);
+    context.linkedTableLoadingStates.tblPrice = { type: 'loading' };
+    const reads = [];
+    const select = ui.createSelectFormulaEvaluation({
+        enabled: true,
+        context,
+        formulaForChoice: (value) => `Price*Quantity = ${value}`,
+        interpreterOptions: {
+            resolveFieldReference(reference) {
+                reads.push(reference);
+                const value =
+                    values[
+                        reference === 'Price'
+                            ? 'p'
+                            : reference === 'Quantity'
+                              ? 'q'
+                              : 'product'
+                    ];
+                return { nativeValue: value, toPrimitive: () => value };
+            },
+        },
+    });
+    assert.equal(select.type, 'evaluate');
+    assert.equal(select.matches(73), true);
+    context.airtableFields = [linked, quantity];
+    assert.equal(select.matches(12), false);
+    context.airtableFields = fields;
+    assert.equal(select.matches(12), true);
+    assert.deepEqual(reads, ['Price*Quantity', 'Price', 'Quantity']);
+    return { results, compiled: compiled.formula, form, selectReads: reads };
+}
+
 /** Public installed exports; separate Moment versions model a real host. */
 export async function checkFormulaCompatibilityConsumer({ consumerDirectory }) {
     const consumer = createRequire(join(consumerDirectory, 'package.json'));
@@ -111,17 +435,27 @@ export async function checkFormulaCompatibilityConsumer({ consumerDirectory }) {
             )
         ).href
     );
+    const esmForms = await import(
+        pathToFileURL(
+            join(
+                consumerDirectory,
+                'node_modules/@miniextensions/sdk/dist/esm/forms/index.js'
+            )
+        ).href
+    );
     const previousLocale = hostMoment.locale();
     let formats = 0;
     try {
-        for (const [api, ui] of [
-            [esm, esmUi],
+        for (const [api, forms, ui] of [
+            [esm, esmForms, esmUi],
             [
                 consumer('@miniextensions/sdk/formulas'),
+                consumer('@miniextensions/sdk/forms'),
                 consumer('@miniextensions/sdk/ui'),
             ],
         ]) {
             checkFormulaDatePrecision(api);
+            checkSchemaAwareFormulaArithmetic(api, forms, ui);
             const alpha = { id: 'alpha', name: 'Alpha' };
             const beta = { id: 'beta', name: 'Beta' };
             for (const lineEnding of ['\n', '\r\n']) {

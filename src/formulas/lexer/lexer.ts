@@ -9,12 +9,24 @@ export interface TokenizeOptions {
 }
 
 const LexerCache = new Map<string, TokenArray>();
+const bareArithmetic = new WeakSet<TokenArray>();
+const resolvedArithmetic = new WeakSet<TokenArray>();
+const arithmeticOperator = /[+*/-]/;
+
+export const hasArithmeticOperator = (text: string) =>
+    arithmeticOperator.test(text);
+export const hasBareArithmetic = (tokens: TokenArray) =>
+    bareArithmetic.has(tokens);
+export const splitsBareArithmetic = (tokens: TokenArray) =>
+    resolvedArithmetic.has(tokens);
 export default class Lexer {
     private currentCharIndex = 0;
+    private splitReferenceEnd = 0;
 
     constructor(
         private source: string,
-        private currentTokenStream: TokenArray = []
+        private currentTokenStream: TokenArray = [],
+        private literalFieldNames?: ReadonlySet<string>
     ) {}
 
     /**
@@ -30,7 +42,8 @@ export default class Lexer {
                 'maxTokens must be a non-negative safe integer'
             );
         }
-        const tokens = cache ? LexerCache.get(this.source) : undefined;
+        const useCache = cache && this.literalFieldNames === undefined;
+        const tokens = useCache ? LexerCache.get(this.source) : undefined;
         if (tokens) {
             if (maxTokens !== undefined && tokens.length > maxTokens) {
                 throw new RangeError('Formula token limit exceeded');
@@ -64,7 +77,7 @@ export default class Lexer {
             }
             this._tokenize();
         }
-        if (cache) LexerCache.set(this.source, this.currentTokenStream);
+        if (useCache) LexerCache.set(this.source, this.currentTokenStream);
         return this.currentTokenStream;
     }
 
@@ -179,7 +192,7 @@ export default class Lexer {
                 } else if (Lexer.isAlpha(currentChar)) {
                     this.currentTokenStream.push({
                         type: TokenTypes.IDENTIFIER,
-                        value: this.tokenizeIdentifier(currentChar),
+                        value: this.tokenizeIdentifier(),
                     });
                 } else {
                     throw new Error('Unknown token ' + currentChar);
@@ -296,19 +309,33 @@ export default class Lexer {
         return str;
     }
 
-    private tokenizeIdentifier(start: string) {
-        let str = start;
+    private tokenizeIdentifier() {
+        const start = this.currentCharIndex - 1;
+        if (start >= this.splitReferenceEnd) {
+            const reference = this.scanIdentifier(start, /[^()\s]/);
+            if (!hasArithmeticOperator(reference)) return reference;
+            if (this.literalFieldNames === undefined) {
+                bareArithmetic.add(this.currentTokenStream);
+                return reference;
+            }
+            if (this.literalFieldNames.has(reference)) return reference;
 
-        let nextChar = this.peek();
-
-        // Identifier with no spaces and parenthesis
-        while (nextChar && /[^()\s]/.test(nextChar)) {
-            str += nextChar;
-            this.advance();
-            nextChar = this.peek();
+            // This entire legacy token missed. Its suffixes cannot match a
+            // literal field halfway through the new arithmetic expression.
+            this.splitReferenceEnd = this.currentCharIndex;
+            this.currentCharIndex = start + 1;
+            resolvedArithmetic.add(this.currentTokenStream);
         }
+        return this.scanIdentifier(start, /[^()\s+*/-]/);
+    }
 
-        return str;
+    private scanIdentifier(start: number, character: RegExp) {
+        let next = this.peek();
+        while (next && character.test(next)) {
+            this.advance();
+            next = this.peek();
+        }
+        return this.source.slice(start, this.currentCharIndex);
     }
 
     static isAlpha(char: string) {

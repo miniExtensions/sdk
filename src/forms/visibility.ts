@@ -336,7 +336,8 @@ function evaluateVisibility(
                 };
         }
         for (const reference of extractIdentifiersFromFormula(
-            compiled.formula
+            compiled.formula,
+            input.airtableFields
         )) {
             const matches = input.airtableFields.filter(
                 (field) => field.id === reference || field.name === reference

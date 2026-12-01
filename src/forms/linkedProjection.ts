@@ -6,10 +6,12 @@ import type {
 } from '../runtime/types.js';
 import type { TableIdsToLinkedTableLoadingStates } from '../formulas/types.js';
 import FormulaRunner from '../formulas/runner.js';
-import type {
-    FormulaInterpreterOptions,
-    InterpreterContext,
+import Interpreter, {
+    type FormulaInterpreterOptions,
+    type InterpreterContext,
 } from '../formulas/interpreter/interpreter.js';
+import { parseFormula } from '../formulas/parseFormula.js';
+import type { Expr } from '../formulas/parser/ast.js';
 import { extractIdentifiersFromExpr } from '../formulas/helpers/extractIdentifiersFromExpr.js';
 import { compileSelectConditions } from './selectConditions.js';
 import { formulaConditionResultType } from './conditions.js';
@@ -680,25 +682,28 @@ function projectFormRecord<RecordType extends RuntimeFormRecord>(
             };
             return conditions == null || visit(conditions);
         };
-        const runnerFor = (conditions: RuntimeConditionsDefinition | null) =>
-            new FormulaRunner(
-                compileSelectConditions(
-                    conditions,
-                    snapshot.airtableFields
-                ).formula,
-                false,
-                { ...interpreterOptions, legacyRuntime: true }
+        const expressionFor = (
+            conditions: RuntimeConditionsDefinition | null
+        ) =>
+            parseFormula(
+                compileSelectConditions(conditions, snapshot.airtableFields)
+                    .formula,
+                snapshot.airtableFields
             );
-        const passes = (runner: FormulaRunner): boolean => {
+        const passes = (expression: Expr): boolean => {
             for (const identifier of new Set(
-                extractIdentifiersFromExpr(runner.expr)
+                extractIdentifiersFromExpr(expression)
             )) {
                 const field = byId.get(identifier) ?? byName.get(identifier);
                 if (field == null)
                     throw new Error(`Unknown field ${identifier}`);
             }
-            runner.context = context;
-            return !FormulaRunner.isFalsyValue(runner.run());
+            const interpreter = new Interpreter(expression, false, {
+                ...interpreterOptions,
+                legacyRuntime: true,
+            });
+            interpreter.context = context;
+            return !FormulaRunner.isFalsyValue(interpreter.execute());
         };
 
         const hiddenFieldIds: string[] = [];
@@ -733,11 +738,11 @@ function projectFormRecord<RecordType extends RuntimeFormRecord>(
                 if (allTablesLoading && (section != null || own != null))
                     return blocked('native-loading-boundary');
                 // Native parses both runners before its short-circuit AND.
-                const sectionRunner = runnerFor(section);
-                const fieldRunner = runnerFor(own);
+                const sectionExpression = expressionFor(section);
+                const fieldExpression = expressionFor(own);
                 if (
                     (section != null || own != null) &&
-                    !(passes(sectionRunner) && passes(fieldRunner))
+                    !(passes(sectionExpression) && passes(fieldExpression))
                 ) {
                     delete output.data[field.airtableField.id];
                     hiddenFieldIds.push(field.airtableField.id);

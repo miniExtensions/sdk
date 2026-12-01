@@ -341,7 +341,8 @@ function predicate(
     });
     if (compiled.type === 'compiled') {
         for (const reference of extractIdentifiersFromFormula(
-            compiled.formula
+            compiled.formula,
+            input.airtableFields
         )) {
             const matches = input.airtableFields.filter(
                 (candidate) =>

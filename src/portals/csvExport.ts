@@ -298,7 +298,14 @@ export function projectCSVExport(input: CSVExportInput): CSVExportProjection {
                     value: fieldValue,
                     airtableFieldConfig: fieldConfig,
                     fieldName: field.name,
-                    source,
+                    // Match the native visitor's calendar parsing for a
+                    // physical Date. DateTime and computed values keep their
+                    // existing conversion even if their display is a date.
+                    source:
+                        input.admission.cohort === 'portal-grid' &&
+                        config.type === AirtableFieldType.DATE
+                            ? { ...source, dateParsing: 'local' }
+                            : source,
                 });
             });
         const rows = records.map((record) => {

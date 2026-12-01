@@ -752,6 +752,249 @@ export function assertCSVBrowserInputs(metafile) {
             );
 }
 
+export async function observeCSVCalendarDates(
+    api,
+    zone,
+    adaptInput = (input) => input
+) {
+    assert.equal(process.env.TZ, zone);
+    assert.equal(Intl.DateTimeFormat().resolvedOptions().timeZone, zone);
+    const project = {
+        id: 'fldProject',
+        name: 'Project',
+        config: { type: 'singleLineText' },
+    };
+    const isoDate = { name: 'iso', format: 'YYYY-MM-DD' };
+    const date = { type: 'date', options: { dateFormat: isoDate } };
+    const dateTime = {
+        type: 'dateTime',
+        options: {
+            dateFormat: isoDate,
+            timeFormat: { name: '24hour', format: 'HH:mm' },
+            timeZone: 'America/Los_Angeles',
+        },
+    };
+    const rows = {};
+    let hiddenReads = 0;
+    let unloadedReads = 0;
+    let networkRequests = 0;
+    let downloads = 0;
+    let revocations = 0;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => {
+        networkRequests++;
+        throw new Error('Unexpected CSV network request');
+    };
+    const input = (config, value, cohort = 'portal-grid') => {
+        const evidence = { id: 'fldEvidence', name: 'Evidence', config };
+        const row = (name, answer) => ({
+            status: 'loaded',
+            viewType: 'list',
+            fields: [
+                { field: project, value: name },
+                { field: evidence, value: answer },
+                {
+                    field: {
+                        id: 'fldPrivate',
+                        name: 'Private',
+                        config: project.config,
+                    },
+                    get value() {
+                        hiddenReads++;
+                        throw new Error('Hidden CSV value read');
+                    },
+                },
+            ],
+        });
+        return {
+            admission: { cohort, allowed: true, borrowedRecords: false },
+            columns: [
+                { key: 'Project', title: 'Project' },
+                { key: 'Evidence', title: 'Evidence' },
+                { key: 'Private', title: 'Private', isHidden: true },
+            ],
+            rows: [row('Atlas', value), row('Boreal', null)],
+        };
+    };
+    const exportCSV = async (name, current) => {
+        const projected = api.projectCSVExport(current);
+        assert.equal(projected.status, 'ready', name);
+        const csv = await api.serializeCSVExportDocument(projected.document);
+        const events = [];
+        const url = 'blob:synthetic-date';
+        const filename = name + '.csv';
+        const controller = api.createCSVExportController({
+            readCurrent: () => ({
+                input: current,
+                filename,
+                platform: {
+                    createBlob(text) {
+                        events.push('blob');
+                        return { text };
+                    },
+                    createObjectURL(blob) {
+                        assert.equal(blob.text, csv);
+                        events.push('url');
+                        return url;
+                    },
+                    revokeObjectURL(value) {
+                        assert.equal(value, url);
+                        events.push('revoke');
+                        revocations++;
+                    },
+                    createAnchor() {
+                        const attrs = {};
+                        return {
+                            setAttribute(key, value) {
+                                attrs[key] = value;
+                            },
+                            click() {
+                                assert.deepEqual(attrs, {
+                                    href: url,
+                                    download: filename,
+                                });
+                                events.push('click');
+                                downloads++;
+                            },
+                        };
+                    },
+                },
+            }),
+        });
+        assert.deepEqual(
+            await controller.request(),
+            { status: 'delivered' },
+            name
+        );
+        assert.deepEqual(events, ['blob', 'url', 'click', 'revoke'], name);
+        assert.equal(controller.getSnapshot().pendingCount, 0, name);
+        rows[name] = csv;
+    };
+    try {
+        for (const [name, config, value] of [
+            ['december', date, '2026-12-01'],
+            ['dst', date, '2026-03-08'],
+            [
+                'configured',
+                {
+                    type: 'date',
+                    options: {
+                        dateFormat: { name: 'european', format: 'D/M/YYYY' },
+                    },
+                },
+                '2026-03-08',
+            ],
+            ['dateTime', dateTime, '2026-12-01T01:30:00.000Z'],
+        ])
+            await exportCSV(name, adaptInput(input(config, value)));
+        await exportCSV(
+            'linked',
+            input(date, '2026-12-01', 'form-linked-grid')
+        );
+        await exportCSV(
+            'computed',
+            input(
+                {
+                    type: 'formula',
+                    options: {
+                        isValid: true,
+                        formula: '{fldDate}',
+                        referencedFieldIds: ['fldDate'],
+                        result: date,
+                    },
+                },
+                '2026-12-01'
+            )
+        );
+        const custom = input(date, '2026-12-01');
+        await exportCSV('override', {
+            ...custom,
+            formatField({ field, value }) {
+                if (field.id === project.id) return value;
+                assert.equal(field.config, date);
+                return value == null ? '' : 'Host ' + value;
+            },
+        });
+        const unloaded = {
+            ...input(date, '2026-12-01'),
+            rows: [
+                {
+                    status: 'loading',
+                    get fields() {
+                        unloadedReads++;
+                        throw new Error('Unloaded CSV row read');
+                    },
+                },
+            ],
+        };
+        const loading = api.projectCSVExport(unloaded);
+        assert.equal(loading.status, 'blocked');
+        assert.equal(loading.failure.reason, 'loading');
+        const unexpectedResource = () =>
+            assert.fail('Unloaded export allocated a resource');
+        const blockedDownload = await api
+            .createCSVExportController({
+                readCurrent: () => ({
+                    input: unloaded,
+                    filename: 'Unloaded.csv',
+                    platform: {
+                        createBlob: unexpectedResource,
+                        createObjectURL: unexpectedResource,
+                        revokeObjectURL: unexpectedResource,
+                        createAnchor: unexpectedResource,
+                    },
+                }),
+            })
+            .request();
+        assert.equal(blockedDownload.status, 'blocked');
+        assert.equal(blockedDownload.failure.reason, 'loading');
+        assert.deepEqual(
+            [hiddenReads, unloadedReads, networkRequests],
+            [0, 0, 0]
+        );
+        assert.equal(downloads, 7);
+        assert.equal(revocations, 7);
+        return {
+            zone,
+            rows,
+            downloads,
+            revocations,
+            hiddenReads,
+            unloadedReads,
+            networkRequests,
+        };
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+}
+
+function assertCSVCalendarDates({ zone, rows }) {
+    const csv = (value) => 'Project,Evidence\nAtlas,' + value + '\nBoreal,\n';
+    const untouched = zone === 'UTC' ? '2026-12-01' : '2026-11-30';
+    assert.deepEqual(rows, {
+        december: csv('2026-12-01'),
+        dst: csv('2026-03-08'),
+        configured: csv('8/3/2026'),
+        dateTime: csv('2026-11-30 17:30'),
+        linked: csv(untouched),
+        computed: csv(untouched),
+        override: csv('Host 2026-12-01'),
+    });
+}
+
+export const csvCalendarDateRuntime = `import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+${observeCSVCalendarDates.toString()}
+${assertCSVCalendarDates.toString()}
+const [format, zone] = process.argv.slice(2);
+const api = format === 'esm'
+    ? await import('@miniextensions/sdk/portals')
+    : createRequire(import.meta.url)('@miniextensions/sdk/portals');
+const receipt = await observeCSVCalendarDates(api, zone);
+assertCSVCalendarDates(receipt);
+console.log(JSON.stringify({ format, ...receipt }));
+`;
+
 export function checkCSVExportReactMatrix({
     archivePath,
     typescriptBin,
@@ -776,6 +1019,10 @@ export function checkCSVExportReactMatrix({
                     '@miniextensions/sdk': 'file:' + resolve(archivePath),
                 },
             })
+        );
+        writeFileSync(
+            join(directory, 'calendar-date-runtime.mjs'),
+            csvCalendarDateRuntime
         );
         writeFileSync(join(directory, 'runtime.mjs'), csvExportRuntimeConsumer);
         for (const version of [
@@ -826,6 +1073,29 @@ export function checkCSVExportReactMatrix({
                         )
                     )
                 );
+            const calendarDates = [];
+            for (const format of ['esm', 'cjs']) {
+                for (const zone of ['America/Los_Angeles', 'UTC']) {
+                    const result = JSON.parse(
+                        run(
+                            process.execPath,
+                            ['calendar-date-runtime.mjs', format, zone],
+                            {
+                                env: { ...process.env, TZ: zone },
+                                encoding: 'utf8',
+                                stdio: ['ignore', 'pipe', 'inherit'],
+                            }
+                        )
+                    );
+                    assert.equal(result.format, format);
+                    assert.equal(result.zone, zone);
+                    calendarDates.push(result);
+                }
+            }
+            console.log(
+                'Installed Portal CSV calendar dates passed.',
+                JSON.stringify({ react: version.react, calendarDates })
+            );
             run(process.execPath, [
                 '--input-type=module',
                 '-e',
@@ -850,7 +1120,7 @@ for(const format of ['esm','cjs']){const api=format==='esm'?"import{serializeCSV
                         result.cleanup === 'completed'
                 )
             );
-            versions.push({ react: version.react, formats });
+            versions.push({ react: version.react, formats, calendarDates });
         }
         return { versions, cleanup: 'completed' };
     } finally {

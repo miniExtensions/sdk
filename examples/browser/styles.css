@@ -59,6 +59,24 @@ label {
     font-size: 14px;
     font-weight: 600;
 }
+.starter-readonly-url-title {
+    font-size: 14px;
+    font-weight: 600;
+    margin-bottom: 6px;
+}
+.starter-readonly-url {
+    display: block;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+}
+.starter-readonly-url[href] {
+    color: #244d9b;
+    text-decoration: underline;
+}
+.starter-readonly-url:focus-visible {
+    outline: 3px solid #3262c9;
+    outline-offset: 2px;
+}
 input,
 select,
 textarea,

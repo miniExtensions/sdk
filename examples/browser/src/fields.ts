@@ -16,6 +16,7 @@ import {
     formatNumberInputCompatibility,
     type SelectFieldAvailability,
 } from '@miniextensions/sdk/ui';
+import { getValidFormUrlHref } from '@miniextensions/sdk/forms';
 import { element, labeled } from './dom.js';
 import type {
     FormFieldBinding,
@@ -52,6 +53,33 @@ const fieldValidationText = (state: FormFieldSnapshot): string => {
         state.scalar?.error ??
         state.error ??
         state.validation.map((error) => error.errorMessage).join('\n')
+    );
+};
+
+const isPlainReadOnlyUrl = (schema: RuntimeFieldSchema): boolean => {
+    const { fieldType, airtableField, miniExtConfig } = schema;
+    if (
+        fieldType !== AirtableFieldType.URL ||
+        airtableField.config.type !== AirtableFieldType.URL ||
+        airtableField.isComputed !== false ||
+        miniExtConfig == null ||
+        !('readOnly' in miniExtConfig) ||
+        miniExtConfig.readOnly !== true ||
+        hasMaskedValuePolicy(miniExtConfig)
+    ) {
+        return false;
+    }
+    const button =
+        'displayAsButton' in miniExtConfig
+            ? miniExtConfig.displayAsButton
+            : undefined;
+    const attachments =
+        'displayAsAttachments' in miniExtConfig
+            ? miniExtConfig.displayAsAttachments
+            : undefined;
+    return (
+        (button === undefined || button === false) &&
+        (attachments === undefined || attachments === false)
     );
 };
 
@@ -783,6 +811,92 @@ export function mountBoundFormField(
                 stop();
                 input.removeEventListener('input', change);
                 input.removeEventListener('change', change);
+            },
+        };
+    }
+    if (directRootForm && isPlainReadOnlyUrl(schema)) {
+        const node = element('div');
+        const fieldId = schema.airtableField.id;
+        const title = initial.field?.title ?? schema.airtableField.name;
+        const link = element('a', '', 'starter-readonly-url');
+        link.dataset.fieldId = fieldId;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        const linked = element('div');
+        linked.append(
+            element('div', title, 'starter-readonly-url-title'),
+            link
+        );
+        const input = element('input');
+        input.type = 'url';
+        input.disabled = true;
+        input.dataset.fieldId = fieldId;
+        const config = schema.miniExtConfig;
+        if (
+            config != null &&
+            'placeholderText' in config &&
+            typeof config.placeholderText === 'string'
+        )
+            input.placeholder = config.placeholderText;
+        const fallback = labeled(title, input);
+        const presentation = element('div');
+        const status = element('p', '', 'field-hint');
+        status.setAttribute('role', 'status');
+        node.append(
+            presentation,
+            element('span', fieldId, 'field-hint'),
+            status
+        );
+        let destroyed = false;
+        const render = (state: FormFieldSnapshot) => {
+            if (destroyed) return;
+            const visible =
+                !state.retired && state.visibility.type === 'visible';
+            const field = state.field;
+            const show =
+                visible &&
+                state.readOnly &&
+                !state.canEdit &&
+                field?.fieldId === fieldId &&
+                field.fieldType === AirtableFieldType.URL &&
+                field.schema.airtableField.id === fieldId &&
+                isPlainReadOnlyUrl(field.schema);
+            const text =
+                show && typeof state.value === 'string' ? state.value : '';
+            const href = getValidFormUrlHref(text);
+            node.hidden = !visible;
+            node.inert = state.pending || href == null;
+            node.setAttribute('aria-busy', String(state.pending));
+            if (href == null) {
+                link.removeAttribute('href');
+                link.textContent = '';
+                input.value = text;
+            } else {
+                input.value = '';
+                if (link.textContent !== text) link.textContent = text;
+                if (link.getAttribute('href') !== href)
+                    link.setAttribute('href', href);
+            }
+            const current = href == null ? fallback : linked;
+            if (presentation.firstChild !== current)
+                presentation.replaceChildren(current);
+            status.textContent = show ? fieldValidationText(state) : '';
+        };
+        const stop = binding.subscribe(render);
+        return {
+            node,
+            editable: false,
+            read: () => binding.getSnapshot().value ?? null,
+            write: () => render(binding.getSnapshot()),
+            destroy() {
+                if (destroyed) return;
+                destroyed = true;
+                stop();
+                node.inert = true;
+                link.removeAttribute('href');
+                link.textContent = '';
+                input.value = '';
+                status.textContent = '';
             },
         };
     }

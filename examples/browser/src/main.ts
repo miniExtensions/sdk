@@ -1875,7 +1875,8 @@ const renderForm = (page: FormLoadedResult): void => {
                             ownsRetainedPanelDraft() &&
                             !ownsForm() &&
                             editedFields.has(fieldId),
-                        page.language
+                        page.language,
+                        page.payload.formRecord.type === 'edit'
                     );
         controls.set(fieldId, control);
         if (manualPages) {
@@ -3647,10 +3648,16 @@ const renderForm = (page: FormLoadedResult): void => {
                             )
                             ? bindingOwner.field(error.fieldId).getSnapshot()
                             : undefined;
+                        const showDetails =
+                            field != null &&
+                            (controls
+                                .get(error.fieldId)
+                                ?.canPresentValidationDetails?.(field) ??
+                                canPresentFieldValidation(field));
                         errors.append(
                             element(
                                 'li',
-                                canPresentFieldValidation(field)
+                                showDetails
                                     ? `${field!.field!.title}: ${error.errorMessage}`
                                     : 'A field needs attention before saving.'
                             )

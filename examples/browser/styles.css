@@ -157,6 +157,12 @@ button.secondary {
     color: #24446e;
     border-color: #c7d3e3;
 }
+.starter-collaborator-remove {
+    margin-inline-start: 0.5em;
+}
+.starter-collaborator-remove::before {
+    content: '×';
+}
 button.danger {
     background: #b42d3b;
     border-color: #b42d3b;

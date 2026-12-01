@@ -1303,3 +1303,171 @@ it('refreshes a read-only root Form creator without editing the neighboring draf
     assert.equal(answer.textContent, '');
     assert.equal(listeners.size, 0);
 });
+
+it('removes one native collaborator through the current root Form binding', async (test) => {
+    const { window, mountBoundFormField } = await environment(test);
+    const id = 'fld_people';
+    const actors = [
+        {
+            id: 'usr_a',
+            name: 'Allowed Collaborator',
+            email: 'a@example.invalid',
+        },
+        {
+            id: 'usr_b',
+            name: '<Literal collaborator>',
+            email: 'b@example.invalid',
+            profilePicUrl: '/synthetic-avatar.png',
+            extra: { supplied: true },
+        },
+    ];
+    const schema = {
+        fieldType: 'multipleCollaborators',
+        airtableField: {
+            id,
+            name: 'Collaborators',
+            description: null,
+            isPrimaryField: false,
+            isComputed: false,
+            config: {
+                type: 'multipleCollaborators',
+                options: { choices: actors },
+            },
+        },
+        miniExtConfig: { readOnly: false },
+    } satisfies RuntimeFieldSchema;
+    const loaded = loadedForm();
+    loaded.payload.fieldIdsInForm = [id, 'fld_title'];
+    loaded.payload.fieldIdsToSchemas[id] = schema;
+    loaded.payload.fieldNamesToSchemas.Collaborators = schema;
+    loaded.payload.formFieldIdsWithUnsavedChanges = [];
+    loaded.payload.urlPrefilledFieldIds = [];
+    loaded.payload.formRecord = {
+        type: 'edit',
+        recordId: 'rec_people',
+        tableId: 'table_projects',
+        data: { [id]: actors, fld_title: 'Keep draft' },
+    };
+    let visible = true;
+    const owner = createFormFieldBindings({
+        client: createMiniExtensionsClient({
+            apiOrigin: 'https://sdk.example.test',
+            fetch: async () => assert.fail('Unexpected transport'),
+        }),
+        loaded,
+        saveOptions: formSaveOptions(),
+        getScope: () => ({ ownerId: 'rec_people', revision: 0 }),
+        canWriteField: (fieldId) => fieldId !== id || visible,
+    });
+    test.after(() => owner.destroy());
+    const title = mountBoundFormField(
+        owner.field('fld_title'),
+        loaded.payload.fieldIdsToSchemas.fld_title!,
+        () => {}
+    );
+    test.after(() => title.destroy());
+    assert.ok(title.plainTextInput);
+    title.plainTextInput.value = 'Edited adjacent draft';
+    title.plainTextInput.dispatchEvent(new window.Event('input'));
+    const form = window.document.createElement('form');
+    form.addEventListener('submit', () => assert.fail('Unexpected submit'));
+    let changes = 0;
+    let beforeChange = () => {};
+    let currentConfig: RuntimeFieldSchema['miniExtConfig'] =
+        schema.miniExtConfig;
+    const binding = owner.field(id);
+    // Drive accepted presentation changes while keeping the real draft writer.
+    const presented = (state: FormFieldSnapshot): FormFieldSnapshot =>
+        state.field === null
+            ? state
+            : {
+                  ...state,
+                  field: {
+                      ...state.field,
+                      schema: {
+                          ...schema,
+                          miniExtConfig: currentConfig,
+                      } as RuntimeFieldSchema,
+                  },
+              };
+    const controlBinding: FormFieldBinding = {
+        ...binding,
+        getSnapshot: () => presented(binding.getSnapshot()),
+        subscribe: (listener) =>
+            binding.subscribe((state) => listener(presented(state))),
+    };
+    const control = mountBoundFormField(
+        controlBinding,
+        schema,
+        () => changes++,
+        undefined,
+        () => beforeChange(),
+        (error: unknown) => {
+            throw error;
+        },
+        true,
+        undefined,
+        'en',
+        true
+    );
+    test.after(() => control.destroy());
+    form.append(control.node, title.node);
+    window.document.body.append(form);
+    const node = control.node as HTMLDivElement;
+    const names = () =>
+        Array.from(node.querySelectorAll('li'), (item) => item.textContent);
+    const buttons = () => Array.from(node.querySelectorAll('button'));
+    assert.deepEqual(
+        names(),
+        actors.map(({ name }) => name)
+    );
+    assert.equal(control.node.querySelector('img, em'), null);
+    const [removeA, oldRemoveB] = buttons();
+    assert.ok(removeA && oldRemoveB);
+    assert.equal(
+        removeA.getAttribute('aria-label'),
+        'Remove collaborator Allowed Collaborator'
+    );
+    assert.equal(removeA.type, 'button');
+    const before = owner.controller.getState().draftRevision!;
+    removeA.click();
+    assert.equal(changes, 1);
+    assert.equal(owner.controller.getState().draftRevision, before + 1);
+    assert.deepEqual(names(), [actors[1]!.name]);
+    const expected = {
+        data: { [id]: [actors[1]], fld_title: 'Edited adjacent draft' },
+        dirtyFieldIds: ['fld_title', id],
+    };
+    assert.deepEqual(owner.controller.getState().draft, expected);
+    // A retained button from the previous list cannot remove the survivor.
+    oldRemoveB.click();
+    assert.equal(changes, 1);
+    const [removeB] = buttons();
+    assert.ok(removeB);
+    beforeChange = () => {
+        const masked = { readOnly: false, obscurePassword: true };
+        currentConfig = masked;
+        owner.refresh();
+    };
+    removeB.click();
+    assert.deepEqual(names(), []);
+    assert.deepEqual(buttons(), []);
+    assert.match(control.node.textContent, /••••••••/);
+    currentConfig = { readOnly: true };
+    owner.refresh();
+    assert.deepEqual(names(), [actors[1]!.name]);
+    assert.deepEqual(buttons(), []);
+    currentConfig = schema.miniExtConfig;
+    owner.refresh();
+    visible = false;
+    owner.refresh();
+    assert.equal(control.node.hidden, true);
+    assert.deepEqual(names(), []);
+    assert.equal(title.plainTextInput.value, 'Edited adjacent draft');
+    assert.equal(owner.controller.getState().draftRevision, before + 1);
+    assert.equal(changes, 1);
+    assert.deepEqual(owner.controller.getState().draft, expected);
+    owner.destroy();
+    assert.deepEqual(buttons(), []);
+    control.destroy();
+});

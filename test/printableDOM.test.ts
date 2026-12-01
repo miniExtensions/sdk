@@ -37,6 +37,25 @@ function fixture(t: TestContext) {
 const dom = (value: unknown) => value as HTMLElement;
 const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+function mockFramePrint(t: TestContext, window: Window) {
+    const print = t.mock.fn();
+    const prototype = window.HTMLIFrameElement.prototype;
+    const getWindow = Object.getOwnPropertyDescriptor(
+        prototype,
+        'contentWindow'
+    )!.get!;
+    t.mock.getter(prototype, 'contentWindow', function (this: unknown) {
+        const view = getWindow.call(this);
+        if (view)
+            Object.defineProperty(view, 'print', {
+                configurable: true,
+                value: print,
+            });
+        return view;
+    });
+    return print;
+}
+
 const collaboratorBadge = (label: string) => `
     <ul><li class="mx-sdk-collaborator-badge">
         <div class="mx-sdk-collaborator-badge-avatar">
@@ -57,21 +76,7 @@ test('prints the named collaborator and the rest of the form after an optional p
         complete: { value: true },
         naturalWidth: { value: 0 },
     });
-    const print = t.mock.fn();
-    const prototype = f.window.HTMLIFrameElement.prototype;
-    const getWindow = Object.getOwnPropertyDescriptor(
-        prototype,
-        'contentWindow'
-    )!.get!;
-    t.mock.getter(prototype, 'contentWindow', function (this: unknown) {
-        const view = getWindow.call(this);
-        if (view)
-            Object.defineProperty(view, 'print', {
-                configurable: true,
-                value: print,
-            });
-        return view;
-    });
+    const print = mockFramePrint(t, f.window);
     const prepared = await preparePrintableDOM(dom(f.source), {
         ...f.options,
         preparationTimeoutMs: 75,
@@ -246,9 +251,11 @@ test('owned DOM engine copies live inputs/styles and preserves its frame until e
     assert.equal(f.source.isConnected, true);
 });
 
-test('copies print frame direction while preserving mixed text and its identifier override', async (t) => {
+test('copies print frame language and direction while preserving nested overrides', async (t) => {
     const f = fixture(t);
     const root = f.document.documentElement;
+    const print = mockFramePrint(t, f.window);
+    const frameSelector = 'iframe[data-mx-sdk-print-frame]';
     root.lang = 'he';
     f.source.innerHTML =
         '<p>פרויקט Atlas — מזהה <span dir="ltr">AB-123</span></p>';
@@ -263,9 +270,7 @@ test('copies print frame direction while preserving mixed text and its identifie
         else f.document.body.setAttribute('dir', bodyDir);
         const prepared = await preparePrintableDOM(dom(f.source), f.options);
         try {
-            const frame = f.document.querySelector(
-                'iframe[data-mx-sdk-print-frame]'
-            );
+            const frame = f.document.querySelector(frameSelector);
             assert.ok(frame instanceof f.window.HTMLIFrameElement);
             const printed = frame.contentDocument!;
             assert.equal(printed.documentElement.lang, 'he');
@@ -282,12 +287,98 @@ test('copies print frame direction while preserving mixed text and its identifie
             assert.equal(printed.body.getAttribute('dir'), bodyDir);
         } finally {
             await prepared.dispose();
-            assert.equal(
-                f.document.querySelector('[data-mx-sdk-print-frame]'),
-                null
-            );
+            assert.equal(f.document.querySelector(frameSelector), null);
         }
     }
+
+    const { body, head } = f.document;
+    root.lang = 'en';
+    const wrapper = f.document.createElement('section');
+    body.append(wrapper);
+    wrapper.append(f.source);
+    const style = f.document.createElement('style');
+    style.id = 'regional-print-style';
+    const regionalSelector = '[lang="fr-CA"] .regional-note';
+    style.textContent =
+        '.regional-note { display: none; }\n' +
+        `${regionalSelector} { display: block; }`;
+    head.append(style);
+    const selectorFrom = (stylesheet: typeof style) => {
+        const rule = stylesheet.sheet?.cssRules[1];
+        assert.ok(
+            rule instanceof stylesheet.ownerDocument.defaultView!.CSSStyleRule
+        );
+        return rule.selectorText;
+    };
+    const sourceSelector = selectorFrom(style);
+    assert.equal(sourceSelector, regionalSelector);
+    for (const [bodyLang, wrapperLang, sourceLang, expected] of [
+        ['fr-CA', null, null, 'fr-CA'],
+        ['', null, null, ''],
+        [null, null, null, 'en'],
+        ['fr-CA', 'de', null, 'de'],
+        ['fr-CA', 'de', 'es', 'es'],
+    ] as const) {
+        for (const [element, language] of [
+            [body, bodyLang],
+            [wrapper, wrapperLang],
+            [f.source, sourceLang],
+        ] as const) {
+            if (language === null) element.removeAttribute('lang');
+            else element.setAttribute('lang', language);
+        }
+        // Use fresh content so Happy DOM cannot reuse the previous selector match.
+        f.source.innerHTML =
+            '<p class="regional-note">Instructions régionales — <span lang="en" dir="ltr">AB-123</span></p>';
+        const sourceParagraph = f.source.querySelector('.regional-note')!;
+        const retained = wrapper.outerHTML;
+        assert.equal(
+            sourceParagraph.closest('[lang]')?.getAttribute('lang'),
+            expected
+        );
+        const sourceMatches = sourceParagraph.matches(sourceSelector);
+        assert.equal(sourceMatches, bodyLang === 'fr-CA');
+        const prepared = await preparePrintableDOM(dom(f.source), f.options);
+        const frame = f.document.querySelector(frameSelector);
+        try {
+            assert.ok(frame instanceof f.window.HTMLIFrameElement);
+            const printed = frame.contentDocument!;
+            assert.equal(printed.body.getAttribute('lang'), bodyLang);
+            const paragraph = printed.querySelector('.regional-note')!;
+            assert.equal(
+                paragraph.parentElement!.getAttribute('lang'),
+                sourceLang ?? wrapperLang
+            );
+            assert.equal(
+                paragraph.closest('[lang]')?.getAttribute('lang'),
+                expected
+            );
+            assert.equal(
+                paragraph.textContent,
+                'Instructions régionales — AB-123'
+            );
+            const identifier = paragraph.querySelector('span')!;
+            assert.equal(identifier.getAttribute('lang'), 'en');
+            assert.equal(identifier.getAttribute('dir'), 'ltr');
+            assert.equal(identifier.textContent, 'AB-123');
+            const copiedStyle = printed.getElementById(style.id);
+            assert.ok(
+                copiedStyle instanceof printed.defaultView!.HTMLStyleElement
+            );
+            const copiedSelector = selectorFrom(copiedStyle);
+            assert.equal(copiedSelector, sourceSelector);
+            assert.equal(paragraph.matches(copiedSelector), sourceMatches);
+            assert.equal(wrapper.outerHTML, retained);
+            assert.equal(f.source.parentElement, wrapper);
+            assert.equal(body.getAttribute('lang'), bodyLang);
+        } finally {
+            await prepared.dispose();
+        }
+        assert.equal(frame.isConnected, false);
+        assert.equal(f.document.querySelector(frameSelector), null);
+    }
+    assert.equal(print.mock.callCount(), 0);
+    assert.equal(f.after, 0);
 });
 
 test('asynchronous source content is retained until its committed busy marker clears', async (t) => {

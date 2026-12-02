@@ -1036,6 +1036,24 @@ const renderLogin = (page: LoginPageResult): void => {
     }
 };
 
+const noSignatureMethodsMessages = {
+    en: 'No signature methods are enabled.',
+    es: 'No hay métodos de firma habilitados.',
+    fr: 'Aucune méthode de signature n’est activée.',
+    vi: 'Không có phương thức ký nào được bật.',
+    nl: 'Er zijn geen ondertekeningsmethoden ingeschakeld.',
+    de: 'Es sind keine Signaturmethoden aktiviert.',
+    ja: '有効な署名方法がありません。',
+    ko: '활성화된 서명 방법이 없습니다.',
+    pt: 'Nenhum método de assinatura está habilitado.',
+    cs: 'Nejsou povoleny žádné způsoby podpisu.',
+    he: 'לא הופעלו שיטות חתימה.',
+    it: 'Nessun metodo di firma è abilitato.',
+    ka: 'ხელმოწერის არცერთი მეთოდი არ არის ჩართული.',
+    'zh-Hans': '未启用任何签名方式。',
+    ca: 'No hi ha cap mètode de signatura habilitat.',
+} satisfies Record<RuntimeLanguage, string>;
+
 const renderForm = (page: FormLoadedResult): void => {
     const visitor = visitors[activeVisitor];
     const context = visitor.formContext;
@@ -2512,6 +2530,30 @@ const renderForm = (page: FormLoadedResult): void => {
                 );
         }
         if (schema.fieldType === AirtableFieldType.MULTIPLE_ATTACHMENTS) {
+            const attachmentConfig = schema.miniExtConfig;
+            if (
+                directRootForm &&
+                schema.airtableField.id === fieldId &&
+                schema.airtableField.isComputed === false &&
+                fieldConfig.type === AirtableFieldType.MULTIPLE_ATTACHMENTS &&
+                attachmentConfig != null &&
+                'fieldMode' in attachmentConfig &&
+                attachmentConfig.fieldMode === 'hand-signature' &&
+                (attachmentConfig.allowDrawnSignature ?? true) === false &&
+                (attachmentConfig.allowTypedSignature ?? false) === false &&
+                (attachmentConfig.allowUploadedSignature ?? false) === false
+            ) {
+                const message = Object.hasOwn(
+                    noSignatureMethodsMessages,
+                    page.language
+                )
+                    ? noSignatureMethodsMessages[page.language]
+                    : noSignatureMethodsMessages.en;
+                const alert = element('p', message);
+                alert.setAttribute('role', 'alert');
+                control.node.append(alert);
+                continue;
+            }
             const file = element('input');
             file.type = 'file';
             file.hidden = true;

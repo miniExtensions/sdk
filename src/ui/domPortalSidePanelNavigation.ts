@@ -153,8 +153,9 @@ export function createDOMPortalSidePanelNavigation({
             if (!stable) gate.retire();
             previous.disabled = frame.previousRecordId == null;
             next.disabled = frame.nextRecordId == null;
-            if (group.parentNode !== parent) parent.append(group);
-            if (!stable)
+            const reparented = group.parentNode !== parent;
+            if (reparented) parent.append(group);
+            if (!stable || reparented)
                 focus.placed(
                     identity,
                     frame.sourceExtensionSessionId,
@@ -163,7 +164,7 @@ export function createDOMPortalSidePanelNavigation({
                     frame.nextRecordId,
                     previous,
                     next,
-                    true
+                    { restoreInterior: true, reparented }
                 );
         },
         cancel(request) {

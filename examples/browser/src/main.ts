@@ -34,6 +34,8 @@ import {
     createFormPageOwner,
     FormPageError,
     createFormSaveInput,
+    createFormCompletionCountdown,
+    formCompletionLabels,
     makeDefaultSuccessMessage,
     normalizeFormSaveResult,
     openLoadedFormDraft,
@@ -207,6 +209,47 @@ let connection: {
 let request: AbortController | null = null;
 const pendingChildDeleteCancels = new WeakMap<AbortSignal, () => boolean>();
 let disposeFormControls = (): void => {};
+let closeCompletion: ReturnType<typeof createFormCompletionCountdown> | null =
+    null;
+const clearCloseCompletion = (): void => {
+    closeCompletion?.retire();
+    closeCompletion = null;
+};
+
+const showCloseCompletion = (
+    ownerWindow: Window,
+    language: RuntimeLanguage,
+    duration: number,
+    isCurrent: () => boolean
+): void => {
+    if (!isCurrent()) return;
+    const labels = formCompletionLabels[language];
+    const notice = element('p', labels.closing, 'card');
+    notice.setAttribute('role', 'alert');
+    screenNode.replaceChildren(notice);
+    const countdown = createFormCompletionCountdown({
+        start: duration,
+        clock: {
+            now: () => ownerWindow.performance.now(),
+            setTimeout: (callback, milliseconds) =>
+                ownerWindow.setTimeout(callback, Math.ceil(milliseconds)),
+            clearTimeout: (handle) =>
+                ownerWindow.clearTimeout(handle as number),
+        },
+        onComplete: () => {
+            if (!notice.isConnected || !isCurrent()) return;
+            notice.textContent = labels.canClose;
+            try {
+                ownerWindow.close();
+            } catch {
+                // Some browsers reject self-close. The completion stays visible.
+            }
+        },
+    });
+    closeCompletion = countdown;
+    countdown.start();
+};
+
 let stayConfirmation: { isCurrent(): boolean; dispose(): void } | null = null;
 const clearStayConfirmation = (): void => {
     const previous = stayConfirmation;
@@ -577,6 +620,7 @@ const acceptRootLoad = (
 const load = (sessionNotice?: string): void => {
     cancelConfirmation();
     clearStayConfirmation();
+    clearCloseCompletion();
     void run(
         'Loading the published extension…',
         async ({ visitor, client, signal, current }) => {
@@ -3968,6 +4012,29 @@ const renderForm = (page: FormLoadedResult): void => {
         if (!canPresentStayField(fieldId, record.data)) return null;
         return { fieldId, delayMs: delay * 1_000, revision, record };
     };
+    const captureCloseSubmission = (input: Readonly<SaveFormInput>) => {
+        const ownerWindow = document.defaultView;
+        const config = settings(page.payload.publicFields);
+        if (
+            !directRootForm ||
+            page.payload.hasParentExtension !== false ||
+            ownerWindow == null ||
+            ownerWindow.top !== ownerWindow ||
+            input.context.type !== 'direct-url' ||
+            visitor.formContext !== context ||
+            input.formRecord.type !== 'create' ||
+            config.afterFormSubmission !== 'close'
+        )
+            return null;
+        const messageDelay = config.successMessageDelay ?? 0;
+        const closeDelay = config.closeDelay ?? 2;
+        if (typeof messageDelay !== 'number' || typeof closeDelay !== 'number')
+            return null;
+        const delay = messageDelay + closeDelay;
+        if (!Number.isFinite(delay) || delay * 1_000 > 2_147_483_647)
+            return null;
+        return { ownerWindow, duration: Math.max(0, delay), connection };
+    };
     const save = (prepared?: {
         snapshot: FormDraftSnapshot<AirtableValue>;
         current(forOwnSave?: boolean): boolean;
@@ -4028,6 +4095,9 @@ const renderForm = (page: FormLoadedResult): void => {
             discard.disabled = true;
             let normalized: ReturnType<typeof normalizeFormSaveResult>;
             let stay: ReturnType<typeof captureStaySubmission> = null;
+            const submission: {
+                close: ReturnType<typeof captureCloseSubmission>;
+            } = { close: null };
             let dispatched = false;
             let knownNotDispatched = false;
             try {
@@ -4047,6 +4117,8 @@ const renderForm = (page: FormLoadedResult): void => {
                     lifecycle: {
                         dispatch: (submitted, revision) => {
                             stay = captureStaySubmission(submitted, revision);
+                            submission.close =
+                                captureCloseSubmission(submitted);
                             const attempt = recovery.begin(
                                 scope,
                                 recordId,
@@ -4345,6 +4417,20 @@ const renderForm = (page: FormLoadedResult): void => {
             )
                 messages.push('An update link email was sent.');
             status([...messages, ...warnings].join(' '));
+            const completion = submission.close;
+            if (completion != null && result.context.type === 'direct-url')
+                showCloseCompletion(
+                    completion.ownerWindow,
+                    page.language,
+                    completion.duration,
+                    () =>
+                        current() &&
+                        visitor.screen === null &&
+                        visitor.formLoadVersion === loadVersion &&
+                        visitor.formContext === context &&
+                        connection === completion.connection &&
+                        sessionKey(client) === formSession
+                );
         });
     card.addEventListener('submit', async (event) => {
         event.preventDefault();
@@ -4613,6 +4699,7 @@ const renderComments = (
 const render = (): void => {
     cancelConfirmation();
     clearStayConfirmation();
+    clearCloseCompletion();
     disposeFormControls();
     disposeFormControls = () => {};
     refreshOuterEditFrame = () => {};
@@ -4980,4 +5067,5 @@ nodeById('disconnect').addEventListener('click', () => {
 });
 setBusy(false);
 document.defaultView?.addEventListener('pagehide', clearStayConfirmation);
+document.defaultView?.addEventListener('pagehide', clearCloseCompletion);
 render();

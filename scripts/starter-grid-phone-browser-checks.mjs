@@ -175,25 +175,6 @@ async function checkCase(browser, { origin, api, assets }, example) {
                     true
                 );
                 document.addEventListener(
-                    'click',
-                    (event) => {
-                        const link = telephone(event.target);
-                        if (!link) return;
-                        // Stop the external protocol at the fixture boundary while
-                        // letting the real starter link handle click propagation.
-                        const active = !event.defaultPrevented;
-                        event.preventDefault();
-                        trace.activations.push({
-                            href: link.getAttribute('href'),
-                            trusted: event.isTrusted,
-                            detail: event.detail,
-                            active,
-                            intercepted: event.defaultPrevented,
-                        });
-                    },
-                    true
-                );
-                document.addEventListener(
                     'submit',
                     (event) => {
                         if (!event.target.closest('#screen')) return;
@@ -300,6 +281,21 @@ async function checkCase(browser, { origin, api, assets }, example) {
             assert.equal(leaked, false);
         }
         if (example.activate) {
+            // The starter's mounted listener runs first on this target.
+            // Observe its default action decision before blocking the dialer.
+            await link.evaluate((node) => {
+                node.addEventListener('click', (event) => {
+                    const active = !event.defaultPrevented;
+                    event.preventDefault();
+                    window.gridPhoneProof.activations.push({
+                        href: node.getAttribute('href'),
+                        trusted: event.isTrusted,
+                        detail: event.detail,
+                        active,
+                        intercepted: event.defaultPrevented,
+                    });
+                });
+            });
             await load.focus();
             for (let index = 0; index < 18; index++) {
                 await page.keyboard.press('Tab');

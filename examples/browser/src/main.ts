@@ -700,6 +700,24 @@ const renderPassword = (
     screenNode.append(card);
 };
 
+const missingLoginRecordErrors = {
+    en: 'Could not find record.',
+    es: 'No se pudo encontrar el registro.',
+    fr: 'Impossible de trouver l’enregistrement.',
+    vi: 'Không thể tìm thấy bản ghi.',
+    nl: 'Kon record niet vinden.',
+    de: 'Datensatz konnte nicht gefunden werden.',
+    ja: 'レコードが見つかりませんでした。',
+    ko: '레코드를 찾을 수 없습니다.',
+    pt: 'Não foi possível encontrar o registro.',
+    cs: 'Záznam se nepodařilo najít.',
+    he: 'לא ניתן למצוא רשומה.',
+    it: 'Impossibile trovare il record.',
+    ka: 'ჩანაწერი ვერ მოიძებნა.',
+    'zh-Hans': '找不到记录。',
+    ca: "No s'ha pogut trobar el registre.",
+} satisfies Record<RuntimeLanguage, string>;
+
 const renderLogin = (page: LoginPageResult): void => {
     const visitor = visitors[activeVisitor];
     const revision = visitor.revision;
@@ -783,10 +801,12 @@ const renderLogin = (page: LoginPageResult): void => {
         submitted: ReturnType<typeof credentials>;
         current: () => boolean;
     };
+    const showDefaultMissingRecord = () =>
+        status('No matching login record was found.', true);
     const loginWithCredentials = async (
         { visitor: owner, client, signal, current }: RequestContext,
         loginCredentials: ReturnType<typeof credentials>,
-        onMissing?: () => void
+        onMissing = showDefaultMissingRecord
     ): Promise<(() => void) | undefined> => {
         const flow = owner.authentication?.flow;
         const result =
@@ -808,8 +828,7 @@ const renderLogin = (page: LoginPageResult): void => {
                 'grant' in result ? result.grant : undefined
             );
         if (result.type === 'no-record') {
-            status('No matching login record was found.', true);
-            onMissing?.();
+            onMissing();
             return;
         }
         owner.verification = {
@@ -885,6 +904,26 @@ const renderLogin = (page: LoginPageResult): void => {
                 context,
                 loginCredentials,
                 () => {
+                    if (copy?.ifRecordDoesNotExist === 'errorMessage') {
+                        const message =
+                            copy.customErrorMessageIfRecordDoesNotExist;
+                        const fallback = Object.hasOwn(
+                            missingLoginRecordErrors,
+                            page.language
+                        )
+                            ? missingLoginRecordErrors[page.language]
+                            : missingLoginRecordErrors.en;
+                        status(
+                            copy.enableCustomErrorMessage === true &&
+                                typeof message === 'string' &&
+                                message.trim()
+                                ? message
+                                : fallback,
+                            true
+                        );
+                        return;
+                    }
+                    showDefaultMissingRecord();
                     if (
                         page.payload.publicFields.type !== 'form' ||
                         signUpButton == null

@@ -19,6 +19,10 @@ const submit = 'Open renewal';
 const defaultTitle = 'Visitor login';
 const defaultSubmit = 'Log in and use session';
 const emailAddress = 'renewal@example.test';
+const missingRecordEmail = 'test@example.com';
+const correctedEmail = 'corrected@example.test';
+const defaultNoRecord = 'No matching login record was found.';
+const nativeNoRecord = 'Could not find record.';
 const safeHref = 'https://example.invalid/renewals';
 const richSubtitle =
     '<p onclick="void(0)">Use the <strong>email</strong> we have on <em>file</em>. ' +
@@ -44,6 +48,58 @@ const scenes = [
         submit: '<strong>Continue</strong>',
     },
     { name: 'submit-control', title, subtitle, submit, click: true },
+];
+
+const renewalError = 'No renewal record was found for that email.';
+const fixtureError = 'Custom missing record message';
+const paddedError = '  Use <strong>another email</strong>.  ';
+const noRecordScenes = [
+    {
+        name: 'no-record-published',
+        title,
+        subtitle,
+        submit,
+        noRecord: { enabled: true, message: renewalError },
+        expectedStatus: renewalError,
+        retry: true,
+    },
+    {
+        name: 'no-record-fixture',
+        noRecord: { enabled: true, message: fixtureError },
+        expectedStatus: fixtureError,
+    },
+    {
+        name: 'no-record-disabled',
+        noRecord: { enabled: false, message: 'Stale custom message' },
+        expectedStatus: nativeNoRecord,
+    },
+    {
+        name: 'no-record-blank',
+        noRecord: { enabled: true, message: '   ' },
+        expectedStatus: nativeNoRecord,
+    },
+    {
+        name: 'no-record-spanish',
+        language: 'es',
+        noRecord: { enabled: false, message: 'Stale custom message' },
+        expectedStatus: 'No se pudo encontrar el registro.',
+    },
+    {
+        name: 'no-record-padded-literal',
+        noRecord: { enabled: true, message: paddedError },
+        expectedStatus: paddedError,
+    },
+    {
+        name: 'no-record-portal',
+        portal: true,
+        noRecord: { enabled: true, message: fixtureError },
+        expectedStatus: defaultNoRecord,
+    },
+    {
+        name: 'no-record-unset-mode',
+        noRecord: { enabled: true, message: fixtureError, mode: null },
+        expectedStatus: defaultNoRecord,
+    },
 ];
 
 function readStarter(starterDirectory) {
@@ -102,7 +158,7 @@ async function loadFixtures() {
 
 function authPage(fixtures, scene) {
     const page = fixtures.loginPage();
-    page.language = 'en';
+    page.language = scene.language ?? 'en';
     const id = 'field_email';
     const email = {
         fieldType: 'email',
@@ -126,7 +182,16 @@ function authPage(fixtures, scene) {
             : {}),
     });
     const state = page.payload.publicFields.state;
-    state.ifRecordDoesNotExist = null;
+    if (scene.noRecord) {
+        const { enabled, message, mode = 'errorMessage' } = scene.noRecord;
+        Object.assign(state, {
+            ifRecordDoesNotExist: mode,
+            enableCustomErrorMessage: enabled,
+            customErrorMessageIfRecordDoesNotExist: message,
+        });
+    } else {
+        state.ifRecordDoesNotExist = null;
+    }
     for (const [key, flag, name] of [
         ['title', 'enableLoginPageTitle', 'loginPageTitle'],
         ['subtitle', 'enableLoginPageSubtitle', 'loginPageSubtitle'],
@@ -177,12 +242,26 @@ async function inspectRichInstructions(block) {
     );
 }
 
-async function runCase(browser, fixture, scene, assets, baseline) {
+async function runCase(
+    browser,
+    fixture,
+    scene,
+    assets,
+    { baseline, noRecordBaseline }
+) {
     const context = await browser.newContext({
         viewport: { width: 375, height: 900 },
         serviceWorkers: 'block',
     });
     const refused = [];
+    const attempts = [];
+    if (scene.noRecord) {
+        attempts.push({ action: 'Enter', address: missingRecordEmail });
+        if (scene.retry)
+            attempts.push({ action: 'click', address: correctedEmail });
+    } else if (scene.click) {
+        attempts.push({ action: 'click', address: emailAddress });
+    }
     try {
         await context.route('**/*', (route) => {
             const request = route.request();
@@ -196,7 +275,7 @@ async function runCase(browser, fixture, scene, assets, baseline) {
             return route.abort();
         });
         await context.addInitScript(
-            ({ fixture, origin, loadRoute, loginRoute, click }) => {
+            ({ fixture, origin, loadRoute, loginRoute, lookupCount }) => {
                 const calls = [];
                 const submits = [];
                 window.__starterLoginReceipt = () => ({ calls, submits });
@@ -230,7 +309,11 @@ async function runCase(browser, fixture, scene, assets, baseline) {
                     ) {
                         if (route === loadRoute && calls.length === 1)
                             return Response.json(fixture);
-                        if (click && route === loginRoute && calls.length === 2)
+                        if (
+                            route === loginRoute &&
+                            calls.length > 1 &&
+                            calls.length <= 1 + lookupCount
+                        )
                             return Response.json({ type: 'no-record' });
                     }
                     throw new Error(
@@ -243,14 +326,19 @@ async function runCase(browser, fixture, scene, assets, baseline) {
                 origin,
                 loadRoute,
                 loginRoute,
-                click: scene.click === true,
+                lookupCount: attempts.length,
             }
         );
 
         const page = await context.newPage();
         page.setDefaultTimeout(5_000);
         const pageErrors = [];
+        const nativeDialogs = [];
         page.on('pageerror', (error) => pageErrors.push(error.message));
+        page.on('dialog', (dialog) => {
+            nativeDialogs.push(dialog.type());
+            void dialog.dismiss();
+        });
         await page.goto(origin);
         await page.locator('#api-origin').fill(origin);
         await page.locator('#share-id').fill('share_example');
@@ -339,30 +427,100 @@ async function runCase(browser, fixture, scene, assets, baseline) {
             [loadRoute]
         );
         assert.deepEqual(observed.submits, []);
-        if (scene.click) {
-            await email.fill(emailAddress);
-            await primary.click();
-            await page
-                .getByText('No matching login record was found.', {
-                    exact: true,
-                })
-                .waitFor();
+        const lookups = [];
+        const original = attempts.length
+            ? await email.evaluateHandle((input) => ({
+                  input,
+                  form: input.form,
+              }))
+            : null;
+        for (const [index, { action, address }] of attempts.entries()) {
+            await email.fill(address);
+            if (action === 'Enter') await email.press('Enter');
+            else await primary.click();
+            await page.waitForFunction(
+                (calls) =>
+                    document
+                        .getElementById('screen')
+                        .getAttribute('aria-busy') === 'false' &&
+                    document
+                        .getElementById('status')
+                        .classList.contains('error') &&
+                    window.__starterLoginReceipt().calls.length >= calls,
+                index + 2
+            );
             observed = await receipt();
             assert.deepEqual(
                 observed.calls.map(({ route }) => route),
-                [loadRoute, loginRoute]
+                [loadRoute, ...Array(index + 1).fill(loginRoute)]
             );
-            assert.deepEqual(observed.calls[1].body, {
+            assert.deepEqual(observed.calls[index + 1].body, {
                 extensionId: fixture.extensionId,
-                loginCredentials: { Email: emailAddress },
+                loginCredentials: { Email: address },
                 miniExtStorageV4: {},
             });
-            assert.deepEqual(observed.submits, [
-                { trusted: true, ownButton: true, submitText },
-            ]);
+            assert.deepEqual(
+                observed.submits,
+                Array.from({ length: index + 1 }, () => ({
+                    trusted: true,
+                    ownButton: true,
+                    submitText,
+                }))
+            );
+            const status = page.locator('#status');
+            const displayed = await status.textContent();
+            assert.equal(
+                displayed,
+                noRecordBaseline
+                    ? defaultNoRecord
+                    : (scene.expectedStatus ?? defaultNoRecord),
+                scene.name
+            );
+            assert.equal(await status.isVisible(), true);
+            assert.equal(await status.locator('*').count(), 0);
+            const retainedEmail = await email.inputValue();
+            assert.equal(retainedEmail, address);
+            assert.equal(await email.isEditable(), true);
+            assert.equal(await primary.isEnabled(), true);
+            const dialogCount = await page
+                .locator('dialog[open],[role="dialog"]')
+                .count();
+            assert.equal(dialogCount, 0);
+            assert.equal(page.url(), origin + '/');
+            const controls = await original.evaluate(({ input, form }) => ({
+                sameForm:
+                    form.isConnected &&
+                    document.querySelector('#screen form') === form,
+                sameEmail:
+                    input.isConnected &&
+                    form.querySelector('input[type="email"]') === input,
+                focus:
+                    document.activeElement === input
+                        ? 'email'
+                        : document.activeElement ===
+                            form.querySelector('button[type="submit"]')
+                          ? 'submit'
+                          : document.activeElement?.tagName,
+            }));
+            assert.equal(controls.sameForm, true);
+            assert.equal(controls.sameEmail, true);
+            assert.equal(
+                controls.focus,
+                action === 'Enter' ? 'email' : 'submit'
+            );
+            lookups.push({
+                action,
+                displayed,
+                retainedEmail,
+                dialogCount,
+                ...controls,
+                loginInput: observed.calls[index + 1].body,
+            });
         }
+        await original?.dispose();
         assert.deepEqual(refused, []);
         assert.deepEqual(pageErrors, []);
+        assert.deepEqual(nativeDialogs, []);
         return {
             name: scene.name,
             heading: headingText,
@@ -376,6 +534,7 @@ async function runCase(browser, fixture, scene, assets, baseline) {
             routes: observed.calls.map(({ route }) => route),
             submits: observed.submits,
             ...(scene.click ? { loginInput: observed.calls[1].body } : {}),
+            ...(scene.noRecord ? { lookups } : {}),
         };
     } finally {
         await context.close();
@@ -386,24 +545,30 @@ export async function checkStarterFormLoginCopyBrowser({
     starterDirectory,
     browser,
     baseline = false,
+    noRecordBaseline = false,
 }) {
     const { assets, starterSha256 } = readStarter(starterDirectory);
     const fixtures = await loadFixtures();
-    const selected = baseline
-        ? scenes.filter(({ name, click }) => name === 'all' || click)
-        : scenes;
+    const selected = noRecordBaseline
+        ? noRecordScenes
+        : baseline
+          ? scenes.filter(({ name, click }) => name === 'all' || click)
+          : [...scenes, ...noRecordScenes];
     const cases = [];
     for (const scene of selected)
         cases.push(
-            await runCase(
-                browser,
-                authPage(fixtures, scene),
-                scene,
-                assets,
-                baseline
-            )
+            await runCase(browser, authPage(fixtures, scene), scene, assets, {
+                baseline,
+                noRecordBaseline,
+            })
         );
-    return { browser: browser.version(), starterSha256, baseline, cases };
+    return {
+        browser: browser.version(),
+        starterSha256,
+        baseline,
+        ...(noRecordBaseline ? { noRecordBaseline } : {}),
+        cases,
+    };
 }
 
 if (
@@ -412,7 +577,9 @@ if (
 ) {
     const [directory, output, mode = 'candidate'] = process.argv.slice(2);
     assert.ok(
-        directory && output && ['baseline', 'candidate'].includes(mode),
+        directory &&
+            output &&
+            ['baseline', 'no-record-baseline', 'candidate'].includes(mode),
         'Provide the built starter directory, report path, and optional baseline mode.'
     );
     const { chromium } = require('playwright');
@@ -428,6 +595,7 @@ if (
             starterDirectory: resolve(directory),
             browser,
             baseline: mode === 'baseline',
+            noRecordBaseline: mode === 'no-record-baseline',
         });
         mkdirSync(dirname(resolve(output)), { recursive: true });
         const json = JSON.stringify(report, null, 2) + '\n';

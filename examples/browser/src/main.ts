@@ -1109,6 +1109,12 @@ const renderForm = (page: FormLoadedResult): void => {
             element('p', formQueries.diagnostic, 'child-query-diagnostic')
         );
     card.noValidate = true; // Display the server's complete validation result.
+    if (presentOuterForm && recordId != null && opening?.recordTitle != null) {
+        const recordTitle = element('h2', opening.recordTitle);
+        recordTitle.dataset.portalChildRecordTitle = '';
+        recordTitle.title = opening.recordTitle;
+        card.append(recordTitle);
+    }
     card.append(element('h2', page.payload.extensionName ?? 'Custom Form'));
     const navigationSlot = adjacentEdit == null ? null : element('div');
     if (navigationSlot) card.append(navigationSlot);

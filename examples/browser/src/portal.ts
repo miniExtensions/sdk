@@ -4,6 +4,11 @@ import {
 } from './portalFilter.js';
 import { mountPortalSortEditor, type PortalSortEditor } from './portalSort.js';
 import {
+    capturePortalChildTitles,
+    unnamedPortalRecord,
+    type PortalChildTitles,
+} from './portalChildTitle.js';
+import {
     portalDuplicateOpeningFields,
     portalDuplicatePrefill,
     type PortalDuplicatePrefill,
@@ -617,6 +622,7 @@ export type PortalEditNavigation = {
 
 export type PortalFormOpener = {
     button: HTMLButtonElement;
+    recordTitle?: string;
     canRestoreFocus?(): boolean;
     navigation?: PortalEditNavigation;
     arrivedFromAdjacent?: boolean;
@@ -761,6 +767,7 @@ export const createPortalView = (options: {
         editor
     );
     let data: PortalCollectionSnapshot | null = null;
+    let childTitles: PortalChildTitles | null = null;
     let dataScope: PortalOwnerScope | null = null;
     let collection: PortalCollection | null = null;
     let needsRefresh = false;
@@ -811,6 +818,7 @@ export const createPortalView = (options: {
         // Retire eligibility before abort callbacks can reenter.
         const previous = collection;
         collection = null;
+        childTitles = null;
         readRequired = true;
         revokeRecordLinks();
         next.disabled = true;
@@ -918,6 +926,14 @@ export const createPortalView = (options: {
         return available.legacy
             ? viewSelect.value === ''
             : available.views.some((view) => view.id === viewSelect.value);
+    };
+    const titleFieldId = (): string | null => {
+        const view = selectedView()?.config;
+        const configured =
+            view?.viewBehavior === 'custom'
+                ? view.customPrimaryField
+                : config()?.customPrimaryField;
+        return typeof configured === 'string' ? configured : null;
     };
     // Custom views replace these layout settings, including omitted values.
     const layoutSetting = (
@@ -1467,6 +1483,15 @@ export const createPortalView = (options: {
                             0
                         );
                 }
+                const configuredTitle = titleFieldId();
+                const recordTitle =
+                    recordId !== null && configuredTitle !== null
+                        ? ((childTitles?.fieldId === configuredTitle
+                              ? childTitles.records.get(recordId)
+                              : undefined) ??
+                          unnamedPortalRecord(page.language))
+                        : undefined;
+                if (!accepted()) return;
                 opened = true;
                 options.openChild(
                     loaded,
@@ -1486,6 +1511,7 @@ export const createPortalView = (options: {
                     prior == null && opener != null
                         ? {
                               button: opener.button,
+                              recordTitle,
                               navigation:
                                   recordId == null
                                       ? undefined
@@ -2738,6 +2764,21 @@ export const createPortalView = (options: {
                         return;
                     }
                     if (result != null) {
+                        const configuredTitle = titleFieldId();
+                        const linkedTableId = tableId();
+                        childTitles =
+                            configuredTitle === null || linkedTableId === null
+                                ? null
+                                : capturePortalChildTitles({
+                                      page: result.raw,
+                                      tableId: linkedTableId,
+                                      linkedFieldId: fieldSelect.value,
+                                      titleFieldId: configuredTitle,
+                                      legacyDetails:
+                                          page.payload
+                                              .linkedRecordFieldIdToDetailFields,
+                                      previous: childTitles,
+                                  });
                         data = result.snapshot;
                         dataScope = { ...options.getScope() };
                     }

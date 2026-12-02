@@ -692,6 +692,103 @@ describe('actual starter manual Compute', () => {
         assert.equal(fixture.loads(), 1);
     });
 
+    it('computes a cleared field that becomes hidden and sends that field as null', async (test) => {
+        const loaded = form();
+        const adjacentSchema = loaded.payload.fieldIdsToSchemas[adjacent];
+        assert.ok(adjacentSchema);
+        adjacentSchema.miniExtConfig = {
+            ...adjacentSchema.miniExtConfig,
+            hideFieldIfEmpty: true,
+        };
+        const fixture = await mount(test, loaded, {
+            mountFieldId: effort,
+            save: async () => saved({ [effort]: 60, [adjacent]: null }),
+        });
+        const card = fixture.field(effort).closest('form');
+        assert.ok(card);
+        assert.equal(fixture.field(adjacent).value, 'Keep adjacent draft');
+        assert.equal(fixture.field(adjacent).closest('[hidden]'), null);
+        fixture.edit(adjacent, '');
+        assert.ok(fixture.field(adjacent).closest('[hidden]'));
+        assert.equal(fixture.saves.length, 0);
+
+        const action = card.querySelector('button[type="submit"]');
+        assert.ok(action instanceof fixture.window.HTMLButtonElement);
+        const actionLabel = action.textContent?.trim();
+        action.click();
+        await waitFor(() => fixture.saves.length === 1);
+        const request = fixture.saves[0];
+        assert.equal(request.isComputeMode, true);
+        assert.equal(actionLabel, 'Save and Continue');
+        assert.deepEqual(request.formRecord, {
+            type: 'edit',
+            recordId,
+            tableId,
+            data: { [effort]: 60, [adjacent]: null },
+        });
+        assert.deepEqual(request.formFieldIdsWithUnsavedChanges, [adjacent]);
+        assert.equal(fixture.loads(), 1);
+    });
+
+    it('keeps a read-only value erased by Compute absent from the subsequent ordinary Save', async (test) => {
+        const loaded = form();
+        const adjacentSchema = loaded.payload.fieldIdsToSchemas[adjacent];
+        assert.ok(adjacentSchema);
+        adjacentSchema.miniExtConfig = { readOnly: true };
+        const fixture = await mount(test, loaded, {
+            mountFieldId: effort,
+            save: async () => saved({ [effort]: 7384 }),
+        });
+        assert.equal(fixture.field(adjacent).disabled, true);
+        assert.equal(fixture.field(adjacent).value, 'Keep adjacent draft');
+        fixture.edit(effort, '2:03:04');
+        fixture.button('Save and Continue').click();
+        await waitFor(
+            () =>
+                fixture.saves.length === 1 &&
+                fixture.window.document
+                    .getElementById('screen')
+                    ?.getAttribute('aria-busy') === 'false'
+        );
+        assert.equal(fixture.saves[0].isComputeMode, true);
+        assert.equal(fixture.field(effort).value, '2:03:04');
+        assert.equal(fixture.field(adjacent).value, '');
+        assert.equal(fixture.field(adjacent).disabled, true);
+        fixture.button('Save').click();
+        await waitFor(() => fixture.saves.length === 2);
+        const final = fixture.saves[1];
+        assert.equal(final.isComputeMode, false);
+        assert.deepEqual(final.formRecord.data, { [effort]: 7384 });
+        assert.deepEqual(final.formFieldIdsWithUnsavedChanges, []);
+        assert.equal(fixture.loads(), 1);
+    });
+
+    it('refuses Review for an all-read-only manual Compute root Edit without sending a request', async (test) => {
+        const loaded = form();
+        loaded.payload.publicFields.state.promptUserBeforeSubmission = true;
+        for (const schema of Object.values(loaded.payload.fieldIdsToSchemas))
+            schema.miniExtConfig = { readOnly: true };
+        const fixture = await mount(test, loaded, {
+            mountFieldId: effort,
+            save: async () => saved(),
+        });
+        const { window } = fixture;
+        const card = fixture.field(effort).closest('form');
+        assert.ok(card);
+        assert.equal(fixture.field(effort).disabled, true);
+        assert.equal(fixture.field(adjacent).disabled, true);
+        card.dispatchEvent(
+            new window.Event('submit', { bubbles: true, cancelable: true })
+        );
+        await settled();
+        assert.equal(
+            Boolean(window.document.querySelector('dialog[open]')),
+            false
+        );
+        assert.equal(fixture.saves.length, 0);
+        assert.equal(fixture.loads(), 1);
+    });
+
     for (const [mismatch, identity] of [
         ['record', { recordId: 'rec_unrelated' }],
         [

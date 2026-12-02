@@ -3171,27 +3171,36 @@ const renderForm = (page: FormLoadedResult): void => {
             config.computeMode === 'manual'
         );
     };
-    const manualComputeValues = (
+    const visibleWritableManualFieldIds = (
         snapshot: FormDraftSnapshot<AirtableValue>
     ) => {
         if (!isManualComputeForm() || bindingOwner == null) return [];
         const visibility = visibilityFor(snapshot.data);
-        return bindingOwner.controller.getState().fields.flatMap((field) => {
-            const { fieldId } = field;
+        return bindingOwner.controller
+            .getState()
+            .fields.filter(
+                ({ fieldId, readOnly }) =>
+                    !readOnly &&
+                    controls.has(fieldId) &&
+                    visibility[fieldId]?.type === 'visible'
+            )
+            .map(({ fieldId }) => fieldId);
+    };
+    const manualComputeValues = (snapshot: FormDraftSnapshot<AirtableValue>) =>
+        visibleWritableManualFieldIds(snapshot).flatMap((fieldId) => {
             const value = snapshot.data[fieldId];
-            return !field.readOnly &&
-                visibility[fieldId]?.type === 'visible' &&
-                snapshot.dirtyFieldIds.includes(fieldId) &&
+            return snapshot.dirtyFieldIds.includes(fieldId) &&
                 Object.hasOwn(snapshot.data, fieldId) &&
                 value !== undefined
                 ? [[fieldId, value] as const]
                 : [];
         });
-    };
-    const needsManualCompute = () => {
-        const snapshot = drafts.snapshot(draft);
-        return snapshot != null && manualComputeValues(snapshot).length !== 0;
-    };
+    // Hidden dirty values still travel in the native Compute request.
+    // Only visible writable values can be acknowledged by its response.
+    const needsManualCompute = (snapshot = drafts.snapshot(draft)) =>
+        snapshot != null &&
+        snapshot.dirtyFieldIds.length !== 0 &&
+        visibleWritableManualFieldIds(snapshot).length !== 0;
     if (directRootForm && !manualPages && recordId != null)
         updateManualComputeAction = () => {
             const configured = settings(
@@ -4074,7 +4083,7 @@ const renderForm = (page: FormLoadedResult): void => {
                     !pendingFiles.pending());
             if (
                 compute &&
-                (compute.values.length === 0 || !computeCurrent(true))
+                (!needsManualCompute(snapshot) || !computeCurrent(true))
             )
                 return;
             if (linkedFilterViews.size !== 0 && !ownsLinkedFilters()) {
@@ -4361,10 +4370,7 @@ const renderForm = (page: FormLoadedResult): void => {
                                 compute.fieldRevisions.get(id)
                         )
                     ),
-                    serverData: {
-                        ...page.payload.formRecord.data,
-                        ...result.record.fields,
-                    },
+                    serverData: result.record.fields,
                     addOnlyTextFieldIds,
                     areValuesEquivalent: (current, submitted) =>
                         Object.is(current, submitted) ||
@@ -4671,7 +4677,8 @@ const renderForm = (page: FormLoadedResult): void => {
                 {
                     formatReadOnlyPercent: true,
                     formatCurrency: true,
-                    allowManualCompute: isManualComputeForm(),
+                    allowManualCompute:
+                        visibleWritableManualFieldIds(snapshot).length !== 0,
                 }
             );
             const clientDateZoneRequired = rows.some(({ fieldId }) => {

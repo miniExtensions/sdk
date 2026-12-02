@@ -189,6 +189,136 @@ async function checkTerminalEmptyPages(mount) {
     }
 }
 
+async function checkResponsiveReadOnlyGrid(mount) {
+    const portal = readOnlyPagingPortal('grid', 'en', 'Nothing assigned yet');
+    portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig.onMobileShowRecordsAs =
+        'list';
+    const details =
+        portal.payload.linkedRecordFieldIdToDetailFields.fld_children;
+    details.push({
+        ...details[1],
+        fieldId: 'fld_hidden',
+        fieldName: 'Hidden detail',
+        titleOverride: 'Hidden detail',
+        isHidden: true,
+    });
+    const cursor = 'opaque:/next?token=keep+this==';
+    const first = page(
+        [
+            record('rec_b', 'Accepted B', 'Accepted detail B'),
+            record('rec_a', 'Accepted A', ''),
+        ],
+        cursor,
+        { customViewDetailFields: { fld_children: details } }
+    );
+    const table = first.tableIdsToLinkedTableStates.tbl_children;
+    table.airtableFields[1].config = { type: 'singleLineText' };
+    table.airtableFields.push({
+        ...table.airtableFields[1],
+        id: 'fld_hidden',
+        name: 'Hidden detail',
+    });
+    Object.assign(table.recordIdsToAirtableRecords.rec_a.fields, {
+        Quantity: 'Field-name decoy',
+        fld_hidden: 'Hidden value decoy',
+    });
+    table.recordIdsToAirtableRecords.rec_excluded = record(
+        'rec_excluded',
+        'Unreturned record decoy'
+    );
+    const nextReply = deferred();
+    const pages = [first, nextReply.promise, page([])];
+    const h = await mount({
+        portal,
+        handlers: { list: () => pages.shift() },
+    });
+    try {
+        const root = h.view.node;
+        const next = button(root, 'Next page');
+        const listSelector = 'ul[data-portal-record-list]';
+        const resize = (width) =>
+            h.window.happyDOM.setViewport({ width, height: 780 });
+        const ids = ['rec_b', 'rec_a'];
+        const assertList = () => {
+            assert.equal(root.querySelectorAll(listSelector).length, 1);
+            const list = root.querySelector(listSelector);
+            const items = [...list.children];
+            assert(items.every((item) => item.localName === 'li'));
+            assert.deepEqual(
+                items.map((item) => item.dataset.recordId),
+                ids
+            );
+            assert.deepEqual(
+                items.map((item) => [
+                    item.querySelector(
+                        'p[data-portal-record-title][data-field-id="fld_title"]'
+                    )?.textContent,
+                    item.querySelector('dl > [data-field-id="fld_quantity"] dt')
+                        ?.textContent,
+                    item.querySelector('dl > [data-field-id="fld_quantity"] dd')
+                        ?.textContent,
+                ]),
+                [
+                    ['Accepted B', 'Count', 'Accepted detail B'],
+                    ['Accepted A', 'Count', ''],
+                ]
+            );
+            assert.doesNotMatch(list.textContent, /decoy|Hidden detail/);
+            assert.deepEqual(rowIds(root), []);
+        };
+        resize(639);
+        await h.click('Load records');
+        assertList();
+        resize(640);
+        await waitFor(() => rowIds(root).length === 2);
+        assert.deepEqual(rowIds(root), ids);
+        assert.equal(root.querySelector(listSelector), null);
+        assert.equal(h.calls.length, 1);
+
+        next.click();
+        await waitFor(() => h.calls.length === 2);
+        resize(639);
+        await waitFor(() => root.querySelector(listSelector) != null);
+        assertList();
+        assert.equal(next.disabled, true);
+        assert.equal(root.querySelector(portalEmptyNotice), null);
+        nextReply.resolve({
+            ...first,
+            airtableOffset: null,
+            recordIds: [],
+        });
+        await h.settle();
+        assertList();
+        assert.equal(root.querySelector(portalEmptyNotice), null);
+
+        await h.click('Load records');
+        const noticeText = () =>
+            [...root.querySelectorAll(portalEmptyNotice)].map(
+                (notice) => notice.textContent
+            );
+        assert.deepEqual(noticeText(), ['Nothing assigned yet']);
+        resize(640);
+        await waitFor(() => root.querySelector('table') != null);
+        assert.deepEqual(noticeText(), ['Nothing assigned yet']);
+        assert.deepEqual(
+            h.calls.map(({ operation, input }) => [
+                operation,
+                input.airtableOffset,
+            ]),
+            [
+                ['list', null],
+                ['list', cursor],
+                ['list', null],
+            ]
+        );
+        assert.deepEqual(h.failures, []);
+        assert.deepEqual(h.handoffs, []);
+        assert.deepEqual(h.networkAttempts, []);
+    } finally {
+        await h.dispose();
+    }
+}
+
 async function checkTerminalEmptyOwnership(mount) {
     const custom = '  <strong>Nothing assigned yet</strong>  ';
     const olderCursor = 'opaque:/old?token=next+page==';
@@ -3076,6 +3206,7 @@ export async function checkBrowserPortalExample({
                 await h.dispose();
                 await checkTerminalEmptyPages(mount);
                 await checkTerminalEmptyOwnership(mount);
+                await checkResponsiveReadOnlyGrid(mount);
             }
         );
 

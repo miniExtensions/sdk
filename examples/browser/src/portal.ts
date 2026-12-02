@@ -940,6 +940,8 @@ export const createPortalView = (options: {
     card.append(eligibilityMessage);
     const actions = element('div', undefined, 'actions');
     const results = element('div', undefined, 'table-scroll');
+    const wideViewport =
+        card.ownerDocument.defaultView?.matchMedia?.('(min-width: 640px)');
     const emptyRecords = element('p', undefined, 'hint');
     emptyRecords.dataset.portalEmptyRecords = '';
     emptyRecords.setAttribute('role', 'status');
@@ -1173,6 +1175,23 @@ export const createPortalView = (options: {
             : selectedView()?.config?.viewBehavior === 'custom'
               ? selectedView()?.config?.[key]
               : config()?.[key];
+    const isReadOnlyRecordLayout = (layout: unknown, allowEditing: boolean) =>
+        (layout === 'grid' || layout === 'list') &&
+        (!allowEditing ||
+            ((layout === 'list' ||
+                layoutSetting('disableInlineEdit') === true) &&
+                configuredChildId(config(), false) == null &&
+                (!directRelationship() ||
+                    layoutSetting('allowUsersToUnlinkRecords') !== true))) &&
+        creatingChildId() == null;
+    const usesMobileList = (layout: unknown, view?: CustomView['config']) =>
+        layout === 'grid' &&
+        isReadOnlyRecordLayout(
+            layout,
+            view?.disableEditingForCustomView !== true
+        ) &&
+        (view?.viewBehavior === 'custom' ? view : config())
+            ?.onMobileShowRecordsAs !== 'grid';
     const fillViews = (): void => {
         const previousView = viewSelect.value;
         const available = availableViews(fieldSelect.value);
@@ -2312,6 +2331,25 @@ export const createPortalView = (options: {
         const allowGridInlineEditing =
             allowEditing && layoutSetting('disableInlineEdit') !== true;
         const isReadOnlyGrid = isGrid && !allowGridInlineEditing;
+        const recordList =
+            wideViewport?.matches === false &&
+            usesMobileList(layout, view?.config)
+                ? element('ul', undefined, 'portal-mobile-record-list')
+                : null;
+        if (recordList !== null) {
+            recordList.dataset.portalRecordList = '';
+            recordList.setAttribute('role', 'list');
+        }
+        const configuredTitle = recordList === null ? null : titleFieldId();
+        const primaryColumn =
+            recordList === null
+                ? undefined
+                : (columns.find(
+                      (column) => column.fieldId === configuredTitle
+                  ) ??
+                  columns.find(
+                      (column) => column.airtableField.isPrimaryField
+                  ));
         const renderedData = data;
         const renderedOwner = dataScope == null ? null : { ...dataScope };
         const renderedFieldId = fieldSelect.value;
@@ -2759,6 +2797,36 @@ export const createPortalView = (options: {
                 }
                 row.append(cell);
             }
+            if (recordList !== null) {
+                // The Grid's admitted summaries already enforce the value and
+                // ownership policy. Keep its actions out of the List.
+                const item = element('li');
+                item.dataset.recordId = recordId;
+                const details = element('dl');
+                for (const [index, column] of columns.entries()) {
+                    const text = row.cells[index]?.textContent ?? '';
+                    if (column === primaryColumn) {
+                        const title = element('p', text);
+                        title.dataset.portalRecordTitle = '';
+                        title.dataset.fieldId = column.fieldId;
+                        item.append(title);
+                    } else {
+                        const detail = element('div');
+                        detail.dataset.fieldId = column.fieldId;
+                        detail.append(
+                            element(
+                                'dt',
+                                column.title ?? column.airtableField.name
+                            ),
+                            element('dd', text)
+                        );
+                        details.append(detail);
+                    }
+                }
+                if (details.childElementCount > 0) item.append(details);
+                recordList.append(item);
+                continue;
+            }
             const controls = element('td', undefined, 'record-actions');
             if (allowEditing && configuredChildId(config(), false) != null) {
                 const ownsOpener = (): boolean =>
@@ -3024,7 +3092,7 @@ export const createPortalView = (options: {
         }
         table.append(tbody);
         // A later cell can retire the lease after earlier cells were formatted.
-        // Publish the detached table only while the whole render is still owned.
+        // Publish the detached results only while the whole render is still owned.
         if (!summaryIsCurrent()) return;
         rowOpeners = openers;
         results.append(
@@ -3033,27 +3101,17 @@ export const createPortalView = (options: {
                 `${data.recordIds.length} loaded records${data.airtableOffset == null ? '' : ' · more available'}`,
                 'hint'
             ),
-            table
+            recordList ?? table
         );
         if (data.recordIds.length === 0) {
-            const settings = config();
-            const canEditRecords =
-                allowEditing &&
-                (configuredChildId(settings, false) != null ||
-                    (directRelationship() &&
-                        layoutSetting('allowUsersToUnlinkRecords') === true));
-            const readOnlyGridOrList =
-                (isReadOnlyGrid || layout === 'list') &&
-                !canEditRecords &&
-                creatingChildId() == null;
-            if (!readOnlyGridOrList) {
+            if (!isReadOnlyRecordLayout(layout, allowEditing)) {
                 results.append(element('p', 'No matching records.', 'hint'));
             } else if (
                 renderedCollection !== null &&
                 !readRequired &&
                 data.airtableOffset === null
             ) {
-                const message = settings?.customNoRecordsFoundMessage;
+                const message = config()?.customNoRecordsFoundMessage;
                 emptyRecords.textContent =
                     typeof message === 'string' && message.trim() !== ''
                         ? message
@@ -3224,6 +3282,22 @@ export const createPortalView = (options: {
     search.addEventListener('input', () => {
         if (!destroyed && card.isConnected) reset();
     });
+    const redrawForViewport = (): void => {
+        if (
+            !destroyed &&
+            card.isConnected &&
+            data !== null &&
+            collection?.isCurrent() &&
+            usesMobileList(
+                layoutSetting('layout') ?? 'grid',
+                selectedView()?.config
+            )
+        ) {
+            renderRecords();
+            if (readRequired) revokeRecordLinks();
+        }
+    };
+    wideViewport?.addEventListener('change', redrawForViewport);
     fillViews();
     if (options.initialCriteria != null) {
         if (
@@ -3245,6 +3319,7 @@ export const createPortalView = (options: {
         retireCollection,
         destroy: () => {
             destroyed = true;
+            wideViewport?.removeEventListener('change', redrawForViewport);
             retireCollection();
             closeEditor();
         },

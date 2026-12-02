@@ -1839,6 +1839,7 @@ function mountCheckboxButton(
     const control = element('button', '', 'secondary');
     control.type = 'button';
     control.dataset.fieldId = fieldId;
+    control.dataset.formCheckboxButton = '';
     const status = element('p', '', 'field-hint');
     status.setAttribute('role', 'status');
     node.append(title, control, status);

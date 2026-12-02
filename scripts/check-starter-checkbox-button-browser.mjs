@@ -59,6 +59,7 @@ const tableId = 'tbl_checkbox_intent';
 const adjacentText = 'Keep adjacent draft';
 function fixture(mode) {
     const { makeForm } = portalRecipeFixtures;
+    const requiredNavigation = mode === 'required-navigation';
     const page = makeForm({
         childExtensionInfo: {
             accessType: { type: 'edit', childExtensionRecordId: recordId },
@@ -87,11 +88,16 @@ function fixture(mode) {
             checkboxStyle: mode === 'box' ? 'checkbox' : 'button',
             checkedStateLabel: mode === 'fallback-caption' ? '  ' : 'Enabled',
             uncheckedStateLabel: mode === 'fallback-caption' ? '' : 'Disabled',
-            required: false,
+            required: requiredNavigation,
             readOnly: mode === 'readonly',
         }),
         field(siblingId, 'Show approval', 'checkbox', {}),
-        field(adjacentId, 'Adjacent', 'singleLineText', {}),
+        field(
+            adjacentId,
+            'Adjacent',
+            'singleLineText',
+            requiredNavigation ? { headerSectionTitle: 'Details' } : {}
+        ),
     ];
     Object.assign(page, { language: 'en', extensionId: 'ext_checkbox_intent' });
     Object.assign(page.payload.publicFields.state, {
@@ -100,6 +106,8 @@ function fixture(mode) {
         enableCaptcha: false,
         autoSubmitAfterPrefill: mode === 'auto-submit',
     });
+    if (requiredNavigation)
+        page.payload.publicFields.state.multiPageFormMode = 'multi-page';
     const data = {
         [approvalId]: null,
         [siblingId]: true,
@@ -235,10 +243,7 @@ async function exercise(browser, mode) {
             name: 'Adjacent',
             exact: true,
         });
-        const sibling = screen.getByRole('checkbox', {
-            name: 'Show approval',
-            exact: true,
-        });
+        const sibling = screen.locator(`input[data-field-id="${siblingId}"]`);
         await approval.waitFor();
         const activeButton = !['box', 'readonly', 'create'].includes(mode);
         const observations = [];
@@ -277,7 +282,37 @@ async function exercise(browser, mode) {
                 observations.push({ name, pressed });
             };
             await read(false);
-            if (mode !== 'fallback-caption') {
+            if (mode === 'required-navigation') {
+                assert.equal(await adjacent.isVisible(), false);
+                const next = screen.getByRole('button', {
+                    name: 'Next',
+                    exact: true,
+                });
+                await next.click();
+                const summary = screen.getByRole('alert').filter({
+                    hasText: 'Please correct the following fields:',
+                });
+                await summary.waitFor();
+                await summary
+                    .getByRole('link', { name: 'Approved', exact: true })
+                    .click();
+                assert.equal(
+                    await state.evaluate(
+                        (control) => control === document.activeElement
+                    ),
+                    true
+                );
+                await read(false);
+                await state.click();
+                await read(true);
+                await next.click();
+                await adjacent.waitFor();
+                assert.equal(await summary.count(), 0);
+                observations.push({
+                    focusedFromSummary: true,
+                    reachedDetails: true,
+                });
+            } else if (mode !== 'fallback-caption') {
                 await state.click();
                 await read(true);
                 await title.click();
@@ -345,7 +380,7 @@ async function exercise(browser, mode) {
         if (activeButton && mode !== 'fallback-caption')
             assert.deepEqual(
                 before.checkboxClicks,
-                Array(2).fill({
+                Array(mode === 'required-navigation' ? 1 : 2).fill({
                     trusted: true,
                     detail: 1,
                     tag: 'BUTTON',
@@ -449,6 +484,7 @@ try {
         'create',
         'compute',
         'auto-submit',
+        'required-navigation',
     ])
         report.cases.push(await exercise(browser, mode));
 } finally {

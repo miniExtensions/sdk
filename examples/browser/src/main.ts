@@ -37,6 +37,7 @@ import {
     makeDefaultSuccessMessage,
     normalizeFormSaveResult,
     openLoadedFormDraft,
+    reconcileFormComputeResult,
     type FormFieldVisibility,
     type FormAttachmentController,
     type FormPageOwner,
@@ -1216,6 +1217,24 @@ const noSignatureMethodsMessages = {
     ca: 'No hi ha cap mètode de signatura habilitat.',
 } satisfies Record<RuntimeLanguage, string>;
 
+const manualComputeLabels = {
+    en: 'Save and Continue',
+    es: 'Guardar y Continuar',
+    fr: 'Enregistrer et continuer',
+    vi: 'Lưu và Tiếp tục',
+    nl: 'Opslaan en doorgaan',
+    de: 'Speichern und fortfahren',
+    ja: '保存して続行',
+    ko: '저장하고 계속',
+    pt: 'Salvar e Continuar',
+    cs: 'Uložit a pokračovat',
+    he: 'שמור והמשך',
+    it: 'Salva e continua',
+    ka: 'შეინახე და გააგრძელე',
+    'zh-Hans': '保存并继续',
+    ca: 'Desa i continua',
+} satisfies Record<RuntimeLanguage, string>;
+
 const renderForm = (page: FormLoadedResult): void => {
     const visitor = visitors[activeVisitor];
     const context = visitor.formContext;
@@ -1452,6 +1471,7 @@ const renderForm = (page: FormLoadedResult): void => {
     const inCurrentPage = (id: string): boolean =>
         currentPageFields == null || currentPageFields.has(id);
     let updatePageNavigation = (_snapshot?: FormPageSnapshot): void => {};
+    let updateManualComputeAction = (): void => {};
     let updateSelectAvailability = (): void => {};
     const linkedFilterViews = new Map<string, ConditionalLinkedFilters>();
     const formClient = visitor.client;
@@ -2007,6 +2027,7 @@ const renderForm = (page: FormLoadedResult): void => {
             );
         }
         updatePageNavigation();
+        updateManualComputeAction();
         for (const panel of childPanels.values()) panel.refresh();
     };
     const updateFieldVisibility = (): void => {
@@ -3135,6 +3156,49 @@ const renderForm = (page: FormLoadedResult): void => {
     const submit = element('button', 'Save');
     submit.type = 'submit';
     submit.disabled = visitor.uncertainFormDraftScopes.has(uncertainDraftScope);
+    const manualComputeValues = (
+        snapshot: FormDraftSnapshot<AirtableValue>
+    ) => {
+        const config = settings(page.payload.publicFields);
+        if (
+            !directRootForm ||
+            manualPages ||
+            recordId == null ||
+            config.enableFormComputeMode !== true ||
+            config.computeMode !== 'manual' ||
+            bindingOwner == null
+        )
+            return [];
+        const visibility = visibilityFor(snapshot.data);
+        return bindingOwner.controller.getState().fields.flatMap((field) => {
+            const { fieldId } = field;
+            const value = snapshot.data[fieldId];
+            return !field.readOnly &&
+                visibility[fieldId]?.type === 'visible' &&
+                snapshot.dirtyFieldIds.includes(fieldId) &&
+                Object.hasOwn(snapshot.data, fieldId) &&
+                value !== undefined
+                ? [[fieldId, value] as const]
+                : [];
+        });
+    };
+    const needsManualCompute = () => {
+        const snapshot = drafts.snapshot(draft);
+        return snapshot != null && manualComputeValues(snapshot).length !== 0;
+    };
+    if (directRootForm && !manualPages && recordId != null)
+        updateManualComputeAction = () => {
+            const configured = settings(
+                page.payload.publicFields
+            ).computeModeComputeButtonTitle;
+            submit.textContent = needsManualCompute()
+                ? typeof configured === 'string' && configured.trim() !== ''
+                    ? configured
+                    : Object.hasOwn(manualComputeLabels, page.language)
+                      ? manualComputeLabels[page.language]
+                      : manualComputeLabels.en
+                : 'Save';
+        };
     const readCurrentPage = (): void => {
         for (const [fieldId, control] of controls)
             if (
@@ -3965,10 +4029,13 @@ const renderForm = (page: FormLoadedResult): void => {
         if (!canPresentStayField(fieldId, record.data)) return null;
         return { fieldId, delayMs: delay * 1_000, revision, record };
     };
-    const save = (prepared?: {
-        snapshot: FormDraftSnapshot<AirtableValue>;
-        current(forOwnSave?: boolean): boolean;
-    }): Promise<void> =>
+    const save = (
+        prepared?: {
+            snapshot: FormDraftSnapshot<AirtableValue>;
+            current(forOwnSave?: boolean): boolean;
+        },
+        mode: 'save' | 'compute' = 'save'
+    ): Promise<void> =>
         run('Saving the Form…', async ({ client, signal, current }) => {
             if (childBlocksParent()) return;
             // Reject an invalid visible control instead of saving its last
@@ -3977,6 +4044,28 @@ const renderForm = (page: FormLoadedResult): void => {
             if (prepared != null && !prepared.current()) return;
             const snapshot = prepared?.snapshot ?? drafts.snapshot(draft);
             if (snapshot == null) return;
+            const compute =
+                mode === 'compute'
+                    ? {
+                          values: manualComputeValues(snapshot),
+                          revision: drafts.revision(draft),
+                          configuration: observeReviewConfiguration(),
+                          inputRevision: progressInputRevision,
+                          fileRevision: pendingFiles.revision(),
+                      }
+                    : null;
+            const computeCurrent = () =>
+                compute == null ||
+                (compute.revision != null &&
+                    ownsLinkedRender() &&
+                    !formRetired &&
+                    observeReviewConfiguration() === compute.configuration &&
+                    drafts.revision(draft) === compute.revision &&
+                    progressInputRevision === compute.inputRevision &&
+                    pendingFiles.revision() === compute.fileRevision &&
+                    !pendingFiles.pending());
+            if (compute && (compute.values.length === 0 || !computeCurrent()))
+                return;
             if (linkedFilterViews.size !== 0 && !ownsLinkedFilters()) {
                 status(
                     'Reopen the current Form before saving its conditional filters.',
@@ -3989,7 +4078,7 @@ const renderForm = (page: FormLoadedResult): void => {
                 draft: snapshot,
                 options: {
                     captchaVal: null,
-                    isComputeMode: false,
+                    isComputeMode: compute != null,
                     searchQuery: structuredClone(saveQuery),
                     context,
                     conditionalLinkedRecordFieldIdsToFilteringValues:
@@ -4011,6 +4100,7 @@ const renderForm = (page: FormLoadedResult): void => {
                 return;
             if (bindingOwner == null) return;
             if (
+                compute == null &&
                 !(
                     formPages != null &&
                     settings(page.payload.publicFields)
@@ -4040,10 +4130,15 @@ const renderForm = (page: FormLoadedResult): void => {
                     isCurrent: () =>
                         current() &&
                         ownsForm() &&
+                        computeCurrent() &&
                         (prepared?.current(dispatched) ?? true),
                     lifecycle: {
                         dispatch: (submitted, revision) => {
-                            stay = captureStaySubmission(submitted, revision);
+                            if (compute == null)
+                                stay = captureStaySubmission(
+                                    submitted,
+                                    revision
+                                );
                             const attempt = recovery.begin(
                                 scope,
                                 recordId,
@@ -4068,7 +4163,10 @@ const renderForm = (page: FormLoadedResult): void => {
                                             result.raw.record.id === '' ||
                                             (recordId != null &&
                                                 result.raw.record.id !==
-                                                    recordId))
+                                                    recordId) ||
+                                            (compute != null &&
+                                                result.raw.context.type !==
+                                                    'direct-url'))
                                     )
                                         throw new Error(
                                             'The save response does not match this request. Check the latest requests.'
@@ -4191,6 +4289,85 @@ const renderForm = (page: FormLoadedResult): void => {
                 return;
             }
             const result = normalized.raw;
+            if (compute != null) {
+                if (
+                    !computeCurrent() ||
+                    compute.revision == null ||
+                    input.formRecord.type !== 'edit'
+                ) {
+                    if (ownsForm())
+                        status(
+                            'The Compute response could not update this Form. Choose Reload before saving again.',
+                            true
+                        );
+                    return;
+                }
+                const addOnlyTextFieldIds = new Set(
+                    page.payload.fieldIdsInForm.filter((id) => {
+                        const field = page.payload.fieldIdsToSchemas[id];
+                        const config = field?.miniExtConfig;
+                        return (
+                            (field?.fieldType ===
+                                AirtableFieldType.MULTILINE_TEXT ||
+                                field?.fieldType ===
+                                    AirtableFieldType.RICH_TEXT) &&
+                            config != null &&
+                            'addOnlyMode' in config &&
+                            config.addOnlyMode === true
+                        );
+                    })
+                );
+                const reconciled = reconcileFormComputeResult({
+                    submittedData: Object.fromEntries(compute.values),
+                    latestData: snapshot.data,
+                    latestDirtyFieldIds: snapshot.dirtyFieldIds,
+                    retainDirtyFieldIds: new Set(),
+                    serverData: {
+                        ...page.payload.formRecord.data,
+                        ...result.record.fields,
+                    },
+                    addOnlyTextFieldIds,
+                    areValuesEquivalent: Object.is,
+                });
+                const data = Object.fromEntries(
+                    Object.entries(reconciled.data).filter(
+                        (entry): entry is [string, AirtableValue] =>
+                            entry[1] !== undefined
+                    )
+                );
+                const next: FormLoadedResult = {
+                    ...page,
+                    payload: {
+                        ...page.payload,
+                        formRecord: { ...input.formRecord, data },
+                        formFieldIdsWithUnsavedChanges:
+                            reconciled.dirtyFieldIds,
+                        urlPrefilledFieldIds: [],
+                        formErrors: {},
+                    },
+                };
+                if (
+                    !ordinary.reopenSavedEdit(
+                        draft,
+                        compute.revision,
+                        {
+                            extensionId: page.extensionId,
+                            recordId: input.formRecord.recordId,
+                            parent: null,
+                        },
+                        data,
+                        page.payload.fieldIdsInForm,
+                        reconciled.dirtyFieldIds
+                    )
+                )
+                    return;
+                if (formQueries != null)
+                    visitor.formQueries = { ...formQueries, page: next };
+                visitor.screen = next;
+                render();
+                status('Saved changes. You can continue editing.');
+                return;
+            }
             formProgress?.retire();
             const rearmStay = (
                 submission: ReturnType<typeof captureStaySubmission>
@@ -4405,6 +4582,10 @@ const renderForm = (page: FormLoadedResult): void => {
                 'Review the unavailable fields before saving this Form.',
                 true
             );
+            return;
+        }
+        if (needsManualCompute()) {
+            void save(undefined, 'compute');
             return;
         }
         if (

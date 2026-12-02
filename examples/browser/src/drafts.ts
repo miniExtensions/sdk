@@ -33,7 +33,7 @@ type DuplicateDrafts<Value> = {
     >;
 };
 
-/** Reopen an accepted Edit while retaining only writes newer than that Save. */
+/** Reopen an accepted Edit with outstanding dirty fields and any later writes. */
 class OrdinaryFormDraftStore<Value> extends FormDraftStore<Value> {
     private readonly writes = new WeakMap<
         FormDraftHandle,
@@ -57,7 +57,8 @@ class OrdinaryFormDraftStore<Value> extends FormDraftStore<Value> {
         submittedRevision: number,
         scope: FormDraftScope,
         accepted: Readonly<Record<string, Value>>,
-        fieldIds: readonly string[]
+        fieldIds: readonly string[],
+        dirtyFieldIds: readonly string[] = []
     ): FormDraftHandle | null {
         const draft = this.snapshot(handle);
         if (draft === null) return null;
@@ -66,7 +67,7 @@ class OrdinaryFormDraftStore<Value> extends FormDraftStore<Value> {
             (id) => [id, this.choices(handle, id)] as const
         );
         this.discard(handle);
-        const next = this.open(scope, accepted, []);
+        const next = this.open(scope, accepted, dirtyFieldIds);
         for (const [id, options] of choices)
             for (const option of options) this.addChoice(next, id, option);
         // A repeated or reverted value is still a later edit.

@@ -74,6 +74,8 @@ import {
     cancelConfirmation,
     type ConfirmationOptions,
 } from './confirmation.js';
+import { ratingColors, ratingPaths } from './ratingPresentation.js';
+import { hasMaskedValuePolicy } from './privacy.js';
 
 type Run = (
     description: string,
@@ -294,6 +296,178 @@ const portalCollaboratorDisplayValue = (
     });
 };
 
+type RatingOptions = Extract<
+    RuntimeAirtableField['config'],
+    { type: 'rating' }
+>['options'];
+
+type GridRating = RatingOptions & { value: number | null };
+
+function readGridRating(
+    options: RatingOptions | null | undefined,
+    value: AirtableValue
+): GridRating | null {
+    if (
+        options == null ||
+        !Number.isInteger(options.max) ||
+        options.max < 1 ||
+        options.max > 10 ||
+        !Object.hasOwn(ratingPaths, options.icon) ||
+        (value != null &&
+            (typeof value !== 'number' ||
+                !Number.isInteger(value) ||
+                value < 0))
+    )
+        return null;
+    return { ...options, value: value ?? null };
+}
+
+const summary = ({ value, max }: GridRating): string =>
+    value === null ? 'No rating' : `(${value}/${max})`;
+
+function ratingIcons({ value, max, icon, color }: GridRating): HTMLSpanElement {
+    const icons = element('span', undefined, 'starter-grid-rating-icons');
+    icons.setAttribute('aria-hidden', 'true');
+    const namespace = 'http://www.w3.org/2000/svg';
+    const fill = Object.hasOwn(ratingColors, color)
+        ? ratingColors[color]!
+        : 'gray';
+    for (let index = 1; index <= max; index += 1) {
+        const svg = document.createElementNS(namespace, 'svg');
+        svg.setAttribute('viewBox', '0 0 18 18');
+        svg.setAttribute('focusable', 'false');
+        const path = document.createElementNS(namespace, 'path');
+        path.setAttribute('d', ratingPaths[icon]);
+        path.setAttribute('fill-rule', 'evenodd');
+        path.setAttribute(
+            'fill',
+            value !== null && index <= value ? fill : '#e5e7eb'
+        );
+        svg.append(path);
+        icons.append(svg);
+    }
+    return icons;
+}
+
+function gridRatingOpener(
+    rating: GridRating,
+    title: string,
+    select: () => void
+): HTMLButtonElement {
+    const opener = button('', select, 'starter-grid-rating-opener');
+    opener.setAttribute('aria-label', `${title} ${summary(rating)}`);
+    opener.append(rating.value === null ? 'No rating' : ratingIcons(rating));
+    return opener;
+}
+
+let nextWarning = 0;
+
+function gridRatingEditor(
+    rating: GridRating,
+    title: string,
+    fieldId: string,
+    change: (value: number | null) => void
+): { node: HTMLDivElement; range: HTMLInputElement } {
+    const { value, max } = rating;
+    const node = element('div', undefined, 'starter-grid-rating');
+    const range = element('input');
+    range.type = 'range';
+    range.min = '1';
+    range.max = String(max);
+    range.step = '1';
+    range.value = String(Math.min(max, Math.max(1, value ?? 1)));
+    range.dataset.fieldId = fieldId;
+    range.setAttribute('aria-label', title);
+    range.setAttribute('aria-valuetext', summary(rating));
+    const commit = (next: number | null) => {
+        if (
+            next !== value &&
+            (next === null ||
+                (Number.isInteger(next) && next >= 1 && next <= max))
+        )
+            change(next);
+    };
+    range.addEventListener('change', () => commit(Number(range.value)));
+    range.addEventListener('keydown', (event) => {
+        if (event.isComposing) return;
+        if (event.key === 'Backspace' || event.key === 'Delete') {
+            event.preventDefault();
+            if (!event.repeat) commit(null);
+        } else if (
+            (value === null || value === 0) &&
+            [
+                'Home',
+                'End',
+                'ArrowLeft',
+                'ArrowRight',
+                'ArrowUp',
+                'ArrowDown',
+            ].includes(event.key) &&
+            !event.altKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.shiftKey
+        ) {
+            event.preventDefault();
+            if (!event.repeat) commit(event.key === 'End' ? max : 1);
+        }
+    });
+    const icons = ratingIcons(rating);
+    Array.from(icons.children).forEach((icon, index) =>
+        icon.addEventListener('click', () =>
+            commit(value === index + 1 ? null : index + 1)
+        )
+    );
+    node.append(range, icons);
+    if (value !== null && value > max) {
+        const warning = element(
+            'p',
+            `The current value of this field is greater than the maximum allowed ${summary(rating)}.`,
+            'starter-grid-rating-warning'
+        );
+        warning.id = `starter-grid-rating-warning-${++nextWarning}`;
+        range.setAttribute('aria-describedby', warning.id);
+        warning.append(
+            ' ',
+            button('Fix it', () => commit(max))
+        );
+        node.append(warning);
+    }
+    return { node, range };
+}
+
+function retainGridRatingFocus(range: HTMLInputElement) {
+    const document = range.ownerDocument;
+    if (document.activeElement !== range) return null;
+    const lease = new AbortController();
+    const release = () => lease.abort();
+    const capture = { capture: true, signal: lease.signal };
+    document.addEventListener(
+        'focusin',
+        (event) => {
+            if (event.target !== range) release();
+        },
+        capture
+    );
+    document.addEventListener('pointerdown', release, capture);
+    document.defaultView?.addEventListener('blur', release, {
+        signal: lease.signal,
+    });
+    return {
+        release,
+        canRestore: () =>
+            !lease.signal.aborted &&
+            document.hasFocus() &&
+            (document.activeElement === range ||
+                document.activeElement === document.body),
+    };
+}
+
+type PortalCellSummary =
+    | string
+    | HTMLAnchorElement
+    | { opener: HTMLButtonElement; select(): void };
+
 // Row display uses returned Detail policy; child settings only govern editing.
 // Keep native value access lazy so a concealed value is never formatted first.
 const portalCellSummary = (
@@ -301,10 +475,10 @@ const portalCellSummary = (
     format: (
         websiteCaption: string | null | undefined,
         isPresentationCurrent: () => boolean
-    ) => string | HTMLAnchorElement,
+    ) => PortalCellSummary,
     isCurrent: (includeCriteriaEditorEpoch?: boolean) => boolean,
     allowWebsiteButton: boolean
-): string | HTMLAnchorElement => {
+): PortalCellSummary => {
     const unavailable = 'Value unavailable';
     const mask = '••••••••';
     const readFlags = (config: Record<string, unknown>) => [
@@ -387,14 +561,22 @@ const portalCellSummary = (
 };
 
 const portalSummaryCell = (
-    summary: string | HTMLAnchorElement
-): HTMLTableCellElement => {
+    summary: PortalCellSummary
+): { cell: HTMLTableCellElement; selectRating?: () => void } => {
     const cell = element(
         'td',
         typeof summary === 'string' ? summary : undefined
     );
-    if (typeof summary !== 'string') cell.append(summary);
-    return cell;
+    if (typeof summary === 'string') return { cell };
+    if ('opener' in summary) {
+        cell.append(summary.opener);
+        cell.addEventListener('click', (event) => {
+            if (event.target === cell) summary.select();
+        });
+        return { cell, selectRating: summary.select };
+    }
+    cell.append(summary);
+    return { cell };
 };
 
 // A deliberately plain Portal presentation, not a Form policy or an uploader.
@@ -743,14 +925,32 @@ export const createPortalView = (options: {
     const editor = element('section');
     let editorControl: FieldControl | null = null;
     let cellOwner: PortalCellBinding | null = null;
+    let ratingSelection: {
+        form: HTMLFormElement;
+        opener: HTMLButtonElement;
+        range: HTMLInputElement;
+    } | null = null;
     const cellJournal = options.recovery?.journal ?? new RecoveryJournal();
     const closeEditor = (): void => {
+        const selected = ratingSelection;
+        ratingSelection = null;
         cellOwner?.destroy();
         cellOwner = null;
         editorControl?.destroy();
         editorControl = null;
+        selected?.form.remove();
+        if (selected != null) selected.opener.hidden = false;
         editor.replaceChildren();
     };
+    card.addEventListener('click', (event) => {
+        if (
+            ratingSelection !== null &&
+            event.target instanceof Node &&
+            !ratingSelection.opener.parentElement?.contains(event.target) &&
+            !cellOwner?.binding.getSnapshot().pending
+        )
+            closeEditor();
+    });
     card.append(
         actions,
         sorting,
@@ -1521,8 +1721,11 @@ export const createPortalView = (options: {
         value: AirtableValue,
         miniExtConfig: RuntimeFieldSchema['miniExtConfig'],
         displayConfig: unknown,
-        title: string | null
+        title: string | null,
+        rating?: { value: GridRating; opener: HTMLButtonElement }
     ): void => {
+        const inlineCell = rating?.opener.parentElement;
+        if (rating && inlineCell?.tagName !== 'TD') return;
         const owner = { ...options.getScope() };
         const sameOwner = (): boolean => {
             const current = options.getScope();
@@ -1546,7 +1749,11 @@ export const createPortalView = (options: {
             return;
         }
         closeEditor();
-        const form = element('form', undefined, 'card');
+        const form = element(
+            'form',
+            undefined,
+            rating ? 'starter-grid-rating-editor' : 'card'
+        );
         const acceptedData = data;
         const portalFieldId = fieldSelect.value;
         const selectedCustomViewId = viewSelect.value;
@@ -1607,7 +1814,11 @@ export const createPortalView = (options: {
             return (
                 !policyRetired &&
                 !destroyed &&
-                (mounting || (form.isConnected && editorControl === control)) &&
+                (mounting ||
+                    (form.isConnected &&
+                        (rating
+                            ? ratingSelection?.form === form
+                            : editorControl === control))) &&
                 sameOwner() &&
                 data === acceptedData &&
                 fieldSelect.value === portalFieldId &&
@@ -1653,6 +1864,39 @@ export const createPortalView = (options: {
                           : undefined
                   )
                 : null;
+        if (rating && inlineCell) {
+            const { node, range } = gridRatingEditor(
+                rating.value,
+                title ?? recordField.name,
+                recordField.id,
+                (next) => {
+                    if (needsRefresh || !cell.binding.getSnapshot().canEdit)
+                        return;
+                    saveCell(() => cell.binding.setValue(next).accepted);
+                }
+            );
+            form.append(node);
+            form.addEventListener('submit', (event) => event.preventDefault());
+            form.addEventListener('keydown', (event) => {
+                if (
+                    event.key !== 'Escape' ||
+                    event.isComposing ||
+                    ratingSelection?.form !== form ||
+                    cell.binding.getSnapshot().pending
+                )
+                    return;
+                event.preventDefault();
+                closeEditor();
+                rating.opener.focus();
+            });
+            cellOwner = cell;
+            ratingSelection = { form, opener: rating.opener, range };
+            rating.opener.hidden = true;
+            inlineCell.append(form);
+            mounting = false;
+            range.focus();
+            return;
+        }
         const control = mountBoundFormField(
             richTextEditor?.binding ?? cell.binding,
             cellSchema,
@@ -1844,8 +2088,7 @@ export const createPortalView = (options: {
         const buttons = element('div', undefined, 'actions');
         buttons.append(save, button('Cancel', closeEditor));
         form.append(buttons);
-        form.addEventListener('submit', (event) => {
-            event.preventDefault();
+        function saveCell(writeRating?: () => boolean): void {
             // Cached Portal drafts may survive a visitor switch, but their
             // old owner revision and disposed controls cannot dispatch writes.
             if (!editorIsCurrent()) {
@@ -1855,7 +2098,12 @@ export const createPortalView = (options: {
                 );
                 return;
             }
-            void run(
+            const focusedRating =
+                ratingSelection?.form === form
+                    ? retainGridRatingFocus(ratingSelection.range)
+                    : null;
+            let resumeRating: (() => void) | undefined;
+            const completion = run(
                 'Saving the grid cell…',
                 async ({ client, signal, current }) => {
                     if (!current() || !editorIsCurrent()) return;
@@ -1874,6 +2122,7 @@ export const createPortalView = (options: {
                         status('No changes to save.');
                         return;
                     }
+                    if (writeRating?.() === false) return;
                     const result = await cell.save({
                         signal,
                         dispatched: () => {
@@ -1925,13 +2174,34 @@ export const createPortalView = (options: {
                     }
                     acceptParentData(parentData);
                     needsRefresh = false;
+                    const ratingToRestore =
+                        focusedRating?.canRestore() && editorIsCurrent()
+                            ? { recordId, fieldId: recordField.id }
+                            : undefined;
                     closeEditor();
-                    renderRecords();
+                    const selectRating = renderRecords(ratingToRestore);
+                    if (selectRating !== undefined)
+                        resumeRating = () => {
+                            if (current() && sameOwner() && cellOwner === null)
+                                selectRating();
+                        };
                     status(
                         'Cell saved and Portal user refreshed. Load records before paging or opening a child Form.'
                     );
                 }
             );
+            if (focusedRating !== null) {
+                void completion
+                    .then(() => {
+                        // The shared runner releases the inert screen first.
+                        if (focusedRating.canRestore()) resumeRating?.();
+                    })
+                    .finally(focusedRating.release);
+            }
+        }
+        form.addEventListener('submit', (event) => {
+            event.preventDefault();
+            saveCell();
         });
         editor.append(form);
         mounting = false;
@@ -1940,7 +2210,11 @@ export const createPortalView = (options: {
             ?.scrollIntoView({ block: 'nearest' });
     };
 
-    const renderRecords = (): void => {
+    const renderRecords = (ratingToRestore?: {
+        recordId: string;
+        fieldId: string;
+    }): (() => void) | undefined => {
+        let resumeRating: (() => void) | undefined;
         rowOpeners = new Map();
         const openers = new Map<string, PortalFormOpener>();
         revokeRecordLinks();
@@ -2054,12 +2328,57 @@ export const createPortalView = (options: {
                     allowGridInlineEditing &&
                     column.inlineEditable &&
                     !recordField.isComputed;
-                const cell = portalSummaryCell(
+                const writableRating =
+                    canInlineEdit &&
+                    recordField.config.type === AirtableFieldType.RATING;
+                const { cell, selectRating } = portalSummaryCell(
                     portalCellSummary(
                         column.displayConfig,
                         (websiteCaption, isPresentationCurrent) => {
-                            const value = record.fields[column.fieldId];
                             const config = recordField.config;
+                            if (
+                                writableRating &&
+                                hasMaskedValuePolicy(column.miniExtConfig)
+                            )
+                                return '••••••••';
+                            const value = record.fields[column.fieldId];
+                            if (writableRating) {
+                                const rating =
+                                    recordField.isComputed === false &&
+                                    config.type === AirtableFieldType.RATING
+                                        ? readGridRating(config.options, value)
+                                        : null;
+                                if (rating === null) return 'Value unavailable';
+                                const select = () => {
+                                    if (
+                                        !rowIsCurrent() ||
+                                        !row.contains(opener) ||
+                                        opener.hidden ||
+                                        needsRefresh ||
+                                        !isPresentationCurrent() ||
+                                        hasMaskedValuePolicy(
+                                            column.miniExtConfig
+                                        ) ||
+                                        record.fields[column.fieldId] !== value
+                                    )
+                                        return;
+                                    editCell(
+                                        recordId,
+                                        recordField,
+                                        value,
+                                        column.miniExtConfig,
+                                        column.displayConfig,
+                                        column.title,
+                                        { value: rating, opener }
+                                    );
+                                };
+                                const opener = gridRatingOpener(
+                                    rating,
+                                    column.title ?? recordField.name,
+                                    select
+                                );
+                                return { opener, select };
+                            }
                             if (websiteCaption !== undefined) {
                                 const href =
                                     typeof value === 'string'
@@ -2351,7 +2670,12 @@ export const createPortalView = (options: {
                             recordField.config.type === AirtableFieldType.URL
                     )
                 );
-                if (canInlineEdit) {
+                if (
+                    ratingToRestore?.recordId === recordId &&
+                    ratingToRestore.fieldId === column.fieldId
+                )
+                    resumeRating = selectRating;
+                if (canInlineEdit && !writableRating) {
                     cell.append(
                         button('Edit cell', () => {
                             // Attachment entry carries a captured display policy.
@@ -2676,6 +3000,7 @@ export const createPortalView = (options: {
                 )
             );
         renderRecovery();
+        return resumeRating;
     };
 
     const fetchRecords = (more: boolean): void => {

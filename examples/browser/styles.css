@@ -331,6 +331,40 @@ td.record-actions button {
     margin: 2px;
     padding: 7px 10px;
 }
+.starter-grid-rating-opener {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-weight: inherit;
+}
+.starter-grid-rating-icons {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+}
+.starter-grid-rating-icons svg {
+    display: block;
+    flex: none;
+    width: 24px;
+    height: 24px;
+}
+.starter-grid-rating .starter-grid-rating-icons svg {
+    cursor: pointer;
+}
+.starter-grid-rating input[type='range'] {
+    box-sizing: border-box;
+    min-width: 72px;
+    padding: 0;
+    accent-color: #3262c9;
+}
+.starter-grid-rating-warning {
+    margin: 6px 0 0;
+    color: #8a2f16;
+}
+.starter-grid-rating-warning button {
+    padding: 2px 6px;
+}
 .choice-list {
     display: grid;
     gap: 6px;

@@ -1056,6 +1056,12 @@ const isPhysicalMultipleCollaborators = (schema: RuntimeFieldSchema): boolean =>
         AirtableFieldType.MULTIPLE_COLLABORATORS &&
     schema.airtableField.isComputed !== true;
 
+const isPhysicalSingleCollaborator = (schema: RuntimeFieldSchema): boolean =>
+    schema.fieldType === AirtableFieldType.SINGLE_COLLABORATOR &&
+    schema.airtableField.config.type ===
+        AirtableFieldType.SINGLE_COLLABORATOR &&
+    schema.airtableField.isComputed === false;
+
 const isStoredCollaborator = (
     value: unknown
 ): value is AirtableCollaborator => {
@@ -1260,14 +1266,32 @@ function mountCollaboratorSelection(
     onError?: (error: unknown) => void
 ): FieldControl {
     const fieldId = schema.airtableField.id;
+    const fieldType = schema.fieldType;
+    const multiple = fieldType === AirtableFieldType.MULTIPLE_COLLABORATORS;
+    const isPhysicalCollaborator = multiple
+        ? isPhysicalMultipleCollaborators
+        : isPhysicalSingleCollaborator;
+    const selectedPeople = (value: AirtableValue | undefined) =>
+        multiple
+            ? selectedCollaborators(value)
+            : value == null
+              ? []
+              : isStoredCollaborator(value)
+                ? [value]
+                : null;
     const node = element('div');
+    if (!multiple) node.setAttribute('role', 'group');
     const title = element('div', schema.airtableField.name);
     const list = element('ul');
     list.dataset.fieldId = fieldId;
     const message = element('p');
     const status = element('p', '', 'field-hint');
     status.setAttribute('role', 'status');
-    const add = element('button', 'Add collaborator', 'secondary');
+    const add = element(
+        'button',
+        multiple ? 'Add collaborator' : 'Choose collaborator',
+        'secondary'
+    );
     add.type = 'button';
     add.hidden = true;
     add.setAttribute('aria-expanded', 'false');
@@ -1293,9 +1317,9 @@ function mountCollaboratorSelection(
         return !state.retired &&
             state.visibility.type === 'visible' &&
             field?.fieldId === fieldId &&
-            field.fieldType === AirtableFieldType.MULTIPLE_COLLABORATORS &&
+            field.fieldType === fieldType &&
             field.schema.airtableField.id === fieldId &&
-            isPhysicalMultipleCollaborators(field.schema)
+            isPhysicalCollaborator(field.schema)
             ? field
             : null;
     };
@@ -1313,7 +1337,7 @@ function mountCollaboratorSelection(
         const state = binding.getSnapshot();
         const field = currentField(state);
         return field && canChange(state, field.schema.miniExtConfig)
-            ? selectedCollaborators(state.value)
+            ? selectedPeople(state.value)
             : null;
     };
     const available = (
@@ -1323,7 +1347,9 @@ function mountCollaboratorSelection(
         const { config, isComputed } = schema.airtableField;
         if (
             isComputed !== false ||
-            config.type !== AirtableFieldType.MULTIPLE_COLLABORATORS ||
+            (config.type !== AirtableFieldType.MULTIPLE_COLLABORATORS &&
+                config.type !== AirtableFieldType.SINGLE_COLLABORATOR) ||
+            (!multiple && selected.length !== 0) ||
             !Array.isArray(config.options?.choices)
         )
             return [];
@@ -1365,7 +1391,7 @@ function mountCollaboratorSelection(
             const field = currentField(state);
             const selected =
                 field && canChange(state, field.schema.miniExtConfig)
-                    ? selectedCollaborators(state.value)
+                    ? selectedPeople(state.value)
                     : null;
             if (field && selected !== null) {
                 const actor = available(field.schema, selected).find(
@@ -1385,7 +1411,11 @@ function mountCollaboratorSelection(
             const current = readCurrentOffer();
             if (
                 current === null ||
-                !binding.setValue([...current.selected, current.actor]).accepted
+                !binding.setValue(
+                    multiple
+                        ? [...current.selected, current.actor]
+                        : current.actor
+                ).accepted
             )
                 return;
             closePicker();
@@ -1440,14 +1470,14 @@ function mountCollaboratorSelection(
         const field = currentField(state);
         const config = field?.schema.miniExtConfig;
         const masked = hasMaskedValuePolicy(config);
-        const selected =
-            field && !masked ? selectedCollaborators(state.value) : [];
+        const selected = field && !masked ? selectedPeople(state.value) : [];
         node.hidden = field === null;
         node.inert = !active || field === null;
         node.setAttribute('aria-busy', String(state.pending));
         if (field) {
             title.textContent = field.title;
             list.setAttribute('aria-label', field.title);
+            if (!multiple) node.setAttribute('aria-label', field.title);
         }
         status.textContent = field
             ? fieldValidationText(state, selected !== null)
@@ -1504,9 +1534,19 @@ function mountCollaboratorSelection(
                             );
                             if (
                                 next.length !== current.length &&
-                                binding.setValue(next).accepted
-                            )
+                                binding.setValue(multiple ? next : null)
+                                    .accepted
+                            ) {
                                 changed();
+                                if (
+                                    !multiple &&
+                                    !add.hidden &&
+                                    add.isConnected &&
+                                    !node.hidden &&
+                                    !node.inert
+                                )
+                                    add.focus();
+                            }
                         } catch (error) {
                             onError?.(error);
                         }
@@ -1796,7 +1836,9 @@ export function mountBoundFormField(
         directRootForm &&
         existingRecord &&
         !initial.readOnly &&
-        isPhysicalMultipleCollaborators(schema)
+        (isPhysicalMultipleCollaborators(schema) ||
+            (isPhysicalSingleCollaborator(schema) &&
+                !hasMaskedValuePolicy(schema.miniExtConfig)))
     )
         return mountCollaboratorSelection(
             binding,

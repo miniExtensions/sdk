@@ -209,6 +209,33 @@ function addCurrencyAnswer(form, { id, name, value, options, config }) {
     form.payload.formRecord.data[id] = value;
 }
 
+const sequenceId = 'fld_auto_number_native';
+const sequenceHelp = 'Sequence is assigned by the record source.';
+const sequenceError = 'Sequence needs review.';
+
+function addSequence(form, id, name, value, config = {}) {
+    const schema = {
+        fieldType: 'autoNumber',
+        miniExtConfig: {
+            readOnly: true,
+            subtitle: '<p>' + sequenceHelp + '</p>',
+            ...config,
+        },
+        airtableField: {
+            id,
+            name,
+            description: '',
+            isPrimaryField: false,
+            isComputed: true,
+            config: { type: 'autoNumber', options: null },
+        },
+    };
+    form.payload.fieldIdsInForm.unshift(id);
+    form.payload.fieldIdsToSchemas[id] = schema;
+    form.payload.fieldNamesToSchemas[name] = schema;
+    form.payload.formRecord.data[id] = value;
+}
+
 const rootRating = {
     id: 'fld_review_readonly_rating',
     name: 'Rating',
@@ -254,7 +281,7 @@ export async function checkBrowserReviewExample({
     happyDomModulePath,
 }) {
     const consumer = realpathSync(consumerDirectory);
-    for (const name of ['main.ts', 'review.ts', 'linkedReview.ts'])
+    for (const name of ['main.ts', 'fields.ts', 'review.ts', 'linkedReview.ts'])
         assert.deepEqual(
             readFileSync(join(consumer, 'src', name)),
             readFileSync(
@@ -328,6 +355,9 @@ export async function checkBrowserReviewExample({
         'linked-stale-options',
         'linked-presentation-aba',
         'linked-detail-config',
+        'autonumber-null',
+        'autonumber-zero',
+        'autonumber-create',
         'confirmed-draft-revision',
         'confirmed-owner-aba',
         'confirmed-reload',
@@ -665,6 +695,66 @@ export async function checkBrowserReviewExample({
             });
         }
         if (durationMode) setDurationReviewAnswers(form, durationMode);
+        const autoNumber = scenario.startsWith('autonumber-');
+        if (autoNumber) {
+            const { payload } = form;
+            const adjacent = payload.fieldIdsToSchemas.fld_review_title;
+            adjacent.airtableField.name = 'Adjacent';
+            adjacent.miniExtConfig = { required: false };
+            payload.fieldIdsInForm = ['fld_review_title'];
+            payload.fieldIdsToSchemas = { fld_review_title: adjacent };
+            payload.fieldNamesToSchemas = { Adjacent: adjacent };
+            const data = { fld_review_title: 'Keep adjacent draft' };
+            payload.formRecord =
+                scenario === 'autonumber-create'
+                    ? { type: 'create', data }
+                    : { ...payload.formRecord, data };
+            payload.publicFields.state.promptUserBeforeSubmission = false;
+            addSequence(
+                form,
+                sequenceId,
+                'Sequence',
+                scenario === 'autonumber-null' ? null : 0
+            );
+            if (scenario === 'autonumber-zero') {
+                payload.formErrors[sequenceId] = sequenceError;
+                addSequence(
+                    form,
+                    'fld_populated_sequence',
+                    'Populated sequence',
+                    27
+                );
+                addSequence(
+                    form,
+                    'fld_masked_sequence',
+                    'Masked sequence',
+                    456789,
+                    {
+                        obscurePassword: true,
+                    }
+                );
+                const condition = structuredClone(
+                    fixture.page().payload.fieldIdsToSchemas
+                        .fld_review_conditional.miniExtConfig.conditionalFields
+                );
+                condition.conditions[0].setting.value = false;
+                const show =
+                    fixture.page().payload.fieldIdsToSchemas.fld_review_show;
+                payload.fieldIdsInForm.push('fld_review_show');
+                payload.fieldIdsToSchemas.fld_review_show = show;
+                payload.fieldNamesToSchemas[show.airtableField.name] = show;
+                data.fld_review_show = true;
+                addSequence(
+                    form,
+                    'fld_hidden_sequence',
+                    'Hidden sequence',
+                    98765,
+                    {
+                        conditionalFields: condition,
+                    }
+                );
+            }
+        }
         const initial = structuredClone(form.payload.formRecord.data);
         const window = new Window({
             url: 'https://review-starter.example.test',
@@ -737,6 +827,7 @@ export async function checkBrowserReviewExample({
             return response;
         };
         const globals = {
+            ...(autoNumber ? { window } : {}),
             document: window.document,
             location: window.location,
             HTMLElement: window.HTMLElement,
@@ -871,7 +962,118 @@ export async function checkBrowserReviewExample({
                             .classList.contains('error'))
             );
             assert.equal(saves().length, 0);
-            if (multipageTextLimit) {
+            if (autoNumber) {
+                const adjacent = field('fld_review_title');
+                assert.equal(adjacent.value, 'Keep adjacent draft');
+                assert.equal(adjacent.disabled, false);
+                const sequence = field(sequenceId);
+                const group = sequence.closest('[role="group"]');
+                const checkPopulated = (
+                    control,
+                    label,
+                    answer,
+                    validation = ''
+                ) => {
+                    const group = control.closest('[role="group"]');
+                    assert.equal(group.closest('[hidden], [inert]'), null);
+                    assert.equal(group.getAttribute('aria-label'), label);
+                    assert.equal(control.tagName, 'P');
+                    assert.equal(control.textContent, answer);
+                    assert.equal(
+                        group.querySelector('.field-hint p').textContent,
+                        sequenceHelp
+                    );
+                    assert.equal(
+                        group.querySelector('[role="status"]').textContent,
+                        validation
+                    );
+                    assert.equal(
+                        group.querySelector(
+                            'input, textarea, select, button, [tabindex], [contenteditable]'
+                        ),
+                        null
+                    );
+                };
+                const checkSequence = () => {
+                    assert.equal(field(sequenceId), sequence);
+                    if (scenario === 'autonumber-null') {
+                        assert.equal(group.hidden, true);
+                        assert.equal(group.inert, true);
+                        assert.equal(group.parentElement.style.display, 'none');
+                        assert.equal(group.textContent, '');
+                        assert.equal(group.hasAttribute('aria-label'), false);
+                    } else if (scenario === 'autonumber-zero') {
+                        checkPopulated(
+                            sequence,
+                            'Sequence',
+                            '0',
+                            sequenceError
+                        );
+                        checkPopulated(
+                            field('fld_populated_sequence'),
+                            'Populated sequence',
+                            '27'
+                        );
+                        checkPopulated(
+                            field('fld_masked_sequence'),
+                            'Masked sequence',
+                            '••••••••'
+                        );
+                        const hidden = field('fld_hidden_sequence');
+                        assert.ok(hidden.closest('[hidden]'));
+                        assert.equal(hidden.textContent, '');
+                    } else {
+                        assert.equal(group, null);
+                        assert.equal(sequence.tagName, 'TEXTAREA');
+                        assert.equal(sequence.disabled, true);
+                        assert.equal(sequence.value, '0');
+                    }
+                };
+                checkSequence();
+                const note =
+                    scenario === 'autonumber-null'
+                        ? 'Retained while empty'
+                        : 'Adjacent dirty draft';
+                edit('fld_review_title', note);
+                await settled();
+                assert.equal(field('fld_review_title'), adjacent);
+                assert.equal(adjacent.value, note);
+                checkSequence();
+                assert.deepEqual(
+                    fixture.state.calls.map((call) => call.route),
+                    ['fetchExtensionForEndUser']
+                );
+                assert.deepEqual(linkedCalls, []);
+                const displayed =
+                    group === null ? sequence.value : sequence.textContent;
+                const groupHidden = group?.hidden ?? null;
+                document.getElementById('logout').click();
+                await settled();
+                assert.equal(sequence.isConnected, false);
+                if (group !== null) {
+                    assert.equal(group.textContent, '');
+                    assert.equal(group.hidden, true);
+                    assert.equal(group.hasAttribute('aria-label'), false);
+                }
+                assert.deepEqual(
+                    fixture.state.calls.map((call) => call.route),
+                    ['fetchExtensionForEndUser']
+                );
+                console.log(
+                    '[packed root Form AutoNumber] ' +
+                        JSON.stringify({
+                            scenario,
+                            sequence: initial[sequenceId],
+                            displayed,
+                            groupHidden,
+                            adjacent: adjacent.value,
+                            retired: !sequence.isConnected,
+                            routes: fixture.state.calls.map(
+                                (call) => call.route
+                            ),
+                        })
+                );
+            } else if (multipageTextLimit) {
                 const capped = field('fld_review_title');
                 const uncapped = field('fld_review_conditional');
                 const secondPage = document.querySelector(

@@ -563,6 +563,7 @@ const browserStarterFiles = [
     'src/privacy.ts',
     'src/linkedChildPanel.ts',
     'src/fields.ts',
+    'src/ratingPresentation.ts',
     'src/customFieldRenderer.ts',
     'src/portal.ts',
     'src/portalDuplicate.ts',

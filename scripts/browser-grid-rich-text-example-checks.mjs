@@ -33,6 +33,28 @@ const cases = [
     { mode: 'reopen-native', stored: escaped + '\n', visible: literal },
     { mode: 'formatted', stored: formatted + '\n', visible: formatted },
     {
+        mode: 'formatted-append',
+        stored: formatted + '\n',
+        visible: formatted,
+        typed: formatted + ' More *literal*.',
+        expected: formatted + ' More \\*literal\\*.',
+    },
+    {
+        mode: 'formatted-insert',
+        stored: formatted + '\n',
+        visible: formatted,
+        typed: formatted.replace(' and ', ' with *literal* and '),
+        expected: formatted.replace(' and ', ' with \\*literal\\* and '),
+    },
+    {
+        mode: 'prepend-literal-to-formatting',
+        stored: '**bold** stays.\n',
+        visible: '**bold** stays.',
+        typed: '***bold** stays.',
+        caret: 1,
+        expected: '\\***bold** stays.',
+    },
+    {
         mode: 'intentional-newlines',
         stored: 'Starting evidence',
         visible: 'Starting evidence',
@@ -263,8 +285,9 @@ export async function checkBrowserGridRichTextExample({
                 assert.deepEqual(writes, []);
                 return input;
             };
-            const type = (input, value) => {
+            const type = (input, value, caret) => {
                 input.value = value;
+                if (caret !== undefined) input.setSelectionRange(caret, caret);
                 input.dispatchEvent(
                     new window.Event('input', { bubbles: true })
                 );
@@ -282,7 +305,7 @@ export async function checkBrowserGridRichTextExample({
                 );
             const input = await open();
             if (example.typed !== undefined) {
-                type(input, example.typed);
+                type(input, example.typed, example.caret);
                 assert.equal(input.value, example.typed);
                 submit(input.form);
                 await closed();

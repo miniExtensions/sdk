@@ -4869,7 +4869,7 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
                 generatedDirectory: join(directory, '.generated'),
                 happyDomModulePath: require.resolve('happy-dom'),
             });
-            assert.equal(gridRichTextStarter.length, 6);
+            assert.equal(gridRichTextStarter.length, 9);
             console.log(
                 'Installed browser starter Grid Rich Text:',
                 JSON.stringify(gridRichTextStarter)

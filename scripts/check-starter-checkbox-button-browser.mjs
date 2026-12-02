@@ -98,7 +98,7 @@ function fixture(mode) {
         tableId,
         enableFormComputeMode: mode === 'compute',
         enableCaptcha: false,
-        autoSubmitAfterPrefill: false,
+        autoSubmitAfterPrefill: mode === 'auto-submit',
     });
     const data = {
         [approvalId]: null,
@@ -154,6 +154,7 @@ async function exercise(browser, mode) {
                     saves: [],
                     formSubmits: [],
                     checkboxClicks: [],
+                    stockLabelClicks: [],
                 };
                 window.checkboxProof = trace;
                 window.fetch = async (input, options) => {
@@ -199,6 +200,12 @@ async function exercise(browser, mode) {
                 document.addEventListener(
                     'click',
                     (event) => {
+                        if (
+                            event.target instanceof HTMLLabelElement &&
+                            event.target.control?.dataset.fieldId ===
+                                'fld_approval'
+                        )
+                            trace.stockLabelClicks.push(event.isTrusted);
                         const field = event.target.closest(
                             '[data-field-id="fld_approval"]'
                         );
@@ -233,7 +240,7 @@ async function exercise(browser, mode) {
             exact: true,
         });
         await approval.waitFor();
-        const activeButton = mode === 'button' || mode === 'fallback-caption';
+        const activeButton = !['box', 'readonly', 'create'].includes(mode);
         const observations = [];
         if (activeButton) {
             const group = screen.getByRole('group', {
@@ -270,7 +277,7 @@ async function exercise(browser, mode) {
                 observations.push({ name, pressed });
             };
             await read(false);
-            if (mode === 'button') {
+            if (mode !== 'fallback-caption') {
                 await state.click();
                 await read(true);
                 await title.click();
@@ -302,7 +309,21 @@ async function exercise(browser, mode) {
                 disabled: await box.isDisabled(),
             });
             if (mode === 'box') {
-                await screen.locator('label').filter({ has: box }).click();
+                const label = box.locator('xpath=ancestor::label');
+                const titlePoint = await label.evaluate((element) => {
+                    const title = element.firstChild;
+                    if (
+                        title?.nodeType !== Node.TEXT_NODE ||
+                        title.textContent !== 'Approved'
+                    )
+                        throw Error('Missing stock checkbox title.');
+                    const range = document.createRange();
+                    range.selectNodeContents(title);
+                    const { x, y, width, height } =
+                        range.getBoundingClientRect();
+                    return { x: x + width / 2, y: y + height / 2 };
+                });
+                await page.mouse.click(titlePoint.x, titlePoint.y);
                 assert.equal(await box.isChecked(), true);
                 observations.push({ name: 'Approved', checked: true });
             }
@@ -314,7 +335,8 @@ async function exercise(browser, mode) {
         assert.deepEqual(before.routes, ['fetchExtensionForEndUser']);
         assert.deepEqual(before.saves, []);
         assert.deepEqual(before.formSubmits, []);
-        if (mode === 'button') {
+        assert.deepEqual(before.stockLabelClicks, mode === 'box' ? [true] : []);
+        if (activeButton && mode !== 'fallback-caption')
             assert.deepEqual(
                 before.checkboxClicks,
                 Array(2).fill({
@@ -324,6 +346,7 @@ async function exercise(browser, mode) {
                     type: 'button',
                 })
             );
+        if (mode === 'button') {
             await screen
                 .getByRole('button', { name: 'Save', exact: true })
                 .click();
@@ -419,6 +442,7 @@ try {
         'readonly',
         'create',
         'compute',
+        'auto-submit',
     ])
         report.cases.push(await exercise(browser, mode));
 } finally {

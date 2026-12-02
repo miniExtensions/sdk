@@ -1952,12 +1952,6 @@ const renderForm = (page: FormLoadedResult): void => {
         context.type === 'direct-url' &&
         visitor.root === null &&
         visitor.formParentScope === null;
-    const formSettings = settings(page.payload.publicFields);
-    const manualRootEdit =
-        directRootForm &&
-        page.payload.formRecord.type === 'edit' &&
-        formSettings.enableFormComputeMode !== true &&
-        formSettings.autoSubmitAfterPrefill !== true;
     const portalLinkedEdit =
         page.payload.hasParentExtension &&
         page.payload.formRecord.type === 'edit' &&
@@ -2068,8 +2062,7 @@ const renderForm = (page: FormLoadedResult): void => {
                             !ownsForm() &&
                             editedFields.has(fieldId),
                         page.language,
-                        page.payload.formRecord.type === 'edit',
-                        manualRootEdit
+                        page.payload.formRecord.type === 'edit'
                     );
         controls.set(fieldId, control);
         if (manualPages) {

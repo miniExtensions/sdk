@@ -1932,12 +1932,12 @@ export function mountBoundFormField(
     directRootForm = false,
     retainExpiredInput?: () => boolean,
     formLanguage?: FormLoadedResult['language'],
-    existingRecord = false,
-    manualRootEdit = false
+    existingRecord = false
 ): FieldControl {
     const initial = binding.getSnapshot();
     if (
-        manualRootEdit &&
+        directRootForm &&
+        existingRecord &&
         !initial.readOnly &&
         initial.scalar?.kind === 'checkbox' &&
         checkboxButtonConfig(schema) != null

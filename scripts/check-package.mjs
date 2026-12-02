@@ -562,6 +562,7 @@ const browserStarterFiles = [
     'build.mjs',
     'dev.mjs',
     'src/main.ts',
+    'src/formDescription.ts',
     'src/progress.ts',
     'src/privacy.ts',
     'src/linkedChildPanel.ts',

@@ -41,6 +41,11 @@ import {
     useRef,
     useState,
 } from 'react';
+import {
+    collapsedFormDescriptionHeight,
+    createFormDescriptionClipping,
+    measureFormDescriptionOverflow,
+} from '../../forms/headerDescription.js';
 import { CompleteQuillHTMLRenderer } from './CompleteQuillHTMLRenderer.js';
 
 export interface CompleteTruncatedDescriptionProps {
@@ -94,14 +99,6 @@ function ChevronUp(): ReactElement {
     );
 }
 
-type InteractiveAttributes = {
-    ariaHidden: string | null;
-    tabIndex: string | null;
-};
-
-const interactiveSelector =
-    'a[href], button, input, select, textarea, iframe, [tabindex]';
-
 export function CompleteTruncatedDescription({
     html,
     className = '',
@@ -114,9 +111,7 @@ export function CompleteTruncatedDescription({
     const viewportRef = useRef<HTMLDivElement>(null);
     const contentRef = useRef<HTMLDivElement>(null);
     const viewportId = useId();
-    const clippedInteractiveAttributes = useRef(
-        new Map<HTMLElement, InteractiveAttributes>()
-    );
+    const clipping = useRef(createFormDescriptionClipping()).current;
     const contentIdentity = `${resetKey}\u0000${html}`;
     const [renderedContentIdentity, setRenderedContentIdentity] =
         useState(contentIdentity);
@@ -133,90 +128,15 @@ export function CompleteTruncatedDescription({
         const viewport = viewportRef.current;
         if (viewport == null) return;
 
-        const { clientHeight, scrollHeight } = viewport;
-        if (clientHeight === 0 && scrollHeight === 0) return;
-
-        setIsOverflowing(scrollHeight > clientHeight);
+        const overflowing = measureFormDescriptionOverflow(viewport);
+        if (overflowing != null) setIsOverflowing(overflowing);
     }, [isExpanded]);
-
-    const restoreInteractiveElement = useCallback((element: HTMLElement) => {
-        const attributes = clippedInteractiveAttributes.current.get(element);
-        if (attributes == null) return;
-
-        if (attributes.tabIndex == null) {
-            element.removeAttribute('tabindex');
-        } else {
-            element.setAttribute('tabindex', attributes.tabIndex);
-        }
-        if (attributes.ariaHidden == null) {
-            element.removeAttribute('aria-hidden');
-        } else {
-            element.setAttribute('aria-hidden', attributes.ariaHidden);
-        }
-        clippedInteractiveAttributes.current.delete(element);
-    }, []);
-
-    const restoreAllInteractiveElements = useCallback(() => {
-        for (const element of clippedInteractiveAttributes.current.keys()) {
-            restoreInteractiveElement(element);
-        }
-    }, [restoreInteractiveElement]);
-
-    const synchronizeClippedInteractiveElements = useCallback(() => {
-        const viewport = viewportRef.current;
-        if (viewport == null) return;
-
-        if (isExpanded) {
-            restoreAllInteractiveElements();
-            return;
-        }
-
-        const viewportBounds = viewport.getBoundingClientRect();
-        if (viewportBounds.height === 0) return;
-
-        const interactiveElements = Array.from(
-            viewport.querySelectorAll<HTMLElement>(interactiveSelector)
-        );
-        const currentElements = new Set(interactiveElements);
-        for (const trackedElement of clippedInteractiveAttributes.current.keys()) {
-            if (!currentElements.has(trackedElement)) {
-                clippedInteractiveAttributes.current.delete(trackedElement);
-            }
-        }
-
-        for (const element of interactiveElements) {
-            const elementBounds = element.getBoundingClientRect();
-            const attributes =
-                clippedInteractiveAttributes.current.get(element);
-            const originalTabIndex = attributes
-                ? attributes.tabIndex
-                : element.getAttribute('tabindex');
-            // A frame newly admitted to this pass may still expose an inner
-            // control when it intersects the visible area.
-            const isClipped =
-                element.localName === 'iframe' && originalTabIndex === null
-                    ? elementBounds.top >= viewportBounds.bottom
-                    : elementBounds.bottom > viewportBounds.bottom;
-            if (!isClipped) {
-                restoreInteractiveElement(element);
-                continue;
-            }
-
-            if (!attributes) {
-                clippedInteractiveAttributes.current.set(element, {
-                    ariaHidden: element.getAttribute('aria-hidden'),
-                    tabIndex: originalTabIndex,
-                });
-            }
-            element.setAttribute('tabindex', '-1');
-            element.setAttribute('aria-hidden', 'true');
-        }
-    }, [isExpanded, restoreAllInteractiveElements, restoreInteractiveElement]);
 
     useEffect(() => {
         const synchronizeLayout = () => {
             measureOverflow();
-            synchronizeClippedInteractiveElements();
+            if (viewportRef.current)
+                clipping.synchronize(viewportRef.current, isExpanded);
         };
 
         synchronizeLayout();
@@ -247,14 +167,9 @@ export function CompleteTruncatedDescription({
                 image.removeEventListener('load', synchronizeLayout);
                 image.removeEventListener('error', synchronizeLayout);
             }
-            restoreAllInteractiveElements();
+            clipping.restoreAll();
         };
-    }, [
-        contentIdentity,
-        measureOverflow,
-        restoreAllInteractiveElements,
-        synchronizeClippedInteractiveElements,
-    ]);
+    }, [contentIdentity, measureOverflow, clipping, isExpanded]);
 
     return createElement(
         'div',
@@ -266,7 +181,9 @@ export function CompleteTruncatedDescription({
                 ref: viewportRef,
                 className: 'mx-sdk-description__viewport',
                 style: {
-                    maxHeight: isExpanded ? 'none' : '4.5rem',
+                    maxHeight: isExpanded
+                        ? 'none'
+                        : collapsedFormDescriptionHeight,
                     overflow: 'hidden',
                 },
             },

@@ -223,6 +223,34 @@ const adjacentEditLabels = {
     'zh-Hans': ['上一个', '下一步'],
     ca: ['Anterior', 'Següent'],
 } satisfies Record<RuntimeLanguage, readonly [string, string]>;
+const nextValidationCopy = {
+    en: ['Please correct the following fields:', 'Field is required'],
+    es: ['Por favor corrija los siguientes campos:', 'El campo es obligatorio'],
+    fr: ['Veuillez corriger les champs suivants:', 'Le champ est obligatoire'],
+    vi: ['Vui lòng sửa các trường sau:', 'Trường bắt buộc'],
+    nl: ['Corrigeer de volgende velden:', 'Veld is verplicht'],
+    de: [
+        'Bitte korrigieren Sie die folgenden Felder:',
+        'Feld ist erforderlich',
+    ],
+    ja: ['次のフィールドを修正してください:', 'フィールドは必須です'],
+    ko: ['다음 필드를 수정하십시오:', '필드가 필요합니다'],
+    pt: ['Por favor, corrija os seguintes campos:', 'Campo é obrigatório'],
+    cs: ['Opravte následující pole:', 'Pole je povinné'],
+    he: ['אנא תקן את השדות הבאים:', 'שדה חובה'],
+    it: ['Si prega di correggere i seguenti campi:', 'Il campo è obbligatorio'],
+    ka: ['გთხოვთ, გაასწოროთ შემდეგი ველები:', 'ველი აუცილებელია'],
+    'zh-Hans': ['请更正以下字段：', '字段是必需的'],
+    ca: ['Si us plau, corregiu els següents camps:', 'El camp és obligatori'],
+} satisfies Record<RuntimeLanguage, readonly [string, string]>;
+
+const pageValidationControl = (node: HTMLElement, fieldId: string) =>
+    Array.from(
+        node.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+            'input[data-field-id]:not([type="hidden"]),textarea[data-field-id]'
+        )
+    ).find((control) => control.dataset.fieldId === fieldId);
+
 let outerEditNavigation: {
     language: RuntimeLanguage;
     controls: DOMPortalSidePanelNavigation;
@@ -1952,6 +1980,8 @@ const renderForm = (page: FormLoadedResult): void => {
         context.type === 'direct-url' &&
         visitor.root === null &&
         visitor.formParentScope === null;
+    const useNextValidationSummary =
+        directRootForm && manualPages && bindingOwner != null;
     const portalLinkedEdit =
         page.payload.hasParentExtension &&
         page.payload.formRecord.type === 'edit' &&
@@ -2064,6 +2094,28 @@ const renderForm = (page: FormLoadedResult): void => {
                         page.language,
                         page.payload.formRecord.type === 'edit'
                     );
+        const config = schema.miniExtConfig;
+        if (
+            useNextValidationSummary &&
+            config != null &&
+            'showTitle' in config &&
+            config.showTitle === false &&
+            (schema.fieldType === AirtableFieldType.SINGLE_LINE_TEXT ||
+                schema.fieldType === AirtableFieldType.MULTILINE_TEXT)
+        ) {
+            const label = pageValidationControl(control.node, fieldId)?.closest(
+                'label'
+            );
+            const caption = label?.firstChild;
+            if (caption?.nodeType === 3) {
+                const hiddenTitle = element(
+                    'span',
+                    caption.textContent ?? '',
+                    'starter-form-hidden-field-title'
+                );
+                caption.replaceWith(hiddenTitle);
+            }
+        }
         controls.set(fieldId, control);
         if (manualPages) {
             const wrapper = element('div');
@@ -2072,7 +2124,6 @@ const renderForm = (page: FormLoadedResult): void => {
             pageFields.set(fieldId, wrapper);
             fields.append(wrapper);
         } else fields.append(control.node);
-        const config = schema.miniExtConfig;
         if (
             bindingOwner != null &&
             schema.fieldType === AirtableFieldType.MULTIPLE_RECORD_LINKS &&
@@ -3008,6 +3059,22 @@ const renderForm = (page: FormLoadedResult): void => {
     const pageProblems = element('ul', undefined, 'error-list');
     pageProblems.setAttribute('role', 'status');
     navigation.append(pageCounter, pageTitle, pageProblems);
+    const nextValidationSummary = element('div');
+    nextValidationSummary.hidden = true;
+    nextValidationSummary.setAttribute('role', 'alert');
+    const [nextValidationHeading, requiredReason] = Object.hasOwn(
+        nextValidationCopy,
+        page.language
+    )
+        ? nextValidationCopy[page.language]
+        : nextValidationCopy.en;
+    const requiredFieldList = element('ul', undefined, 'error-list');
+    nextValidationSummary.append(
+        element('h3', nextValidationHeading),
+        requiredFieldList
+    );
+    if (useNextValidationSummary) navigation.append(nextValidationSummary);
+    let refusedNextPage: number | null = null;
     if (manualPages) card.append(navigation);
     const actions = element('div', undefined, 'actions');
     const submit = element('button', 'Save');
@@ -3045,8 +3112,15 @@ const renderForm = (page: FormLoadedResult): void => {
             updateFieldVisibility();
             const snapshot = formPages.getSnapshot();
             const result = formPages[direction](snapshot.revision);
+            if (result.accepted) refusedNextPage = null;
+            else if (
+                useNextValidationSummary &&
+                direction === 'next' &&
+                result.reason === 'validation'
+            )
+                refusedNextPage = snapshot.activePageIndex;
             updatePageNavigation();
-            if (!result.accepted)
+            if (!result.accepted && nextValidationSummary.hidden)
                 status(
                     'Review the current page before continuing. No Save was sent.',
                     true
@@ -3447,6 +3521,101 @@ const renderForm = (page: FormLoadedResult): void => {
         return true;
     };
     if (manualPages && bindingOwner != null) {
+        const undisclosedControl =
+            '[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]';
+        const controlFor = (fieldId: string) => {
+            const owner = controls.get(fieldId);
+            const target = owner && pageValidationControl(owner.node, fieldId);
+            if (
+                target?.isConnected &&
+                card.contains(target) &&
+                !target.disabled &&
+                !target.readOnly &&
+                !target.closest(undisclosedControl)
+            )
+                return target;
+            return null;
+        };
+        const requiredField = (fieldId: string) => {
+            const state = bindingOwner.field(fieldId).getSnapshot();
+            return state.field?.fieldId === fieldId &&
+                canPresentFieldValidation(state)
+                ? {
+                      title: state.field.title,
+                      target: state.canEdit ? controlFor(fieldId) : null,
+                  }
+                : { title: '', target: null };
+        };
+        const followRequiredField = (
+            anchor: HTMLAnchorElement,
+            fieldId: string
+        ) => {
+            const active = () =>
+                !formRetired &&
+                ownsLinkedFilters() &&
+                request == null &&
+                !reviewPending &&
+                !fields.inert &&
+                anchor.isConnected &&
+                requiredFieldList.contains(anchor) &&
+                !nextValidationSummary.closest(undisclosedControl);
+            if (!active() || formPages == null) return;
+            const snapshot = formPages.getSnapshot();
+            if (
+                snapshot.status !== 'ready' ||
+                snapshot.activePageIndex !== refusedNextPage ||
+                !snapshot.pages.some(
+                    (page, index) =>
+                        index > snapshot.activePageIndex && !page.hidden
+                ) ||
+                !snapshot.currentFieldIds.includes(fieldId) ||
+                !snapshot.problems.some(
+                    ({ code, fieldId: id }) =>
+                        code === 'required' && id === fieldId
+                )
+            )
+                return;
+            const { target } = requiredField(fieldId);
+            if (!target || !active()) return;
+            target.focus({ preventScroll: true });
+            if (
+                target.isConnected &&
+                target.ownerDocument.activeElement === target &&
+                active()
+            )
+                target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        };
+        let lastRequiredFields = '';
+        const renderRequiredFields = (
+            requiredFields: Array<{ id: string; title: string; link: boolean }>
+        ) => {
+            nextValidationSummary.hidden = requiredFields.length === 0;
+            const key = JSON.stringify(requiredFields);
+            if (key === lastRequiredFields) return;
+            lastRequiredFields = key;
+            requiredFieldList.replaceChildren(
+                ...requiredFields.map(({ id, title, link }) => {
+                    const item = element('li');
+                    if (link) {
+                        const anchor = element('a', title);
+                        anchor.href = '#';
+                        anchor.addEventListener('click', (event) => {
+                            if (event.defaultPrevented) return;
+                            event.preventDefault();
+                            followRequiredField(anchor, id);
+                        });
+                        anchor.addEventListener('auxclick', (event) =>
+                            event.preventDefault()
+                        );
+                        item.append(anchor, ` (${requiredReason})`);
+                    } else
+                        item.textContent = title
+                            ? `${title} (${requiredReason})`
+                            : requiredReason;
+                    return item;
+                })
+            );
+        };
         const fieldTitles = new Map(
             bindingOwner.controller
                 .getState()
@@ -3634,8 +3803,34 @@ const renderForm = (page: FormLoadedResult): void => {
             submit.disabled =
                 busy ||
                 !(reviewRequired ? snapshot.canReview : snapshot.canSubmit);
+            const onNextPage =
+                useNextValidationSummary &&
+                !next.hidden &&
+                snapshot.status === 'ready';
+            type Problem = FormPageSnapshot['problems'][number];
+            const isCurrentRequired = (
+                problem: Problem
+            ): problem is Problem & { fieldId: string } =>
+                onNextPage &&
+                problem.code === 'required' &&
+                problem.fieldId != null &&
+                snapshot.currentFieldIds.includes(problem.fieldId);
+            if (!onNextPage || refusedNextPage !== snapshot.activePageIndex)
+                refusedNextPage = null;
+            const requiredFields =
+                refusedNextPage == null || busy
+                    ? []
+                    : snapshot.problems
+                          .filter(isCurrentRequired)
+                          .map(({ fieldId: id }) => {
+                              const { title, target } = requiredField(id);
+                              return { id, title, link: target != null };
+                          });
+            if (!busy && requiredFields.length === 0) refusedNextPage = null;
+            if (useNextValidationSummary) renderRequiredFields(requiredFields);
             pageProblems.replaceChildren();
             for (const problem of snapshot.problems) {
+                if (isCurrentRequired(problem)) continue;
                 const title =
                     problem.fieldId == null
                         ? 'Form'

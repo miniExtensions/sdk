@@ -1107,7 +1107,7 @@ export const createPortalView = (options: {
         hidePortalHeader,
         enablePortalDescription,
         portalDescription,
-    } = page.payload.publicFields.state;
+    } = page.payload.publicFields?.state ?? {};
     if (
         portalHeaderDisplayMode !== 'topBar' &&
         fieldSelect.selectedIndex !== -1 &&

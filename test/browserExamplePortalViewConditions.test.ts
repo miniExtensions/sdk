@@ -432,6 +432,21 @@ describe('actual browser starter Portal published description', () => {
         assert.deepEqual(app.writes, []);
     });
 
+    it('mounts the Portal and loads records when the publication has no state', async (test) => {
+        const page = publishedPage();
+        page.payload.publicFields = {} as typeof page.payload.publicFields;
+        const app = await mount(test, page);
+        assert.equal(app.node.querySelectorAll(descriptionSelector).length, 0);
+        assert.equal(app.first.textContent, 'Load records');
+        assert.equal(app.first.disabled, false);
+        assert.equal(app.reads.length, 0);
+        await app.invokeRead();
+        assert.equal(app.reads.length, 1);
+        assert.equal(app.reads[0]?.selectedCustomViewId, 'view_public');
+        assert.equal(app.node.querySelectorAll(descriptionSelector).length, 0);
+        assert.deepEqual(app.writes, []);
+    });
+
     it('omits the description for hidden, disabled, empty and visually blank publications', async (test) => {
         const app = await mount(
             test,

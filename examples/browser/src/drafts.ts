@@ -52,6 +52,10 @@ class OrdinaryFormDraftStore<Value> extends FormDraftStore<Value> {
         return true;
     }
 
+    fieldEditRevisions(handle: FormDraftHandle): ReadonlyMap<string, number> {
+        return new Map(this.writes.get(handle));
+    }
+
     reopenSavedEdit(
         handle: FormDraftHandle,
         submittedRevision: number,

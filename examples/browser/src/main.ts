@@ -3156,19 +3156,22 @@ const renderForm = (page: FormLoadedResult): void => {
     const submit = element('button', 'Save');
     submit.type = 'submit';
     submit.disabled = visitor.uncertainFormDraftScopes.has(uncertainDraftScope);
+    const isManualComputeForm = () => {
+        const config = settings(page.payload.publicFields);
+        return (
+            directRootForm &&
+            page.payload.hasParentExtension === false &&
+            (config.multiPageFormMode == null ||
+                config.multiPageFormMode === 'one-page') &&
+            recordId != null &&
+            config.enableFormComputeMode === true &&
+            config.computeMode === 'manual'
+        );
+    };
     const manualComputeValues = (
         snapshot: FormDraftSnapshot<AirtableValue>
     ) => {
-        const config = settings(page.payload.publicFields);
-        if (
-            !directRootForm ||
-            manualPages ||
-            recordId == null ||
-            config.enableFormComputeMode !== true ||
-            config.computeMode !== 'manual' ||
-            bindingOwner == null
-        )
-            return [];
+        if (!isManualComputeForm() || bindingOwner == null) return [];
         const visibility = visibilityFor(snapshot.data);
         return bindingOwner.controller.getState().fields.flatMap((field) => {
             const { fieldId } = field;
@@ -4049,22 +4052,27 @@ const renderForm = (page: FormLoadedResult): void => {
                     ? {
                           values: manualComputeValues(snapshot),
                           revision: drafts.revision(draft),
+                          fieldRevisions: ordinary.fieldEditRevisions(draft),
                           configuration: observeReviewConfiguration(),
                           inputRevision: progressInputRevision,
                           fileRevision: pendingFiles.revision(),
                       }
                     : null;
-            const computeCurrent = () =>
+            const computeCurrent = (beforeDispatch = false) =>
                 compute == null ||
                 (compute.revision != null &&
                     ownsLinkedRender() &&
                     !formRetired &&
                     observeReviewConfiguration() === compute.configuration &&
-                    drafts.revision(draft) === compute.revision &&
-                    progressInputRevision === compute.inputRevision &&
+                    (!beforeDispatch ||
+                        (drafts.revision(draft) === compute.revision &&
+                            progressInputRevision === compute.inputRevision)) &&
                     pendingFiles.revision() === compute.fileRevision &&
                     !pendingFiles.pending());
-            if (compute && (compute.values.length === 0 || !computeCurrent()))
+            if (
+                compute &&
+                (compute.values.length === 0 || !computeCurrent(true))
+            )
                 return;
             if (linkedFilterViews.size !== 0 && !ownsLinkedFilters()) {
                 status(
@@ -4130,7 +4138,7 @@ const renderForm = (page: FormLoadedResult): void => {
                     isCurrent: () =>
                         current() &&
                         ownsForm() &&
-                        computeCurrent() &&
+                        computeCurrent(!dispatched) &&
                         (prepared?.current(dispatched) ?? true),
                     lifecycle: {
                         dispatch: (submitted, revision) => {
@@ -4248,6 +4256,17 @@ const renderForm = (page: FormLoadedResult): void => {
             updateValidationPresentation = () => {};
             errors.replaceChildren();
             if (normalized.type === 'error') {
+                if (
+                    compute != null &&
+                    drafts.revision(draft) !== compute.revision
+                ) {
+                    render();
+                    status(
+                        'The Form changed during Compute. Review the current answers before trying again.',
+                        true
+                    );
+                    return;
+                }
                 formProgress?.resume();
                 const validation = normalized;
                 updateValidationPresentation = () => {
@@ -4290,9 +4309,13 @@ const renderForm = (page: FormLoadedResult): void => {
             }
             const result = normalized.raw;
             if (compute != null) {
+                const latest = drafts.snapshot(draft);
+                const latestRevision = drafts.revision(draft);
                 if (
                     !computeCurrent() ||
                     compute.revision == null ||
+                    latest == null ||
+                    latestRevision == null ||
                     input.formRecord.type !== 'edit'
                 ) {
                     if (ownsForm())
@@ -4317,17 +4340,32 @@ const renderForm = (page: FormLoadedResult): void => {
                         );
                     })
                 );
+                const latestFieldRevisions = ordinary.fieldEditRevisions(draft);
+                // An unchanged revision was marked saved by the controller.
+                // Reconcile that exact attempt's dirty list against its reply.
+                const latestDirtyFieldIds =
+                    latestRevision === compute.revision
+                        ? snapshot.dirtyFieldIds
+                        : latest.dirtyFieldIds;
                 const reconciled = reconcileFormComputeResult({
                     submittedData: Object.fromEntries(compute.values),
-                    latestData: snapshot.data,
-                    latestDirtyFieldIds: snapshot.dirtyFieldIds,
-                    retainDirtyFieldIds: new Set(),
+                    latestData: latest.data,
+                    latestDirtyFieldIds,
+                    retainDirtyFieldIds: new Set(
+                        latestDirtyFieldIds.filter(
+                            (id) =>
+                                latestFieldRevisions.get(id) !==
+                                compute.fieldRevisions.get(id)
+                        )
+                    ),
                     serverData: {
                         ...page.payload.formRecord.data,
                         ...result.record.fields,
                     },
                     addOnlyTextFieldIds,
-                    areValuesEquivalent: Object.is,
+                    areValuesEquivalent: (current, submitted) =>
+                        Object.is(current, submitted) ||
+                        JSON.stringify(current) === JSON.stringify(submitted),
                 });
                 const data = Object.fromEntries(
                     Object.entries(reconciled.data).filter(
@@ -4349,7 +4387,7 @@ const renderForm = (page: FormLoadedResult): void => {
                 if (
                     !ordinary.reopenSavedEdit(
                         draft,
-                        compute.revision,
+                        latestRevision,
                         {
                             extensionId: page.extensionId,
                             recordId: input.formRecord.recordId,
@@ -4627,7 +4665,11 @@ const renderForm = (page: FormLoadedResult): void => {
                 snapshot.data,
                 linkedSnapshot,
                 dateContext,
-                { formatReadOnlyPercent: true, formatCurrency: true }
+                {
+                    formatReadOnlyPercent: true,
+                    formatCurrency: true,
+                    allowManualCompute: isManualComputeForm(),
+                }
             );
             const clientDateZoneRequired = rows.some(({ fieldId }) => {
                 const config =

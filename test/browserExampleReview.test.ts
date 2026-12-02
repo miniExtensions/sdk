@@ -531,13 +531,19 @@ describe('actual starter manual Compute', () => {
         payload.urlPrefilledFieldIds = [];
         return loaded;
     };
-    const saved = (fields: Record<string, AirtableValue> = edited) =>
+    const saved = (
+        fields: Record<string, AirtableValue> = edited,
+        identity: {
+            recordId?: string;
+            context?: ReturnType<typeof savedForm>['context'];
+        } = {}
+    ) =>
         Response.json({
             type: 'saved',
             tableId,
-            context: { type: 'direct-url' },
+            context: identity.context ?? { type: 'direct-url' },
             loggedInUserRecord: null,
-            record: { id: recordId, fields },
+            record: { id: identity.recordId ?? recordId, fields },
         });
     const edit = (fixture: Awaited<ReturnType<typeof mount>>) => {
         for (const [id, value] of [
@@ -645,6 +651,91 @@ describe('actual starter manual Compute', () => {
         assert.deepEqual(final.formFieldIdsWithUnsavedChanges, []);
         assert.equal(fixture.loads(), 1);
     });
+
+    it('computes dirty values before Review and waits for Confirm on the clean final Save', async (test) => {
+        const loaded = form();
+        loaded.payload.publicFields.state.promptUserBeforeSubmission = true;
+        const fixture = await mount(test, loaded, {
+            mountFieldId: effort,
+            save: async () => saved(),
+        });
+        const { document } = fixture.window;
+        edit(fixture);
+        await settled();
+        assert.equal(fixture.saves.length, 0);
+
+        fixture.button('Save and Continue').click();
+        await waitFor(
+            () =>
+                fixture.saves.length === 1 &&
+                document.getElementById('screen')?.getAttribute('aria-busy') ===
+                    'false'
+        );
+        assert.equal(fixture.saves[0].isComputeMode, true);
+        assert.equal(document.querySelector('dialog[open]'), null);
+
+        fixture.button('Save').click();
+        await waitFor(() => document.querySelector('dialog[open]') != null);
+        const review = document.querySelector('dialog[open]');
+        assert.ok(review);
+        assert.match(review.textContent, /2:03:04/);
+        assert.match(review.textContent, /Manual Compute adjacent/);
+        assert.equal(fixture.saves.length, 1);
+        assert.equal(fixture.loads(), 1);
+
+        fixture.button('Confirm', review).click();
+        await waitFor(() => fixture.saves.length === 2);
+        const final = fixture.saves[1];
+        assert.equal(final.isComputeMode, false);
+        assert.deepEqual(final.formRecord, fixture.saves[0].formRecord);
+        assert.deepEqual(final.formFieldIdsWithUnsavedChanges, []);
+        assert.equal(fixture.loads(), 1);
+    });
+
+    for (const [mismatch, identity] of [
+        ['record', { recordId: 'rec_unrelated' }],
+        [
+            'context',
+            { context: { type: 'modal', newTableIdsToLinkedTableStates: {} } },
+        ],
+    ] as const) {
+        it(`keeps the dirty Form and does not retry a Compute response for the wrong ${mismatch}`, async (test) => {
+            const fixture = await mount(test, form(), {
+                mountFieldId: effort,
+                save: async () =>
+                    saved(
+                        { [effort]: 99, [adjacent]: 'Mismatched response' },
+                        identity
+                    ),
+            });
+            const duration = fixture.field(effort);
+            const card = duration.closest('form');
+            assert.ok(card);
+            edit(fixture);
+            const action = fixture.button('Save and Continue', card);
+            action.click();
+            await waitFor(
+                () =>
+                    fixture.saves.length === 1 &&
+                    fixture.window.document
+                        .getElementById('screen')
+                        ?.getAttribute('aria-busy') === 'false'
+            );
+            assert.equal(fixture.saves[0].isComputeMode, true);
+            assert.equal(fixture.field(effort), duration);
+            assert.equal(duration.value, '2:03:04');
+            assert.equal(fixture.field(adjacent).value, edited[adjacent]);
+            assert.equal(fixture.button('Save and Continue', card), action);
+            assert.match(
+                fixture.window.document.getElementById('status')?.textContent ??
+                    '',
+                /reload/i
+            );
+            await settled();
+            assert.equal(fixture.saves.length, 1);
+            assert.equal(fixture.loads(), 1);
+        });
+    }
 
     it('ignores a held Compute response after the visitor is replaced', async (test) => {
         const held: { resolve?: (response: Response) => void } = {};

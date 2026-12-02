@@ -21,10 +21,13 @@ import { checkStarterConfirmationRecovery } from './browser-linked-child-confirm
 import { checkInstalledReactLinkedChildEdit } from './browser-linked-child-react-edit.mjs';
 import { checkLinkedChildCreateBrowser } from './browser-linked-child-create.mjs';
 const root = resolve(import.meta.dirname, '..');
-const output = process.argv[2]
-    ? resolve(process.argv[2])
+const requestedOutput = process.argv[2];
+const freshOutput = requestedOutput
+    ? resolve(requestedOutput)
     : mkdtempSync(join(tmpdir(), 'sdk-child-review-browser-'));
-if (process.argv[2]) mkdirSync(output);
+if (requestedOutput) mkdirSync(freshOutput);
+// A temporary parent may be an alias such as /var on macOS.
+const output = realpathSync(freshOutput);
 const run = (cmd, args, cwd = root) =>
     execPackageFileSync(cmd, args, {
         cwd,

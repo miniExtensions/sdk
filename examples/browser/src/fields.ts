@@ -22,7 +22,10 @@ import {
     removeCollaboratorSelection,
     type SelectFieldAvailability,
 } from '@miniextensions/sdk/ui';
-import { getValidFormUrlHref } from '@miniextensions/sdk/forms';
+import {
+    getValidFormUrlHref,
+    sanitizeQuillHTML,
+} from '@miniextensions/sdk/forms';
 import { getReadableStringFromAirtableValue } from '@miniextensions/sdk/formulas';
 import { find } from 'linkifyjs';
 import { element, labeled } from './dom.js';
@@ -864,6 +867,18 @@ const readOnlyLookupText = (
         : { items, allowDetail: items.every((item) => item.member) };
 };
 
+const isReadOnlyAutoNumber = (schema: RuntimeFieldSchema): boolean => {
+    const { fieldType, airtableField, miniExtConfig } = schema;
+    return (
+        fieldType === AirtableFieldType.AUTO_NUMBER &&
+        airtableField.config.type === AirtableFieldType.AUTO_NUMBER &&
+        airtableField.isComputed === true &&
+        miniExtConfig != null &&
+        'readOnly' in miniExtConfig &&
+        miniExtConfig.readOnly === true
+    );
+};
+
 const isUnmaskedReadOnlyText = (schema: RuntimeFieldSchema): boolean => {
     const config = schema.miniExtConfig;
     return (
@@ -1406,6 +1421,91 @@ export function mountBoundFormField(
             beforeChange,
             onError
         );
+    if (directRootForm && existingRecord && isReadOnlyAutoNumber(schema)) {
+        const fieldId = schema.airtableField.id;
+        const node = element('div');
+        const group = element('div');
+        group.setAttribute('role', 'group');
+        const title = element('div');
+        const help = element('div', '', 'field-hint');
+        const answer = element('p');
+        answer.dataset.fieldId = fieldId;
+        const status = element('p', '', 'field-hint');
+        status.setAttribute('role', 'status');
+        group.append(title, help, answer, status);
+        // The root Form owns outer visibility. Empty AutoNumber is a
+        // presentation decision that must also survive visibility refreshes.
+        node.append(group);
+        let destroyed = false;
+        let renderedHelp = '';
+        const clear = () => {
+            node.style.display = 'none';
+            group.hidden = true;
+            group.inert = true;
+            group.removeAttribute('aria-label');
+            node.removeAttribute('aria-busy');
+            title.textContent = '';
+            answer.textContent = '';
+            status.textContent = '';
+            help.textContent = '';
+            renderedHelp = '';
+        };
+        const render = (state: FormFieldSnapshot) => {
+            if (destroyed) return;
+            const field = state.field;
+            if (
+                state.retired ||
+                state.visibility.type !== 'visible' ||
+                !state.readOnly ||
+                state.canEdit ||
+                field?.fieldId !== fieldId ||
+                field.fieldType !== AirtableFieldType.AUTO_NUMBER ||
+                field.schema.airtableField.id !== fieldId ||
+                !isReadOnlyAutoNumber(field.schema) ||
+                typeof state.value !== 'number' ||
+                !Number.isFinite(state.value)
+            ) {
+                clear();
+                return;
+            }
+
+            const config = field.schema.miniExtConfig;
+            const subtitle =
+                config &&
+                'subtitle' in config &&
+                typeof config.subtitle === 'string'
+                    ? config.subtitle
+                    : '';
+            if (renderedHelp !== subtitle) {
+                help.innerHTML = subtitle ? sanitizeQuillHTML(subtitle) : '';
+                renderedHelp = subtitle;
+            }
+            help.hidden = !help.hasChildNodes();
+            node.style.removeProperty('display');
+            group.hidden = false;
+            group.inert = false;
+            group.setAttribute('aria-label', field.title);
+            node.setAttribute('aria-busy', String(state.pending));
+            title.textContent = field.title;
+            answer.textContent = hasMaskedValuePolicy(config)
+                ? '••••••••'
+                : String(state.value);
+            status.textContent = fieldValidationText(state);
+        };
+        const stop = binding.subscribe(render);
+        return {
+            node,
+            editable: false,
+            read: () => binding.getSnapshot().value ?? null,
+            write: () => render(binding.getSnapshot()),
+            destroy() {
+                if (destroyed) return;
+                destroyed = true;
+                stop();
+                clear();
+            },
+        };
+    }
     if (directRootForm && existingRecord && isCreatedBySchema(schema)) {
         const node = element('div');
         const fieldId = schema.airtableField.id;

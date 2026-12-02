@@ -602,9 +602,21 @@ export async function checkBrowserReviewExample({
             const schemas = form.payload.fieldIdsToSchemas;
             schemas.fld_review_title.miniExtConfig = { characterLimit: 4 };
             schemas.fld_review_conditional.miniExtConfig = {};
+            schemas.fld_review_single.miniExtConfig = {
+                title: 'Required choice',
+                required: true,
+            };
+            const ids = form.payload.fieldIdsInForm;
+            ids.splice(ids.indexOf('fld_review_single'), 1);
+            ids.splice(
+                ids.indexOf('fld_review_readonly'),
+                0,
+                'fld_review_single'
+            );
             schemas.fld_review_readonly.miniExtConfig.headerSectionTitle =
                 'Second page';
             form.payload.formRecord.data.fld_review_title = 'Preloaded value';
+            form.payload.formRecord.data.fld_review_single = null;
         }
         if (scenario === 'answers' || multipagePercent) {
             if (multipagePercent)
@@ -1103,6 +1115,30 @@ export async function checkBrowserReviewExample({
                 assert.equal(uncapped.value, 'ABCDE');
 
                 assert.ok(secondPage.closest('[hidden]'));
+                const choice = field('fld_review_single');
+                assert.ok(choice instanceof window.HTMLSelectElement);
+                assert.equal(choice.disabled, false);
+                assert.equal(choice.value, '');
+                let scrolled = 0;
+                choice.scrollIntoView = () => scrolled++;
+                button(document, 'Next').click();
+                assert.ok(secondPage.closest('[hidden]'));
+                const choiceLink = document.querySelector(
+                    '[aria-label="Form pages"] [role="alert"] a'
+                );
+                assert.equal(choiceLink?.textContent, 'Required choice');
+                choiceLink.click();
+                assert.equal(document.activeElement, choice);
+                assert.equal(scrolled, 1);
+                assert.equal(choice.value, '');
+                assert.deepEqual(
+                    fixture.state.calls.map(({ route }) => route),
+                    ['fetchExtensionForEndUser']
+                );
+                choice.value = 'First';
+                choice.dispatchEvent(
+                    new window.Event('change', { bubbles: true })
+                );
                 button(document, 'Next').click();
                 await waitFor(() => secondPage.closest('[hidden]') === null);
                 assert.equal(saves().length, 0);
@@ -1125,6 +1161,7 @@ export async function checkBrowserReviewExample({
                     ...initial,
                     fld_review_title: 'ABCD',
                     fld_review_conditional: 'ABCDE',
+                    fld_review_single: 'First',
                 });
             } else if (
                 scenario === 'unsupported-section' ||

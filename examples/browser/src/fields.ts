@@ -1,5 +1,6 @@
 import {
     AirtableFieldType,
+    type AirtableBarcodeValue,
     type AirtableCollaborator,
     type AirtableValue,
     type FormLoadedResult,
@@ -1576,6 +1577,191 @@ function mountCollaboratorSelection(
     };
 }
 
+const isPhysicalBarcode = (schema: RuntimeFieldSchema): boolean =>
+    schema.fieldType === AirtableFieldType.BARCODE &&
+    schema.airtableField.config.type === AirtableFieldType.BARCODE &&
+    schema.airtableField.isComputed === false;
+
+const allowsBarcodeEditing = (schema: RuntimeFieldSchema): boolean => {
+    const config = schema.miniExtConfig;
+    return (
+        !hasMaskedValuePolicy(config) &&
+        !(config && 'readOnly' in config && config.readOnly === true)
+    );
+};
+
+function mountBarcodeEditor(
+    binding: FormFieldBinding,
+    schema: RuntimeFieldSchema,
+    changed: () => void,
+    beforeChange?: () => void,
+    onError?: (error: unknown) => void
+): FieldControl {
+    const fieldId = schema.airtableField.id;
+    const node = element('div');
+    const input = element('input');
+    input.type = 'text';
+    input.autocomplete = 'off';
+    input.dataset.fieldId = fieldId;
+    const caption = element('span');
+    const label = labeled('', input);
+    label.prepend(caption);
+    const help = element('div', '', 'field-hint');
+    help.id = `mx-starter-barcode-help-${++nextBarcodeHelpId}`;
+    const clear = element('button', 'Clear', 'secondary');
+    clear.type = 'button';
+    const editor = element('div');
+    editor.append(label, help, clear);
+    const presentation = element('div');
+    const status = element('p', '', 'field-hint');
+    status.setAttribute('role', 'status');
+    node.append(presentation, status);
+    const fallback = formFieldControl(
+        schema,
+        null,
+        () => {},
+        false,
+        undefined,
+        binding,
+        true
+    );
+    let active = true;
+    let destroyed = false;
+    let renderedHelp = '';
+
+    const currentField = (state: FormFieldSnapshot) => {
+        const field = state.field;
+        return !destroyed &&
+            !state.retired &&
+            state.visibility.type === 'visible' &&
+            field?.fieldId === fieldId &&
+            field.fieldType === AirtableFieldType.BARCODE &&
+            !field.isComputed &&
+            field.schema.airtableField.id === fieldId &&
+            isPhysicalBarcode(field.schema)
+            ? field
+            : null;
+    };
+    const editableValue = (
+        state: FormFieldSnapshot,
+        field: FormFieldSnapshot['field']
+    ): AirtableBarcodeValue | null => {
+        if (
+            !active ||
+            field == null ||
+            state.readOnly ||
+            !state.canEdit ||
+            !allowsBarcodeEditing(field.schema)
+        )
+            return null;
+        const value = state.value;
+        if (value == null) return {};
+        if (
+            typeof value !== 'object' ||
+            Object.getPrototypeOf(value) !== Object.prototype
+        )
+            return null;
+        const barcode = value as AirtableBarcodeValue;
+        return (barcode.text === undefined ||
+            typeof barcode.text === 'string') &&
+            (barcode.type === undefined || typeof barcode.type === 'string')
+            ? barcode
+            : null;
+    };
+    const render = (state: FormFieldSnapshot) => {
+        if (destroyed) return;
+        const field = currentField(state);
+        const value = editableValue(state, field);
+        const config = field?.schema.miniExtConfig;
+        node.hidden = field == null;
+        node.inert = !active || value == null;
+        node.setAttribute('aria-busy', String(state.pending));
+        const text = value?.text ?? '';
+        if (input.value !== text) input.value = text;
+        input.disabled = value == null;
+        clear.disabled = value == null;
+        const subtitle =
+            value != null && config && 'subtitle' in config
+                ? (config.subtitle ?? '')
+                : '';
+        if (renderedHelp !== subtitle) {
+            help.innerHTML = subtitle ? sanitizeQuillHTML(subtitle) : '';
+            renderedHelp = subtitle;
+        }
+        help.hidden = !help.hasChildNodes();
+        if (help.hidden) input.removeAttribute('aria-describedby');
+        else input.setAttribute('aria-describedby', help.id);
+        caption.textContent = field?.title ?? '';
+        input.placeholder =
+            config && 'placeholderText' in config
+                ? (config.placeholderText ?? '')
+                : '';
+        fallback.write(
+            value == null && active && field ? (state.value ?? null) : null
+        );
+        const content = value == null ? fallback.node : editor;
+        if (presentation.firstChild !== content)
+            presentation.replaceChildren(content);
+        status.textContent = active && field ? fieldValidationText(state) : '';
+    };
+    const readCurrent = () => {
+        if (!editor.isConnected || node.hidden || node.inert) return null;
+        const state = binding.getSnapshot();
+        return editableValue(state, currentField(state));
+    };
+    const commit = (text: string) => {
+        try {
+            const initial = readCurrent();
+            if (initial == null || (initial.text ?? '') === text) return;
+            beforeChange?.();
+            // The host can change the field's authority or value during the callback.
+            const current = readCurrent();
+            if (
+                current &&
+                (current.text ?? '') !== text &&
+                binding.setValue({ ...current, text }).accepted
+            )
+                changed();
+        } catch (error) {
+            onError?.(error);
+        } finally {
+            render(binding.getSnapshot());
+        }
+    };
+    const edit = () => commit(input.value);
+    const clearText = () => commit('');
+    input.addEventListener('input', edit);
+    clear.addEventListener('click', clearText);
+    const stop = binding.subscribe(render);
+    return {
+        node,
+        // Writes go directly to the binding. Do not journal the structured value as text.
+        editable: false,
+        read: () => binding.getSnapshot().value ?? null,
+        write: () => render(binding.getSnapshot()),
+        setActive(next) {
+            if (destroyed || active === next) return;
+            active = next;
+            render(binding.getSnapshot());
+        },
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            input.removeEventListener('input', edit);
+            clear.removeEventListener('click', clearText);
+            input.value = '';
+            fallback.destroy();
+            presentation.replaceChildren();
+            status.textContent = '';
+            node.hidden = true;
+            node.inert = true;
+        },
+    };
+}
+
+let nextBarcodeHelpId = 0;
+
 /** Stock renderer for a caller-owned binding; unmount leaves draft/model ownership intact. */
 export function mountBoundFormField(
     binding: FormFieldBinding,
@@ -1590,6 +1776,20 @@ export function mountBoundFormField(
     existingRecord = false
 ): FieldControl {
     const initial = binding.getSnapshot();
+    if (
+        directRootForm &&
+        existingRecord &&
+        !initial.readOnly &&
+        isPhysicalBarcode(schema) &&
+        allowsBarcodeEditing(schema)
+    )
+        return mountBarcodeEditor(
+            binding,
+            schema,
+            changed,
+            beforeChange,
+            onError
+        );
     if (directRootForm && existingRecord && isComputedSyncSource(schema))
         return mountSyncSource(binding, schema);
     if (

@@ -2134,6 +2134,26 @@ const renderForm = (page: FormLoadedResult): void => {
         context.type === 'direct-url' &&
         visitor.root === null &&
         visitor.formParentScope === null;
+    const ownerWindow = card.ownerDocument.defaultView;
+    if (directRootForm && recordId != null && ownerWindow != null) {
+        const warnBeforeLeaving = (event: BeforeUnloadEvent) => {
+            if (
+                !event.cancelable ||
+                formRetired ||
+                request != null ||
+                !ownsLinkedRender() ||
+                !drafts.snapshot(draft)?.dirtyFieldIds.length
+            )
+                return;
+            event.preventDefault();
+            // A nonempty legacy marker requests the browser-owned warning.
+            event.returnValue = 'true';
+        };
+        ownerWindow.addEventListener('beforeunload', warnBeforeLeaving);
+        formControlDisposers.push(() =>
+            ownerWindow.removeEventListener('beforeunload', warnBeforeLeaving)
+        );
+    }
     const useNextValidationSummary =
         directRootForm && manualPages && bindingOwner != null;
     const portalLinkedEdit =

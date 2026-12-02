@@ -607,6 +607,101 @@ for (const [entry, canonical, required] of [
     });
 }
 
+it('retires configured Number Review on an invalid edit and requires an input event to repair it', async (test) => {
+    const { form, schema } = numberForm('none', false, 7, 2);
+    schema.miniExtConfig = {
+        ...schema.miniExtConfig,
+        ...commaNumber,
+    } as RuntimeFieldSchema['miniExtConfig'];
+    form.language = 'fr';
+    form.payload.hasParentExtension = false;
+    form.payload.publicFields.state.promptUserBeforeSubmission = true;
+    const h = await mountMain(test, form, 'fld_title', true);
+    const card = h.input.closest('form');
+    assert.ok(card);
+    const { document } = h.window;
+    const submit = () =>
+        card.dispatchEvent(
+            new h.window.Event('submit', { bubbles: true, cancelable: true })
+        );
+    const openReview = async () => {
+        submit();
+        await waitFor(() => document.querySelector('dialog') !== null);
+        const dialog = document.querySelector('dialog');
+        const confirm = [...(dialog?.querySelectorAll('button') ?? [])].find(
+            (button) => button.textContent === 'Confirm'
+        );
+        assert.ok(dialog && confirm);
+        return { dialog, confirm };
+    };
+
+    assert.equal(h.input.value, '7,00');
+    const stale = await openReview();
+    assert.ok(h.input.closest('[inert]'));
+    edit(h.window, h.input, '-');
+    assert.equal(stale.dialog.isConnected, false);
+    assert.equal(h.input.value, '-');
+    assert.equal(h.input.getAttribute('aria-invalid'), 'true');
+    stale.confirm.click();
+    await waitFor(() => h.input.closest('[inert]') === null);
+    assert.deepEqual(h.routes, ['fetchExtensionForEndUser']);
+
+    h.input.value = '7,00';
+    submit();
+    await waitFor(() => h.input.closest('[inert]') === null);
+    assert.equal(document.querySelector('dialog'), null);
+    assert.equal(h.input.getAttribute('aria-invalid'), 'true');
+    assert.deepEqual(h.routes, ['fetchExtensionForEndUser']);
+    assert.equal(h.saves.length, 0);
+
+    edit(h.window, h.input, '7,00');
+    assert.equal(h.input.getAttribute('aria-invalid'), 'false');
+    const repaired = await openReview();
+    assert.deepEqual(h.routes, ['fetchExtensionForEndUser']);
+    repaired.confirm.click();
+    await waitFor(
+        () =>
+            document.getElementById('status')?.textContent ===
+            'Saved record record_number_synthetic.'
+    );
+    assert.deepEqual(h.routes, ['fetchExtensionForEndUser', 'saveForm']);
+    assert.equal(h.saves.length, 1);
+    assert.equal(h.saves[0].formRecord.data.fld_title, 7);
+    assert.deepEqual(h.saves[0].formFieldIdsWithUnsavedChanges, ['fld_title']);
+});
+
+it('records one configured Number write on same-value repair and refuses writes while inert', async (test) => {
+    const h = await mountBinding(test, 'none', false, 7, commaNumber, {
+        precision: 2,
+    });
+    const wrapper = h.window.document.createElement('div');
+    h.control.node.replaceWith(wrapper);
+    wrapper.append(h.control.node);
+    wrapper.inert = true;
+    edit(h.window, h.input, '8,25');
+    assert.deepEqual(h.writes, []);
+    assert.equal(h.binding.getSnapshot().value, 7);
+    assert.equal(h.input.value, '7,00');
+
+    edit(h.window, h.input, '-');
+    assert.equal(h.input.value, '-');
+    assert.equal(h.input.getAttribute('aria-invalid'), 'true');
+    assert.deepEqual(h.writes, []);
+    assert.equal(h.binding.getSnapshot().dirty, false);
+    wrapper.inert = false;
+
+    h.input.value = '7,00';
+    assert.throws(() => h.control.read(), /valid finite number/);
+    assert.deepEqual(h.writes, []);
+    edit(h.window, h.input, '7,00');
+    edit(h.window, h.input, '7,00');
+    assert.equal(h.control.read(), 7);
+    assert.equal(h.binding.getSnapshot().dirty, true);
+    assert.deepEqual(h.writes, [7]);
+    assert.equal(h.changes(), 1);
+    assert.deepEqual(h.saves, []);
+});
+
 it('keeps native grouping at rest and preserves raw Number text and caret through an accepted echo', async (test) => {
     const h = await mountBinding(test, 'none', false, 1234.5, commaNumber, {
         precision: 2,

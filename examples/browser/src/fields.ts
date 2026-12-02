@@ -1980,22 +1980,24 @@ const rootNumberOptions = (schema: RuntimeFieldSchema) => {
             miniExtConfig.readOnly === true)
     )
         return null;
+    const numberSeparator =
+        miniExtConfig != null && 'numberSeparator' in miniExtConfig
+            ? miniExtConfig.numberSeparator
+            : undefined;
+    const allowNegativeNumbers =
+        miniExtConfig != null && 'allowNegativeNumbers' in miniExtConfig
+            ? miniExtConfig.allowNegativeNumbers
+            : undefined;
+    const grouped =
+        miniExtConfig != null &&
+        'showThousandsSeparator' in miniExtConfig &&
+        miniExtConfig.showThousandsSeparator === true;
+    if (numberSeparator == null && !grouped && allowNegativeNumbers == null)
+        return null;
     return {
         airtableField: { id: airtableField.id, config: airtableField.config },
-        miniExtFieldConfig: {
-            numberSeparator:
-                miniExtConfig != null && 'numberSeparator' in miniExtConfig
-                    ? miniExtConfig.numberSeparator
-                    : undefined,
-            allowNegativeNumbers:
-                miniExtConfig != null && 'allowNegativeNumbers' in miniExtConfig
-                    ? miniExtConfig.allowNegativeNumbers
-                    : undefined,
-        },
-        grouped:
-            miniExtConfig != null &&
-            'showThousandsSeparator' in miniExtConfig &&
-            miniExtConfig.showThousandsSeparator === true,
+        miniExtFieldConfig: { numberSeparator, allowNegativeNumbers },
+        grouped,
     };
 };
 
@@ -2080,10 +2082,11 @@ function mountRootNumber(
                 ? invalidMessage
                 : fieldValidationText(state);
     };
-    const unavailable = () =>
-        !input.isConnected || input.closest('[hidden], [inert]') !== null;
+    const visibleInput = () =>
+        input.isConnected && input.closest('[hidden]') === null;
     const edit = () => {
-        if (destroyed || unavailable() || input.value === lastInput) return;
+        const draft = input.value;
+        if (destroyed || !visibleInput() || draft === lastInput) return;
         const state = binding.getSnapshot();
         const options = boundRootNumberOptions(state, fieldId);
         if (
@@ -2094,27 +2097,13 @@ function mountRootNumber(
             render(true);
             return;
         }
-        const draft = input.value;
-        lastInput = draft;
-        invalidDraft =
-            draft === '-' || !isLocalizedNumericInputValid(draft, options);
-        if (invalidDraft) {
-            render();
-            return;
-        }
-        const next = parseNumberInputCompatibility(
-            draft,
-            options.airtableField.config
-        );
-        if (Object.is(state.value ?? null, next)) {
-            render();
-            return;
-        }
+        // Review inerts the inputs. Invalidate its capture before deciding
+        // whether this edit is allowed to reach the binding.
         beforeChange?.();
         if (destroyed) return;
         const current = binding.getSnapshot();
         if (
-            unavailable() ||
+            !visibleInput() ||
             !current.canEdit ||
             current.visibility.type !== 'visible' ||
             current.revision !== state.revision ||
@@ -2123,6 +2112,28 @@ function mountRootNumber(
                 JSON.stringify(options)
         ) {
             render(true);
+            return;
+        }
+        const invalid =
+            draft === '-' || !isLocalizedNumericInputValid(draft, options);
+        if (!invalid && input.closest('[inert]') !== null) {
+            input.value = lastInput;
+            return;
+        }
+        const repaired = invalidDraft && !invalid;
+        invalidDraft = invalid;
+        lastInput = draft;
+        if (input.value !== draft) input.value = draft;
+        if (invalidDraft) {
+            render();
+            return;
+        }
+        const next = parseNumberInputCompatibility(
+            draft,
+            options.airtableField.config
+        );
+        if (!repaired && Object.is(state.value ?? null, next)) {
+            render();
             return;
         }
         // The owner publishes synchronously. A canonical echo must retain the raw text and caret.

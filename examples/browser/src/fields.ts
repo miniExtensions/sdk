@@ -119,6 +119,7 @@ export type FieldControl = {
     write(value: AirtableValue): void;
     editable: boolean;
     plainTextInput?: HTMLInputElement;
+    plainMultilineInput?: HTMLTextAreaElement;
     canPresentValidationDetails?(state: FormFieldSnapshot): boolean;
     validationTarget?(): HTMLElement | null;
     invalidInput?(): HTMLInputElement | null;
@@ -640,6 +641,7 @@ export const fieldControl = (
     let write: (next: AirtableValue) => void;
     let editable = !readOnly;
     let destroyed = false;
+    let plainMultilineInput: HTMLTextAreaElement | undefined;
     let refreshReadonlyPresentation: (() => void) | undefined;
     let clearReadonlyPresentation: (() => void) | undefined;
 
@@ -696,11 +698,14 @@ export const fieldControl = (
             input.value = next == null ? '' : String(next);
         };
     } else if (textTypes.has(field.config.type)) {
-        const input =
-            field.config.type === AirtableFieldType.MULTILINE_TEXT ||
-            field.config.type === AirtableFieldType.RICH_TEXT
+        const plainMultiline =
+            field.config.type === AirtableFieldType.MULTILINE_TEXT;
+        const textarea =
+            plainMultiline || field.config.type === AirtableFieldType.RICH_TEXT
                 ? element('textarea')
-                : element('input');
+                : undefined;
+        const input = textarea ?? element('input');
+        if (plainMultiline && !readOnly) plainMultilineInput = textarea;
         if (input instanceof HTMLInputElement) {
             input.type =
                 config !== undefined &&
@@ -782,6 +787,7 @@ export const fieldControl = (
             control.type === 'text'
                 ? control
                 : undefined,
+        plainMultilineInput,
         refreshReadonlyPresentation,
         write: (next) => {
             if (!destroyed) write(next);
@@ -2557,6 +2563,42 @@ function mountCountryPhone(
     };
 }
 
+const textCharacterLimit = (config: RuntimeFieldSchema['miniExtConfig']) => {
+    const limit =
+        config && 'characterLimit' in config
+            ? config.characterLimit
+            : undefined;
+    return typeof limit === 'number' &&
+        Number.isSafeInteger(limit) &&
+        limit >= 0
+        ? limit
+        : undefined;
+};
+
+const currentMultilineLimit = (state: FormFieldSnapshot, fieldId: string) => {
+    const field = state.field;
+    if (
+        state.retired ||
+        !state.canEdit ||
+        state.visibility.type !== 'visible' ||
+        field?.fieldId !== fieldId ||
+        field.schema.airtableField.id !== fieldId ||
+        field.fieldType !== AirtableFieldType.MULTILINE_TEXT ||
+        field.schema.fieldType !== AirtableFieldType.MULTILINE_TEXT ||
+        field.schema.airtableField.config.type !==
+            AirtableFieldType.MULTILINE_TEXT ||
+        field.schema.airtableField.isComputed === true
+    )
+        return undefined;
+    const config = field.schema.miniExtConfig;
+    if (
+        (config != null && 'readOnly' in config && config.readOnly === true) ||
+        hasMaskedValuePolicy(config)
+    )
+        return undefined;
+    return textCharacterLimit(config);
+};
+
 /** Stock renderer for a caller-owned binding; unmount leaves draft/model ownership intact. */
 export function mountBoundFormField(
     binding: FormFieldBinding,
@@ -3320,23 +3362,43 @@ export function mountBoundFormField(
     status.setAttribute('role', 'status');
     control.node.append(status);
     const plainTextInput = directRootForm ? control.plainTextInput : undefined;
-    const config = schema.miniExtConfig;
-    const configuredLimit =
-        config && 'characterLimit' in config
-            ? config.characterLimit
-            : undefined;
-    const characterLimit =
-        typeof configuredLimit === 'number' &&
-        Number.isSafeInteger(configuredLimit) &&
-        configuredLimit >= 0
-            ? configuredLimit
-            : undefined;
+    const characterLimit = textCharacterLimit(schema.miniExtConfig);
     if (plainTextInput && characterLimit !== undefined)
         plainTextInput.setAttribute('maxlength', String(characterLimit));
+    const multilineInput =
+        directRootForm &&
+        existingRecord &&
+        schema.fieldType === AirtableFieldType.MULTILINE_TEXT
+            ? control.plainMultilineInput
+            : undefined;
+    const multilineCount = multilineInput
+        ? element('p', '', 'field-hint starter-multiline-count')
+        : undefined;
+    if (multilineCount) multilineCount.title = 'Character Limit';
+    const clearMultilineLimit = () => {
+        multilineInput?.removeAttribute('maxlength');
+        if (multilineCount) {
+            multilineCount.textContent = '';
+            multilineCount.remove();
+        }
+    };
     const allowReadOnlyPresentation =
         directRootForm && isUnmaskedReadOnlyText(schema);
     let revision = initial.revision;
     const stop = binding.subscribe((state) => {
+        if (multilineInput && multilineCount) {
+            const limit = currentMultilineLimit(state, schema.airtableField.id);
+            if (limit === undefined) {
+                clearMultilineLimit();
+            } else {
+                multilineInput.setAttribute('maxlength', String(limit));
+                const length =
+                    typeof state.value === 'string' ? state.value.length : 0;
+                multilineCount.textContent = `${length}/${limit}`;
+                if (multilineCount.parentElement == null)
+                    control.node.insertBefore(multilineCount, status);
+            }
+        }
         control.node.setAttribute('aria-busy', String(state.pending));
         const validation = fieldValidationText(state);
         status.textContent = validation;
@@ -3380,6 +3442,7 @@ export function mountBoundFormField(
     const destroy = control.destroy;
     control.destroy = () => {
         stop();
+        clearMultilineLimit();
         destroy();
     };
     return control;

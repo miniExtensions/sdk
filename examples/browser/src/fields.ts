@@ -1795,7 +1795,7 @@ function mountMobileContactClear(
         const state = binding.getSnapshot();
         return canEdit(state) ? state : null;
     };
-    const commit = (value: string, restoreFocus = false) => {
+    const commit = (value: string) => {
         try {
             const initial = current();
             if (initial == null || initial.value === value) return;
@@ -1809,7 +1809,6 @@ function mountMobileContactClear(
             )
                 return;
             changed();
-            if (restoreFocus && current() != null) input.focus();
         } catch (error) {
             onError?.(error);
         } finally {
@@ -1818,7 +1817,7 @@ function mountMobileContactClear(
     };
     const edit = () => commit(input.value);
     const clearValue = () => {
-        if (clear.isConnected && clear.parentElement === row) commit('', true);
+        if (clear.isConnected && clear.parentElement === row) commit('');
     };
     input.addEventListener('input', edit);
     input.addEventListener('change', edit);

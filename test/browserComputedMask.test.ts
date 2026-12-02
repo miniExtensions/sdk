@@ -3006,11 +3006,12 @@ it('clears only the current writable Email and Website on a mobile root Edit For
         assert.ok(clear);
         assert.equal(clear.type, 'button');
         clear.focus();
+        assert.equal(window.document.activeElement, clear);
         clear.click();
         assert.equal(control.input.value, '');
         assert.equal(control.binding.getSnapshot().value, '');
         assert.equal(control.clear(), undefined);
-        assert.equal(window.document.activeElement, control.input);
+        assert.notEqual(window.document.activeElement, control.input);
         assert.equal(other.input.value, otherValue);
         edit(control.input, 'x');
         assert.ok(control.clear());

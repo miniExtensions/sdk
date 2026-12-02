@@ -1057,9 +1057,13 @@ export const createPortalView = (options: {
     });
     const fieldSelect = element('select');
     const viewSelect = element('select');
-    const search = element('input');
-    search.placeholder = 'Search this table';
-    search.maxLength = 1000;
+    const searchTerms = new Map<string, string>();
+    let searchControl: {
+        label: HTMLLabelElement;
+        fieldId: string;
+        viewId: string;
+        scope: PortalOwnerScope;
+    } | null = null;
     for (const fieldId of fields) {
         const schema = page.payload.fieldIdsToSchemas[fieldId];
         fieldSelect.append(
@@ -1069,8 +1073,7 @@ export const createPortalView = (options: {
     const toolbar = element('div', undefined, 'toolbar');
     toolbar.append(
         labeled('Table', fieldSelect),
-        labeled('Configured view', viewSelect),
-        labeled('Search', search)
+        labeled('Configured view', viewSelect)
     );
     card.append(toolbar);
     const eligibilityMessage = element('p', undefined, 'hint');
@@ -1201,6 +1204,11 @@ export const createPortalView = (options: {
         retireColumnChooser();
         retireCriteriaEditors();
         clearCleanup();
+        if (
+            searchControl !== null &&
+            !searchScopeIsCurrent(searchControl.scope)
+        )
+            syncSearch();
         previous?.destroy();
         options.onEditFrameChange?.();
     };
@@ -1303,6 +1311,73 @@ export const createPortalView = (options: {
             ? viewSelect.value === ''
             : available.views.some((view) => view.id === viewSelect.value);
     };
+    const searchEnabled = (): boolean => {
+        const view = selectedView()?.config;
+        const hide =
+            view?.viewBehavior === 'custom'
+                ? view.hideSearchBarForPortal
+                : config()?.hideSearchBarForPortal;
+        return selectionAvailable() && hide !== true;
+    };
+    const searchScopeIsCurrent = (scope: PortalOwnerScope): boolean => {
+        const current = options.getScope();
+        return (
+            current.ownerId === scope.ownerId &&
+            current.revision === scope.revision
+        );
+    };
+    const retireSearch = (): void => {
+        const previous = searchControl;
+        searchControl = null;
+        previous?.label.remove();
+    };
+    const syncSearch = (): void => {
+        const fieldId = fieldSelect.value;
+        const viewId = viewSelect.value;
+        const enabled = !destroyed && searchEnabled();
+        if (
+            enabled &&
+            searchControl?.fieldId === fieldId &&
+            searchControl.viewId === viewId &&
+            searchScopeIsCurrent(searchControl.scope)
+        )
+            return;
+        retireSearch();
+        if (!enabled) return;
+
+        const input = element('input');
+        input.placeholder = 'Search this table';
+        input.maxLength = 1000;
+        input.value = searchTerms.get(fieldId) ?? '';
+        const control = {
+            label: labeled('Search', input),
+            fieldId,
+            viewId,
+            scope: { ...options.getScope() },
+        };
+        const current = () =>
+            searchControl === control &&
+            !destroyed &&
+            card.isConnected &&
+            input.isConnected &&
+            !input.closest('[inert]') &&
+            fieldSelect.value === fieldId &&
+            viewSelect.value === viewId &&
+            searchScopeIsCurrent(control.scope) &&
+            searchEnabled();
+        input.addEventListener('input', () => {
+            if (!current()) return;
+            searchTerms.set(fieldId, input.value);
+            reset();
+        });
+        input.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter' || !current()) return;
+            event.preventDefault();
+            fetchRecords(false);
+        });
+        searchControl = control;
+        toolbar.append(control.label);
+    };
     const configuredTitleField = () => {
         const view = selectedView()?.config;
         return view?.viewBehavior === 'custom'
@@ -1366,11 +1441,15 @@ export const createPortalView = (options: {
         eligibilityMessage.hidden = eligibilityMessage.textContent === '';
     };
     const reset = (): void => {
+        syncSearch();
         criteriaEpoch += 1;
         criteria = {
             ...structuredClone(criteria),
             selectedCustomViewId: viewSelect.value,
-            searchTerm: search.value || null,
+            searchTerm:
+                searchControl === null
+                    ? null
+                    : searchTerms.get(fieldSelect.value) || null,
         };
         cancelConfirmation();
         retireCollection();
@@ -3332,7 +3411,7 @@ export const createPortalView = (options: {
             results.append(
                 element(
                     'p',
-                    `Showing only the selected view (${viewSelect.selectedOptions[0]?.textContent ?? viewSelect.value}) and search (${search.value || 'none'}). ${data.airtableOffset == null ? 'This read reached the end of this view.' : 'More pages remain; this list is incomplete.'} Missing results do not prove an earlier save failed.`,
+                    `Showing only the selected view (${viewSelect.selectedOptions[0]?.textContent ?? viewSelect.value}) and search (${criteria.searchTerm || 'none'}). ${data.airtableOffset == null ? 'This read reached the end of this view.' : 'More pages remain; this list is incomplete.'} Missing results do not prove an earlier save failed.`,
                     'hint'
                 )
             );
@@ -3477,15 +3556,6 @@ export const createPortalView = (options: {
         };
         reset();
     });
-    search.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter') {
-            event.preventDefault();
-            fetchRecords(false);
-        }
-    });
-    search.addEventListener('input', () => {
-        if (!destroyed && card.isConnected) reset();
-    });
     fillViews();
     if (options.initialCriteria != null) {
         if (
@@ -3494,7 +3564,8 @@ export const createPortalView = (options: {
             )
         )
             viewSelect.value = criteria.selectedCustomViewId;
-        search.value = criteria.searchTerm ?? '';
+        if (criteria.searchTerm != null)
+            searchTerms.set(fieldSelect.value, criteria.searchTerm);
     }
     reset();
     if (fields.length === 0)
@@ -3507,6 +3578,8 @@ export const createPortalView = (options: {
         retireCollection,
         destroy: () => {
             destroyed = true;
+            retireSearch();
+            searchTerms.clear();
             retireCollection();
             closeEditor();
         },

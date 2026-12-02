@@ -106,7 +106,8 @@ type Mask = 'obscurePassword' | 'maskPasswordOnLoginScreen' | 'none';
 const numberForm = (
     mask: Mask,
     readOnly = false,
-    native: AirtableValue = 1234
+    native: AirtableValue = 1234,
+    precision = 0
 ) => {
     const form = loadedForm();
     const previous = form.payload.fieldIdsToSchemas.fld_title;
@@ -119,7 +120,7 @@ const numberForm = (
             ...previous.airtableField,
             config: {
                 type: AirtableFieldType.NUMBER,
-                options: { precision: 0 },
+                options: { precision },
             },
         },
         miniExtConfig: {
@@ -142,8 +143,12 @@ const numberForm = (
     form.payload.urlPrefilledFieldIds = [];
     return { form, schema };
 };
-const inputIn = (window: Window, node = window.document) => {
-    const input = node.querySelector('[data-field-id="fld_title"]');
+const inputIn = (
+    window: Window,
+    node = window.document,
+    fieldId = 'fld_title'
+) => {
+    const input = node.querySelector(`[data-field-id="${fieldId}"]`);
     assert.ok(input instanceof window.HTMLInputElement);
     return input;
 };
@@ -155,12 +160,18 @@ const edit = (
     input.value = value;
     input.dispatchEvent(new window.Event('input', { bubbles: true }));
 };
-const mountMain = async (test: TestContext, form: FormLoadedResult) => {
+const mountMain = async (
+    test: TestContext,
+    form: FormLoadedResult,
+    fieldId = 'fld_title'
+) => {
     const saves: SaveFormInput[] = [];
+    const routes: string[] = [];
     const window = environment(test, async (resource, init) => {
         const url = new URL(String(resource));
         assert.equal(url.origin, 'https://sdk.example.test');
         const route = url.searchParams.get('route');
+        if (route) routes.push(route);
         if (route === 'fetchExtensionForEndUser')
             return new Response(JSON.stringify(form));
         if (route === 'saveForm') {
@@ -194,13 +205,18 @@ const mountMain = async (test: TestContext, form: FormLoadedResult) => {
     );
     await waitFor(
         () =>
-            window.document.querySelector('[data-field-id="fld_title"]') !==
+            window.document.querySelector(`[data-field-id="${fieldId}"]`) !==
                 null &&
             window.document
                 .getElementById('screen')
                 ?.getAttribute('aria-busy') === 'false'
     );
-    return { window, saves, input: inputIn(window) };
+    return {
+        window,
+        saves,
+        routes,
+        input: inputIn(window, window.document, fieldId),
+    };
 };
 const mountFallback = async (
     test: TestContext,
@@ -239,10 +255,16 @@ const mountBinding = async (
     mask: Mask,
     readOnly = false,
     native: AirtableValue = 1234,
-    extraMask: Record<string, unknown> = {}
+    extraMask: Record<string, unknown> = {},
+    root?: { precision: number; direct?: boolean }
 ) => {
     const window = environment(test);
-    const { form, schema } = numberForm(mask, readOnly, native);
+    const { form, schema } = numberForm(
+        mask,
+        readOnly,
+        native,
+        root?.precision
+    );
     schema.miniExtConfig = {
         ...schema.miniExtConfig,
         ...extraMask,
@@ -280,6 +302,8 @@ const mountBinding = async (
     // A caller-owned binding can supply a newer accepted presentation schema
     // while retaining its scalar model. The control must not use mount-time policy.
     let presentation = schema;
+    let beforeChange: (() => void) | undefined;
+    const writes: AirtableValue[] = [];
     const binding = {
         ...owned,
         getSnapshot() {
@@ -292,7 +316,21 @@ const mountBinding = async (
         },
     };
     let changes = 0;
-    const control = mountBoundFormField(binding, schema, () => changes++);
+    const control = mountBoundFormField(
+        {
+            ...binding,
+            setValue(value: AirtableValue) {
+                writes.push(value);
+                return binding.setValue(value);
+            },
+        },
+        schema,
+        () => changes++,
+        undefined,
+        () => beforeChange?.(),
+        undefined,
+        root !== undefined && root.direct !== false
+    );
     window.document.body.append(control.node);
     test.after(() => {
         control.destroy();
@@ -304,8 +342,12 @@ const mountBinding = async (
         binding,
         control,
         saves,
+        writes,
         input: inputIn(window),
         changes: () => changes,
+        beforeChange(callback: () => void) {
+            beforeChange = callback;
+        },
         setPolicy(mask: Mask) {
             presentation = numberForm(mask, readOnly, native).schema;
             control.write(native);
@@ -337,6 +379,287 @@ const mountBinding = async (
         },
     };
 };
+
+const commaNumber = {
+    numberSeparator: 'period-comma',
+    showThousandsSeparator: true,
+    allowNegativeNumbers: true,
+};
+
+const twoPageNumberForm = (): FormLoadedResult => {
+    const { form, schema } = numberForm('none', false, 10, 2);
+    const amount = {
+        ...schema,
+        airtableField: {
+            ...schema.airtableField,
+            id: 'fld_amount',
+            name: 'Amount',
+        },
+        miniExtConfig: {
+            ...commaNumber,
+            enableSectionHeader: true,
+            headerSectionTitle: 'Validation',
+        },
+    } as RuntimeFieldSchema;
+    const text = (
+        id: string,
+        name: string,
+        config: RuntimeFieldSchema['miniExtConfig']
+    ): RuntimeFieldSchema =>
+        ({
+            fieldType: 'singleLineText',
+            airtableField: {
+                id,
+                name,
+                description: null,
+                isPrimaryField: false,
+                isComputed: false,
+                config: { type: 'singleLineText', options: null },
+            },
+            miniExtConfig: config,
+        }) as RuntimeFieldSchema;
+    const message = text('fld_message', 'Message', {
+        customErrorMessageForFieldValidation:
+            'La valeur doit atteindre le seuil avant de continuer.',
+        fieldValidationConditionalFields: {
+            logicalOperator: 'and',
+            conditions: [
+                {
+                    id: 'numeric-threshold',
+                    type: 'singleCondition',
+                    setting: {
+                        idOrName: { type: 'id', id: 'fld_amount' },
+                        fieldType: 'number',
+                        type: 'greaterThanOrEqualsTo',
+                        value: 10,
+                    },
+                },
+            ],
+        },
+    });
+    const adjacent = text('fld_adjacent', 'Adjacent', {
+        enableSectionHeader: true,
+        headerSectionTitle: 'Finish',
+    });
+    const fields = [amount, message, adjacent];
+    form.language = 'fr';
+    Object.assign(form.payload.publicFields.state, {
+        tableId: 'tbl_numeric_validation',
+        multiPageFormMode: 'multi-page',
+    });
+    Object.assign(form.payload, {
+        hasParentExtension: false,
+        fieldIdsInForm: fields.map((field) => field.airtableField.id),
+        fieldIdsToSchemas: Object.fromEntries(
+            fields.map((field) => [field.airtableField.id, field])
+        ),
+        fieldNamesToSchemas: Object.fromEntries(
+            fields.map((field) => [field.airtableField.name, field])
+        ),
+        formRecord: {
+            type: 'edit',
+            tableId: 'tbl_numeric_validation',
+            recordId: 'rec_numeric_validation',
+            data: {
+                fld_amount: 10,
+                fld_message: 'Explication conservée',
+                fld_adjacent: 'Initial adjacent',
+            },
+        },
+    });
+    return form;
+};
+
+for (const [entry, canonical] of [
+    ['12,50', 12.5],
+    ['12', 12],
+] as const) {
+    it(`reaches Finish from a fresh root Edit with ${entry} and saves numeric ${canonical} once`, async (test) => {
+        const h = await mountMain(test, twoPageNumberForm(), 'fld_amount');
+        const form = h.input.closest('form');
+        assert.ok(form);
+        const visible = (node: { closest(selectors: string): unknown }) =>
+            !node.closest('[hidden],[inert]');
+        const button = (label: string) => {
+            const action = [...form.querySelectorAll('button')].find(
+                (candidate) =>
+                    candidate.textContent.trim() === label && visible(candidate)
+            );
+            assert.ok(action);
+            return action;
+        };
+        const enter = (input: typeof h.input, value: string) => {
+            input.focus();
+            edit(h.window, input, value);
+            input.blur();
+        };
+        const adjacent = inputIn(h.window, h.window.document, 'fld_adjacent');
+        const message = inputIn(h.window, h.window.document, 'fld_message');
+        button('Next').click();
+        await waitFor(() => visible(adjacent));
+        enter(adjacent, 'Brouillon adjacent');
+        button('Back').click();
+        await waitFor(() => visible(h.input));
+        enter(h.input, '0');
+        button('Next').click();
+        assert.equal(visible(h.input), true);
+        assert.equal(visible(adjacent), false);
+        enter(h.input, '12.50');
+        assert.equal(h.input.getAttribute('aria-invalid'), 'true');
+        button('Next').click();
+        assert.equal(visible(adjacent), false);
+        enter(h.input, entry);
+        assert.equal(h.input.getAttribute('aria-invalid'), 'false');
+        assert.equal(h.input.value, entry === '12' ? '12,00' : entry);
+        button('Next').click();
+        await waitFor(() => visible(adjacent));
+        assert.equal(adjacent.value, 'Brouillon adjacent');
+        assert.equal(message.value, 'Explication conservée');
+        assert.deepEqual(h.routes, ['fetchExtensionForEndUser']);
+        assert.equal(h.saves.length, 0);
+        button('Save').click();
+        await waitFor(() => h.saves.length === 1);
+        assert.deepEqual(h.routes, ['fetchExtensionForEndUser', 'saveForm']);
+        assert.deepEqual(h.saves[0]?.formRecord, {
+            type: 'edit',
+            tableId: 'tbl_numeric_validation',
+            recordId: 'rec_numeric_validation',
+            data: {
+                fld_amount: canonical,
+                fld_message: 'Explication conservée',
+                fld_adjacent: 'Brouillon adjacent',
+            },
+        });
+        assert.deepEqual(h.saves[0]?.formFieldIdsWithUnsavedChanges, [
+            'fld_adjacent',
+            'fld_amount',
+        ]);
+    });
+}
+
+it('keeps native grouping at rest and preserves raw Number text and caret through an accepted echo', async (test) => {
+    const h = await mountBinding(test, 'none', false, 1234.5, commaNumber, {
+        precision: 2,
+    });
+    assert.equal(h.input.value, '1.234,50');
+    h.input.focus();
+    assert.equal(h.input.value, '1234,50');
+    assert.deepEqual(h.writes, []);
+    h.input.value = '001234,567';
+    h.input.setSelectionRange(4, 4);
+    h.input.dispatchEvent(new h.window.Event('input', { bubbles: true }));
+    assert.deepEqual(h.writes, [1234.57]);
+    h.control.write(1234.57);
+    assert.equal(h.input.value, '001234,567');
+    assert.equal(h.input.selectionStart, 4);
+    assert.equal(h.control.read(), 1234.57);
+    h.input.blur();
+    h.input.dispatchEvent(new h.window.Event('change', { bubbles: true }));
+    assert.equal(h.input.value, '1.234,57');
+    assert.deepEqual(h.writes, [1234.57]);
+    assert.equal(h.changes(), 1);
+    assert.deepEqual(h.saves, []);
+});
+
+it('rejects whole invalid Number input, clears its blocker on repair and writes optional null once', async (test) => {
+    const h = await mountBinding(test, 'none', false, 10, commaNumber, {
+        precision: 2,
+    });
+    h.input.focus();
+    for (const value of [
+        '-',
+        '12.50',
+        '1.234,50',
+        '12,50 extra',
+        '9'.repeat(400),
+    ]) {
+        edit(h.window, h.input, value);
+        assert.equal(h.input.value, value);
+        assert.equal(h.control.invalidInput?.(), h.input);
+        assert.throws(() => h.control.read(), /valid finite number/);
+        assert.equal(h.binding.getSnapshot().value, 10);
+        assert.equal(h.binding.getSnapshot().dirty, false);
+    }
+    assert.deepEqual(h.writes, []);
+    edit(h.window, h.input, '12,50');
+    assert.equal(h.control.invalidInput?.(), null);
+    assert.equal(h.input.getAttribute('aria-invalid'), 'false');
+    assert.equal(h.control.read(), 12.5);
+    edit(h.window, h.input, '');
+    assert.equal(h.control.read(), null);
+    h.input.blur();
+    h.input.dispatchEvent(new h.window.Event('change', { bubbles: true }));
+    assert.deepEqual(h.writes, [12.5, null]);
+    assert.deepEqual(h.saves, []);
+});
+
+it('checks required and negative Number policy before committing a draft', async (test) => {
+    const h = await mountBinding(
+        test,
+        'none',
+        false,
+        10,
+        { ...commaNumber, allowNegativeNumbers: false, required: true },
+        { precision: 2 }
+    );
+    for (const value of ['-1,25', '']) {
+        edit(h.window, h.input, value);
+        assert.equal(h.control.invalidInput?.(), h.input);
+        assert.equal(h.binding.getSnapshot().value, 10);
+        assert.deepEqual(h.writes, []);
+    }
+    edit(h.window, h.input, '12');
+    assert.equal(h.binding.getSnapshot().value, 12);
+    assert.equal(h.control.invalidInput?.(), null);
+});
+
+it('rejects a stale root Number edit after replacement, permission loss, masking or retirement', async (test) => {
+    const h = await mountBinding(test, 'none', false, 10, commaNumber, {
+        precision: 2,
+    });
+    h.beforeChange(() =>
+        assert.deepEqual(h.binding.setValue(44), { accepted: true })
+    );
+    edit(h.window, h.input, '12,5');
+    assert.equal(h.input.value, '44,00');
+    assert.deepEqual(h.writes, []);
+    h.setFieldLease(false);
+    edit(h.window, h.input, '13,5');
+    h.setFieldLease(true);
+    h.setPolicy('obscurePassword');
+    edit(h.window, h.input, '14,5');
+    assert.equal(h.input.disabled, true);
+    h.retire();
+    edit(h.window, h.input, '15,5');
+    assert.deepEqual(h.writes, []);
+    assert.equal(h.changes(), 0);
+    assert.deepEqual(h.saves, []);
+});
+
+it('leaves read-only root Number on the previous scalar path', async (test) => {
+    const h = await mountBinding(test, 'none', true, 1234.5, commaNumber, {
+        precision: 2,
+    });
+    assert.equal(h.input.value, '1234.5');
+    assert.equal(h.input.disabled, true);
+    edit(h.window, h.input, '12,50');
+    assert.equal(h.binding.getSnapshot().value, 1234.5);
+    assert.equal(h.binding.getSnapshot().dirty, false);
+    assert.deepEqual(h.writes, []);
+});
+
+it('leaves writable non-root Number on the previous scalar grammar', async (test) => {
+    const h = await mountBinding(test, 'none', false, 10, commaNumber, {
+        precision: 2,
+        direct: false,
+    });
+    edit(h.window, h.input, '12,50');
+    assert.equal(h.binding.getSnapshot().value, 10);
+    assert.equal(h.control.invalidInput?.(), h.input);
+    edit(h.window, h.input, '12.5');
+    assert.equal(h.binding.getSnapshot().value, 12.5);
+    assert.equal(h.control.invalidInput?.(), null);
+});
 
 describe(
     'actual browser starter Number input masking',

@@ -3614,7 +3614,7 @@ export const createPortalView = (options: {
             return;
         }
         let openRecordLink: (() => void) | undefined;
-        void run(
+        const loadRequest = run(
             'Loading the permitted Portal records…',
             async ({ signal, current }) => {
                 if (!current() || !selectionAvailable()) return;
@@ -3722,7 +3722,9 @@ export const createPortalView = (options: {
                     throw error;
                 }
             }
-        ).then(() => openRecordLink?.());
+        );
+        // Opening the child uses the same request lease as loading its page.
+        void loadRequest.then(() => openRecordLink?.());
     };
     const first = button('Load records', () => {
         const recordLink = pendingRecordLink;

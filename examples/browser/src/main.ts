@@ -5547,9 +5547,14 @@ connectionForm.addEventListener('submit', (event) => {
             visitor.remembered = next.remembered;
         }
         connection = nextConnection;
-        const recordLinks = firstConnection
-            ? new URLSearchParams(location.search).getAll('recordId')
-            : [];
+        const sharePath =
+            '/' + encodeURIComponent(nextConnection.input.shareId);
+        const recordLinks =
+            firstConnection &&
+            (location.pathname === sharePath ||
+                location.pathname === sharePath + '/')
+                ? new URLSearchParams(location.search).getAll('recordId')
+                : [];
         firstConnection = false;
         render();
         load(undefined, recordLinks.length === 1 ? recordLinks[0] : undefined);

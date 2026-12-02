@@ -29,6 +29,7 @@ if (env.GITHUB_ACTIONS === 'true') {
 const origin = 'http://127.0.0.1:4173';
 const api = 'https://synthetic-sdk.invalid';
 const shareId = 'shr_pagination';
+const otherShareId = 'shr_other';
 const recordId = 'rec_First';
 const explicitRootId = 'rec_explicit_root';
 const linkId = 'fld_paginated';
@@ -63,6 +64,8 @@ for (const [path, served, contentType] of [
 
 const { makePortal, makeForm, page: makePage } = portalRecipeFixtures;
 function fixtures(mode) {
+    const configuredChild =
+        mode === 'other-share' ? 'ext_other_child' : childId;
     const primary = {
         id: primaryId,
         name: 'Name',
@@ -107,7 +110,7 @@ function fixtures(mode) {
             hideDownloadCSVButton: true,
             disableInlineEdit: true,
             allowEditingRecords: true,
-            extensionIdForEditing: childId,
+            extensionIdForEditing: configuredChild,
             ...(mode === 'hidden-field' ? { hideViewButton: true } : {}),
             customViews,
         },
@@ -115,7 +118,10 @@ function fixtures(mode) {
     const portal = makePortal();
     Object.assign(portal, {
         language: 'en',
-        extensionId: 'ext_pagination_entrypoint',
+        extensionId:
+            mode === 'other-share'
+                ? 'ext_other_portal'
+                : 'ext_pagination_entrypoint',
         workspaceId: 'wsp_synthetic',
     });
     Object.assign(portal.payload, {
@@ -166,7 +172,7 @@ function fixtures(mode) {
             miniExtConfig: { readOnly: true },
         };
         Object.assign(response, {
-            extensionId: embedded ? childId : 'ext_root_form',
+            extensionId: embedded ? configuredChild : 'ext_root_form',
             workspaceId: portal.workspaceId,
         });
         Object.assign(response.payload, {
@@ -191,6 +197,7 @@ function fixtures(mode) {
         portal,
         records,
         rowIds: rows.map((row) => row.id),
+        configuredChild,
         child: form(recordId, true),
         root: form(explicitRootId, false),
     };
@@ -220,8 +227,19 @@ async function exercise(browser, mode) {
         page.setDefaultTimeout(10000);
         page.on('pageerror', (error) => errors.push(error.message));
         const data = fixtures(mode);
+        const connectedShare = mode === 'other-share' ? otherShareId : shareId;
+        const manual = mode === 'ordinary' || mode === 'other-share';
         await page.addInitScript(
-            ({ api, data, mode, rootRoute, recordsRoute, recordId }) => {
+            ({
+                api,
+                connectedShare,
+                data,
+                manual,
+                mode,
+                rootRoute,
+                recordsRoute,
+                recordId,
+            }) => {
                 const trace = {
                     calls: [],
                     clicks: [],
@@ -244,6 +262,9 @@ async function exercise(browser, mode) {
                     trace.calls.push({
                         route,
                         child: child ?? null,
+                        childExtensionId:
+                            body.childExtensionInfo?.childExtensionId ?? null,
+                        shareId: body.shareId ?? null,
                         recordId: body.recordId ?? null,
                         view: body.selectedCustomViewId ?? null,
                         cursor: body.airtableOffset ?? null,
@@ -269,13 +290,20 @@ async function exercise(browser, mode) {
                     }
                     if (route !== rootRoute)
                         throw Error('Unexpected route ' + route);
-                    if (!body.childExtensionInfo)
+                    if (!body.childExtensionInfo) {
+                        if (body.shareId !== connectedShare)
+                            throw Error(
+                                'Unexpected root share ' + body.shareId
+                            );
                         return Response.json(
                             mode === 'root-form' ? data.root : data.portal
                         );
+                    }
                     if (
-                        (mode === 'direct' || mode === 'ordinary') &&
-                        child === recordId
+                        (mode === 'direct' || manual) &&
+                        child === recordId &&
+                        body.childExtensionInfo.childExtensionId ===
+                            data.configuredChild
                     )
                         return Response.json(data.child);
                     throw Error('Unexpected record child ' + child);
@@ -303,7 +331,16 @@ async function exercise(browser, mode) {
                     true
                 );
             },
-            { api, data, mode, rootRoute, recordsRoute, recordId }
+            {
+                api,
+                connectedShare,
+                data,
+                manual,
+                mode,
+                rootRoute,
+                recordsRoute,
+                recordId,
+            }
         );
         const url =
             origin +
@@ -312,7 +349,7 @@ async function exercise(browser, mode) {
             (mode === 'ordinary' ? '' : '?recordId=' + recordId);
         await page.goto(url);
         await page.locator('#api-origin').fill(api);
-        await page.locator('#share-id').fill(shareId);
+        await page.locator('#share-id').fill(connectedShare);
         if (mode === 'root-form')
             await page.locator('#record-id').fill(explicitRootId);
         await page
@@ -430,10 +467,10 @@ async function exercise(browser, mode) {
                         .isEnabled(),
                     true
                 );
-            if (mode === 'ordinary') {
+            if (manual) {
                 assert.equal((await callsFor(page)).length, 2);
-                await renderedRows
-                    .filter({ hasText: 'First' })
+                await screen
+                    .locator('tr[data-record-id="' + recordId + '"]')
                     .getByRole('button', { name: 'Open Form', exact: true })
                     .click();
                 const input = panel.locator(
@@ -462,14 +499,14 @@ async function exercise(browser, mode) {
             if (mode === 'owner-changed') expected.push([rootRoute, null]);
             if (mode === 'owner-changed' || mode === 'cancelled-load')
                 expected.push([recordsRoute, null]);
-            if (mode === 'direct' || mode === 'ordinary')
+            if (mode === 'direct' || manual)
                 expected.push([rootRoute, recordId]);
             assert.deepEqual(shape, expected);
         }
         assert.deepEqual(
             trace.clicks,
-            mode === 'direct' || mode === 'ordinary'
-                ? [{ trusted: mode === 'ordinary', row: recordId }]
+            mode === 'direct' || manual
+                ? [{ trusted: manual, row: recordId }]
                 : []
         );
         assert.deepEqual(trace.submits, []);
@@ -524,6 +561,7 @@ try {
     for (const mode of [
         'direct',
         'ordinary',
+        'other-share',
         'hidden-field',
         'hidden-view',
         'missing',

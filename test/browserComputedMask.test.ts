@@ -1416,7 +1416,12 @@ it('removes one native collaborator through the current root Form binding', asyn
     const node = control.node as HTMLDivElement;
     const names = () =>
         Array.from(node.querySelectorAll('li'), (item) => item.textContent);
-    const buttons = () => Array.from(node.querySelectorAll('button'));
+    const buttons = () =>
+        Array.from(
+            node.querySelectorAll<HTMLButtonElement>(
+                'button[aria-label^="Remove collaborator "]'
+            )
+        );
     assert.deepEqual(
         names(),
         actors.map(({ name }) => name)
@@ -1470,6 +1475,312 @@ it('removes one native collaborator through the current root Form binding', asyn
     owner.destroy();
     assert.deepEqual(buttons(), []);
     control.destroy();
+});
+
+it('adds only a current offered collaborator through the existing root Form binding', async (test) => {
+    const { window, mountBoundFormField } = await environment(test);
+    const id = 'fld_people';
+    const first = {
+        id: 'usr_allowed',
+        name: 'Allowed Collaborator',
+        email: 'initial@example.invalid',
+    };
+    const second = {
+        id: 'usr_second_allowed',
+        name: 'Second Allowed Collaborator',
+        email: 'second-allowed@example.invalid',
+        profilePicUrl: 'https://avatars.example.invalid/old',
+    };
+    const replacement = {
+        ...second,
+        name: '<Current Collaborator>',
+        email: 'current@example.invalid',
+        profilePicUrl: 'https://avatars.example.invalid/current',
+        extra: { supplied: true },
+    };
+    const retainedFirst = {
+        ...first,
+        profilePicUrl: 'https://avatars.example.invalid/retained',
+    };
+    const schema = {
+        fieldType: 'multipleCollaborators',
+        airtableField: {
+            id,
+            name: 'Collaborators',
+            description: null,
+            isPrimaryField: false,
+            isComputed: false,
+            config: {
+                type: 'multipleCollaborators',
+                options: { choices: [first, second] },
+            },
+        },
+        miniExtConfig: { readOnly: false },
+    } satisfies RuntimeFieldSchema;
+    const loaded = loadedForm();
+    loaded.payload.hasParentExtension = false;
+    loaded.payload.fieldIdsInForm = [id, 'fld_title'];
+    loaded.payload.fieldIdsToSchemas[id] = schema;
+    loaded.payload.fieldNamesToSchemas.Collaborators = schema;
+    loaded.payload.formFieldIdsWithUnsavedChanges = [];
+    loaded.payload.urlPrefilledFieldIds = [];
+    loaded.payload.formRecord = {
+        type: 'edit',
+        recordId: 'rec_people',
+        tableId: 'table_projects',
+        data: { [id]: [], fld_title: 'Keep draft' },
+    };
+    let requests = 0;
+    const owner = createFormFieldBindings({
+        client: createMiniExtensionsClient({
+            apiOrigin: 'https://sdk.example.test',
+            fetch: async () => {
+                requests++;
+                assert.fail('Unexpected transport');
+            },
+        }),
+        loaded,
+        saveOptions: formSaveOptions(),
+        getScope: () => ({ ownerId: 'rec_people', revision: 0 }),
+    });
+    test.after(() => owner.destroy());
+    const title = mountBoundFormField(
+        owner.field('fld_title'),
+        loaded.payload.fieldIdsToSchemas.fld_title!,
+        () => {}
+    );
+    test.after(() => title.destroy());
+    assert.ok(title.plainTextInput);
+    title.plainTextInput.value = 'Edited adjacent draft';
+    title.plainTextInput.dispatchEvent(new window.Event('input'));
+
+    let currentSchema: RuntimeFieldSchema = schema;
+    let overrides: Partial<Pick<FormFieldSnapshot, 'retired' | 'visibility'>> =
+        {};
+    let beforeChange = () => {};
+    let changes = 0;
+    const writes: AirtableValue[] = [];
+    const binding = owner.field(id);
+    const presented = (state: FormFieldSnapshot): FormFieldSnapshot => ({
+        ...state,
+        ...overrides,
+        field: state.field && { ...state.field, schema: currentSchema },
+    });
+    const controlBinding: FormFieldBinding = {
+        ...binding,
+        getSnapshot: () => presented(binding.getSnapshot()),
+        subscribe: (listener) =>
+            binding.subscribe((state) => listener(presented(state))),
+        setValue(value) {
+            writes.push(value);
+            return binding.setValue(value);
+        },
+    };
+    const control = mountBoundFormField(
+        controlBinding,
+        schema,
+        () => changes++,
+        undefined,
+        () => beforeChange(),
+        (error: unknown) => {
+            throw error;
+        },
+        true,
+        undefined,
+        'en',
+        true
+    );
+    test.after(() => control.destroy());
+    const form = window.document.createElement('form');
+    let submissions = 0;
+    form.addEventListener('submit', (event: Event) => {
+        event.preventDefault();
+        submissions++;
+    });
+    form.append(control.node, title.node);
+    window.document.body.append(form);
+    const node = control.node as HTMLDivElement;
+    const visible = (element: HTMLElement) => !element.closest('[hidden]');
+    const buttons = () =>
+        Array.from(node.querySelectorAll('button')).filter(visible);
+    const showAdd = () =>
+        buttons().find(
+            (button) =>
+                (button.getAttribute('aria-label') ?? button.textContent) ===
+                'Add collaborator'
+        );
+    const searchInput = () =>
+        Array.from(node.querySelectorAll('input')).find(visible);
+    const search = (query: string) => {
+        if (!searchInput()) {
+            const add = showAdd();
+            assert.ok(add);
+            assert.equal(add.type, 'button');
+            add.click();
+        }
+        const input = searchInput();
+        assert.ok(input);
+        input.value = query;
+        input.dispatchEvent(new window.Event('input', { bubbles: true }));
+        return input;
+    };
+    const options = () =>
+        buttons().filter((button) =>
+            button.textContent.includes('@example.invalid')
+        );
+    const pick = (name: string, email: string) => {
+        const [option] = options();
+        assert.equal(options().length, 1);
+        assert.ok(option);
+        assert.ok(option.textContent.includes(name));
+        assert.ok(option.textContent.includes(email));
+        assert.equal(option.type, 'button');
+        return option;
+    };
+    const selected = () =>
+        Array.from(
+            node.querySelectorAll(`[data-field-id="${id}"] li`),
+            (item) => item.textContent
+        );
+    const keydown = (target: HTMLElement, key: string, repeat = false) => {
+        const event = new window.KeyboardEvent('keydown', {
+            key,
+            repeat,
+            bubbles: true,
+            cancelable: true,
+        });
+        target.dispatchEvent(event);
+        return event;
+    };
+
+    assert.deepEqual(selected(), []);
+    const input = search('not-offered@example.invalid');
+    assert.equal(
+        input.getAttribute('aria-label') ?? input.labels?.[0]?.textContent,
+        'Search collaborators'
+    );
+    assert.equal(window.document.activeElement, input);
+    assert.deepEqual(options(), []);
+    assert.equal(keydown(input, 'Enter').defaultPrevented, true);
+    keydown(input, 'Escape');
+    assert.equal(searchInput(), undefined);
+    assert.equal(window.document.activeElement, showAdd());
+    assert.deepEqual(writes, []);
+
+    search('INITIAL@EXAMPLE.INVALID');
+    const firstOption = pick(first.name, first.email);
+    firstOption.focus();
+    assert.equal(keydown(firstOption, 'Enter').defaultPrevented, false);
+    // Happy DOM does not synthesize the native button click from Enter.
+    firstOption.click();
+    assert.deepEqual(selected(), [first.name]);
+    assert.deepEqual(writes, [[first]]);
+    assert.equal(changes, 1);
+    const focusedAdd = showAdd();
+    assert.ok(focusedAdd);
+    assert.equal(window.document.activeElement, focusedAdd);
+    assert.equal(searchInput(), undefined);
+    assert.equal(keydown(focusedAdd, 'Enter', true).defaultPrevented, true);
+    assert.equal(searchInput(), undefined);
+    assert.deepEqual(writes, [[first]]);
+    assert.equal(keydown(focusedAdd, 'Enter').defaultPrevented, false);
+    focusedAdd.click();
+    assert.equal(window.document.activeElement, searchInput());
+    search(first.email);
+    assert.deepEqual(options(), []);
+    search('sEcOnD AlLoWeD');
+    pick(second.name, second.email);
+    search('SECOND-ALLOWED@EXAMPLE.INVALID');
+    pick(second.name, second.email);
+
+    const retiredBy = [
+        () => {
+            const masked = { readOnly: false, obscurePassword: true };
+            currentSchema = {
+                ...schema,
+                miniExtConfig: masked,
+            };
+            owner.refresh();
+            assert.match(node.textContent, /••••••••/);
+        },
+        () => {
+            currentSchema = { ...schema, miniExtConfig: { readOnly: true } };
+            owner.refresh();
+        },
+        () => {
+            overrides = { visibility: { type: 'hidden', diagnostics: [] } };
+            owner.refresh();
+        },
+        () => control.setActive(false),
+        () => {
+            overrides = { retired: true };
+            owner.refresh();
+        },
+    ];
+    for (const retire of retiredBy) {
+        search(second.email);
+        const staleOption = pick(second.name, second.email);
+        beforeChange = retire;
+        staleOption.click();
+        assert.equal(showAdd(), undefined);
+        assert.equal(searchInput(), undefined);
+        assert.deepEqual(writes, [[first]]);
+        assert.equal(changes, 1);
+        currentSchema = schema;
+        overrides = {};
+        beforeChange = () => {};
+        control.setActive(true);
+        owner.refresh();
+        staleOption.click();
+        assert.deepEqual(writes, [[first]]);
+    }
+
+    search(second.email);
+    const staleOption = pick(second.name, second.email);
+    beforeChange = () => {
+        // The current identity remains offered, but its button describes an
+        // earlier object. Leave that button attached to test the fresh read.
+        currentSchema = {
+            ...schema,
+            airtableField: {
+                ...schema.airtableField,
+                config: {
+                    ...schema.airtableField.config,
+                    options: { choices: [first, replacement] },
+                },
+            },
+        };
+    };
+    staleOption.click();
+    assert.deepEqual(writes, [[first]]);
+    assert.equal(changes, 1);
+    beforeChange = () => {};
+    search(second.email);
+    assert.deepEqual(options(), []);
+    search(replacement.email);
+    beforeChange = () => {
+        assert.equal(binding.setValue([retainedFirst]).accepted, true);
+    };
+    const currentOption = pick(replacement.name, replacement.email);
+    currentOption.click();
+    currentOption.click();
+    assert.deepEqual(selected(), [first.name, replacement.name]);
+    assert.deepEqual(writes, [[first], [retainedFirst, replacement]]);
+    assert.equal(changes, 2);
+    assert.deepEqual(owner.controller.getState().draft, {
+        data: {
+            [id]: [retainedFirst, replacement],
+            fld_title: 'Edited adjacent draft',
+        },
+        dirtyFieldIds: ['fld_title', id],
+    });
+    assert.equal(title.plainTextInput.value, 'Edited adjacent draft');
+    assert.equal(node.querySelector('img'), null);
+    assert.equal(submissions, 0);
+    assert.equal(requests, 0);
+    control.destroy();
+    staleOption.click();
+    assert.equal(changes, 2);
 });
 
 it('shows only the current unmasked External Sync Source as literal text and safe links', async (test) => {

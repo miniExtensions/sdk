@@ -310,6 +310,7 @@ async function exercise(browser, mode) {
             });
             if (mode === 'box') {
                 const label = box.locator('xpath=ancestor::label');
+                await label.scrollIntoViewIfNeeded();
                 const titlePoint = await label.evaluate((element) => {
                     const title = element.firstChild;
                     if (
@@ -321,7 +322,12 @@ async function exercise(browser, mode) {
                     range.selectNodeContents(title);
                     const { x, y, width, height } =
                         range.getBoundingClientRect();
-                    return { x: x + width / 2, y: y + height / 2 };
+                    const point = { x: x + width / 2, y: y + height / 2 };
+                    if (document.elementFromPoint(point.x, point.y) !== element)
+                        throw Error(
+                            'Stock checkbox title was outside the click area.'
+                        );
+                    return point;
                 });
                 await page.mouse.click(titlePoint.x, titlePoint.y);
                 assert.equal(await box.isChecked(), true);

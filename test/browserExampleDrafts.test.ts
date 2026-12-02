@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, it } from 'node:test';
 import {
     FormDraftStore,
     type FormDraftScope,
     type DraftSelectChoice,
 } from '../src/forms/drafts.js';
+import { createOwnedCompiler } from './ownedCompiler.js';
 
 type Attachment = { url: string; filename: string; size: number };
 type Value = string | null | Attachment[];
@@ -242,4 +247,90 @@ describe('browser example Form drafts', () => {
         ]);
         assert.deepEqual(initial, { attachment: [upload] });
     });
+});
+
+it('reopens an accepted starter Edit with only newer native field writes dirty', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'sdk-stay-draft-'));
+    const compiler = createOwnedCompiler();
+    try {
+        const outfile = join(directory, 'drafts.mjs');
+        await compiler.build({
+            entryPoints: [resolve('examples/browser/src/drafts.ts')],
+            alias: {
+                '@miniextensions/sdk/forms': resolve('src/forms/index.ts'),
+            },
+            bundle: true,
+            platform: 'node',
+            format: 'esm',
+            outfile,
+            logLevel: 'silent',
+        });
+        const { createBrowserFormDraftStores } = await import(
+            pathToFileURL(outfile).href
+        );
+        const store = createBrowserFormDraftStores().ordinary;
+        const record = { ...scope, recordId: 'record_edit' };
+        const other = store.open(
+            { ...scope, recordId: 'other' },
+            { message: 'Other' },
+            []
+        );
+        const draft = store.open(
+            record,
+            {
+                message: 'Before',
+                older: 'Prefill',
+                repeat: 'Before',
+                neighbor: 'Retained',
+            },
+            ['older']
+        );
+        const choice = { id: 'choice_saved', name: 'Retain choice metadata' };
+        store.addChoice(draft, 'category', choice);
+        store.write(draft, 'message', 'Typed');
+        store.write(draft, 'repeat', 'Same');
+        const submitted = store.revision(draft);
+        store.write(draft, 'repeat', 'Intermediate');
+        store.write(draft, 'repeat', 'Same');
+        store.write(draft, 'neighbor', 'Newer draft');
+        assert.equal(store.markSaved(draft, submitted), false);
+
+        const next = store.reopenSavedEdit(
+            draft,
+            submitted,
+            record,
+            {
+                message: 'Accepted canonical text',
+                older: 'Accepted prefill',
+                repeat: 'Accepted repeat',
+                neighbor: 'Retained',
+            },
+            ['category']
+        );
+        assert.ok(next);
+        assert.equal(store.snapshot(draft), null);
+        assert.deepEqual(store.snapshot(next), {
+            data: {
+                message: 'Accepted canonical text',
+                older: 'Accepted prefill',
+                repeat: 'Same',
+                neighbor: 'Newer draft',
+            },
+            dirtyFieldIds: ['repeat', 'neighbor'],
+        });
+        assert.deepEqual(store.choices(next, 'category'), [choice]);
+        assert.equal(
+            store.reopenSavedEdit(draft, submitted, record, {}, []),
+            null
+        );
+        assert.equal(store.open(record, {}, []), next);
+        assert.deepEqual(store.snapshot(other), {
+            data: { message: 'Other' },
+            dirtyFieldIds: [],
+        });
+    } finally {
+        if (!compiler.canCleanup())
+            throw new Error('The draft regression compiler did not close.');
+        await rm(directory, { recursive: true, force: true });
+    }
 });

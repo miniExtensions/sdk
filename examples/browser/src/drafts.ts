@@ -1,6 +1,7 @@
 import {
     FormDraftStore,
     type FormDraftHandle,
+    type FormDraftScope,
 } from '@miniextensions/sdk/forms';
 import { samePortalDuplicateValue } from './portalDuplicate.js';
 
@@ -32,9 +33,56 @@ type DuplicateDrafts<Value> = {
     >;
 };
 
+/** Reopen an accepted Edit while retaining only writes newer than that Save. */
+class OrdinaryFormDraftStore<Value> extends FormDraftStore<Value> {
+    private readonly writes = new WeakMap<
+        FormDraftHandle,
+        Map<string, number>
+    >();
+
+    override write(
+        handle: FormDraftHandle,
+        fieldId: string,
+        value: Value
+    ): boolean {
+        if (!super.write(handle, fieldId, value)) return false;
+        let fields = this.writes.get(handle);
+        if (!fields) this.writes.set(handle, (fields = new Map()));
+        fields.set(fieldId, this.revision(handle)!);
+        return true;
+    }
+
+    reopenSavedEdit(
+        handle: FormDraftHandle,
+        submittedRevision: number,
+        scope: FormDraftScope,
+        accepted: Readonly<Record<string, Value>>,
+        fieldIds: readonly string[]
+    ): FormDraftHandle | null {
+        const draft = this.snapshot(handle);
+        if (draft === null) return null;
+        const revisions = this.writes.get(handle);
+        const choices = fieldIds.map(
+            (id) => [id, this.choices(handle, id)] as const
+        );
+        this.discard(handle);
+        const next = this.open(scope, accepted, []);
+        for (const [id, options] of choices)
+            for (const option of options) this.addChoice(next, id, option);
+        // A repeated or reverted value is still a later edit.
+        for (const id of draft.dirtyFieldIds)
+            if (
+                (revisions?.get(id) ?? 0) > submittedRevision &&
+                Object.hasOwn(draft.data, id)
+            )
+                this.write(next, id, draft.data[id]!);
+        return next;
+    }
+}
+
 /** Keep presentation purposes separate without changing the Form's wire scope. */
 export function createBrowserFormDraftStores<Value>() {
-    const ordinary = new FormDraftStore<Value>();
+    const ordinary = new OrdinaryFormDraftStore<Value>();
     const duplicates = new Map<string, DuplicateDrafts<Value>>();
     return {
         ordinary,

@@ -65,7 +65,7 @@ const people = [
         suppliedMetadata: { preserve: true },
     },
 ];
-function fixture(readOnly) {
+function fixture(readOnly, initialCount) {
     const { loaded } = multipleCollaboratorsLoadedFixture();
     const payload = loaded.payload;
     const collaborators = structuredClone(payload.fieldIdsToSchemas.source);
@@ -95,7 +95,10 @@ function fixture(readOnly) {
             type: 'edit',
             recordId: 'rec_people',
             tableId: 'tbl_children',
-            data: { fld_people: people, fld_name: 'Keep draft' },
+            data: {
+                fld_people: people.slice(0, initialCount),
+                fld_name: 'Keep draft',
+            },
         },
         formFieldIdsWithUnsavedChanges: [],
         urlPrefilledFieldIds: [],
@@ -103,8 +106,101 @@ function fixture(readOnly) {
     return loaded;
 }
 
+async function exerciseAddition(page, screen, names, initial) {
+    const add = screen.getByRole('button', {
+        name: 'Add collaborator',
+        exact: true,
+    });
+    const search = screen.getByLabel('Search collaborators', { exact: true });
+    const options = screen
+        .locator('button')
+        .filter({ hasText: /@example\.com/ });
+    const focus = (locator) =>
+        locator.evaluate((node) => document.activeElement === node);
+    const query = async (text) => {
+        await search.fill(text);
+        return options.allTextContents();
+    };
+    const target = people[1];
+    const matching = options.filter({ hasText: target.email });
+    assert.equal(await add.count(), 1, 'Writable field has one Add button');
+    assert.equal(await add.getAttribute('type'), 'button');
+    await page.locator('#logout').focus();
+    for (let tabs = 0; tabs < 3 && !(await focus(add)); tabs++) {
+        await page.keyboard.press('Tab');
+    }
+    assert.equal(await focus(add), true, 'Add is reachable with Tab');
+    await page.keyboard.press('Enter');
+    assert.equal(await focus(search), true);
+    assert.equal(await options.count(), 2 - initial.length);
+    assert.equal(
+        await options.filter({ hasText: /^Allowed Collaborator/ }).count(),
+        1 - initial.length
+    );
+
+    const excludedQuery = 'not-offered@example.com';
+    assert.deepEqual(await query(excludedQuery), []);
+    await page.keyboard.press('Enter');
+    assert.equal(await focus(search), true);
+    assert.deepEqual(
+        await names.allTextContents(),
+        initial.map(({ name }) => name)
+    );
+
+    const nameQuery = 'sEcOnD aLLoWeD';
+    assert.equal((await query(nameQuery)).length, 1);
+    assert.match(await matching.innerText(), /Second Allowed Collaborator/);
+    await page.keyboard.press('Escape');
+    assert.equal(await search.isVisible(), false);
+    assert.equal(await focus(add), true);
+    assert.deepEqual(
+        await names.allTextContents(),
+        initial.map(({ name }) => name)
+    );
+
+    await page.keyboard.press('Enter');
+    assert.equal(await focus(search), true);
+    assert.equal(await search.inputValue(), '');
+    const emailQuery = target.email.toUpperCase();
+    assert.equal((await query(emailQuery)).length, 1);
+    assert.match(await matching.innerText(), /Second Allowed Collaborator/);
+    assert.match(await matching.innerText(), /second-allowed@example\.com/);
+    assert.equal(await matching.locator('img').count(), 0);
+    assert.equal(await matching.getAttribute('type'), 'button');
+    await page.keyboard.press('Tab');
+    assert.equal(await focus(matching), true);
+    await page.keyboard.press('Enter');
+
+    const expected = [...initial, target];
+    assert.deepEqual(
+        await names.allTextContents(),
+        expected.map(({ name }) => name)
+    );
+    assert.equal(await search.isVisible(), false);
+    if (initial.length === 0) {
+        await add.focus();
+        await page.keyboard.press('Enter');
+        assert.deepEqual(
+            await query(emailQuery),
+            [],
+            'Already selected is excluded'
+        );
+        await page.keyboard.press('Escape');
+        assert.equal(await focus(add), true);
+    } else {
+        assert.equal(
+            await add.isVisible(),
+            false,
+            'All offered people are selected'
+        );
+    }
+    return { expected, queries: { excludedQuery, nameQuery, emailQuery } };
+}
+
 async function exercise(browser, width, mode) {
     const readOnly = mode === 'readonly';
+    const adding = mode === 'add-empty' || mode === 'add-one-selected';
+    const initial = people.slice(0, mode === 'add-empty' ? 0 : adding ? 1 : 2);
     const context = await browser.newContext({
         viewport: { width, height: 900 },
         serviceWorkers: 'block',
@@ -124,13 +220,14 @@ async function exercise(browser, width, mode) {
         page.setDefaultTimeout(10000);
         page.on('pageerror', (error) => errors.push(error.message));
         await page.addInitScript(
-            ({ api, loaded }) => {
+            ({ api, loaded, adding, targetEmail }) => {
                 const trace = {
                     routes: [],
                     submits: [],
                     removeClicks: [],
                     enterKeys: 0,
                     saves: [],
+                    ...(adding ? { pickerClicks: [] } : {}),
                 };
                 window.removalProof = { trace, allowSave: false };
                 window.fetch = async (input, options) => {
@@ -194,6 +291,27 @@ async function exercise(browser, width, mode) {
                                 label: button.getAttribute('aria-label'),
                                 trusted: event.isTrusted,
                             });
+                        if (adding) {
+                            const pickerButton =
+                                event.target.closest?.('#screen button');
+                            const label =
+                                pickerButton?.getAttribute('aria-label') ||
+                                pickerButton?.textContent.trim();
+                            const action =
+                                label === 'Add collaborator'
+                                    ? 'open'
+                                    : pickerButton?.textContent.includes(
+                                            targetEmail
+                                        )
+                                      ? 'select'
+                                      : undefined;
+                            if (action)
+                                trace.pickerClicks.push({
+                                    action,
+                                    trusted: event.isTrusted,
+                                    detail: event.detail,
+                                });
+                        }
                     },
                     true
                 );
@@ -210,7 +328,12 @@ async function exercise(browser, width, mode) {
                     true
                 );
             },
-            { api, loaded: fixture(readOnly) }
+            {
+                api,
+                loaded: fixture(readOnly, initial.length),
+                adding,
+                targetEmail: people[1].email,
+            }
         );
         const trace = () => page.evaluate(() => window.removalProof.trace);
         await page.goto(origin + '/starter/index.html');
@@ -230,8 +353,18 @@ async function exercise(browser, width, mode) {
         const buttons = screen.getByRole('button', {
             name: /^Remove collaborator /,
         });
+        let addQueries;
         if (readOnly) {
             assert.equal(await buttons.count(), 0);
+            assert.equal(
+                await screen
+                    .getByRole('button', {
+                        name: 'Add collaborator',
+                        exact: true,
+                    })
+                    .count(),
+                0
+            );
             const answer = screen.locator('textarea[data-field-id=fld_people]');
             assert.equal(await answer.evaluate((node) => node.readOnly), true);
             assert.deepEqual(JSON.parse(await answer.inputValue()), people);
@@ -239,9 +372,9 @@ async function exercise(browser, width, mode) {
             const names = screen.locator('ul[data-field-id=fld_people] li');
             assert.deepEqual(
                 await names.allTextContents(),
-                people.map(({ name }) => name)
+                initial.map(({ name }) => name)
             );
-            assert.equal(await buttons.count(), 2);
+            assert.equal(await buttons.count(), initial.length);
             assert.equal(
                 await screen
                     .locator('ul[data-field-id=fld_people] img')
@@ -249,33 +382,47 @@ async function exercise(browser, width, mode) {
                 0
             );
             await name.fill('Edited adjacent draft');
-            const [a, b] = people.map(({ name }) =>
-                screen.getByRole('button', {
-                    name: `Remove collaborator ${name}`,
-                    exact: true,
-                })
-            );
-            assert.equal(await a.getAttribute('type'), 'button');
-            if (mode === 'enter') {
-                await page.locator('#logout').focus();
-                for (const [key, button] of [
-                    ['Tab', a],
-                    ['Tab', b],
-                    ['Shift+Tab', a],
-                ]) {
-                    await page.keyboard.press(key);
-                    assert.equal(
-                        await button.evaluate(
-                            (node) => document.activeElement === node
-                        ),
-                        true
-                    );
-                }
-                await page.keyboard.press('Enter');
+            let expected = [people[1]];
+            if (adding) {
+                const result = await exerciseAddition(
+                    page,
+                    screen,
+                    names,
+                    initial
+                );
+                expected = result.expected;
+                addQueries = result.queries;
             } else {
-                await a.click();
+                const [a, b] = people.map(({ name }) =>
+                    screen.getByRole('button', {
+                        name: `Remove collaborator ${name}`,
+                        exact: true,
+                    })
+                );
+                assert.equal(await a.getAttribute('type'), 'button');
+                if (mode === 'enter') {
+                    await page.locator('#logout').focus();
+                    for (const [key, button] of [
+                        ['Tab', a],
+                        ['Tab', b],
+                        ['Shift+Tab', a],
+                    ]) {
+                        await page.keyboard.press(key);
+                        assert.equal(
+                            await button.evaluate(
+                                (node) => document.activeElement === node
+                            ),
+                            true
+                        );
+                    }
+                    await page.keyboard.press('Enter');
+                } else {
+                    await a.click();
+                }
+                assert.deepEqual(await names.allTextContents(), [
+                    people[1].name,
+                ]);
             }
-            assert.deepEqual(await names.allTextContents(), [people[1].name]);
             assert.equal(await name.inputValue(), 'Edited adjacent draft');
             const beforeSave = await trace();
             assert.deepEqual(beforeSave, {
@@ -283,12 +430,28 @@ async function exercise(browser, width, mode) {
                 submits: [],
                 saves: [],
                 enterKeys: mode === 'enter' ? 1 : 0,
-                removeClicks: [
-                    {
-                        label: `Remove collaborator ${people[0].name}`,
-                        trusted: true,
-                    },
-                ],
+                removeClicks: adding
+                    ? []
+                    : [
+                          {
+                              label: `Remove collaborator ${people[0].name}`,
+                              trusted: true,
+                          },
+                      ],
+                ...(adding
+                    ? {
+                          pickerClicks: [
+                              'open',
+                              'open',
+                              'select',
+                              ...(initial.length === 0 ? ['open'] : []),
+                          ].map((action) => ({
+                              action,
+                              trusted: true,
+                              detail: 0,
+                          })),
+                      }
+                    : {}),
             });
             await page.evaluate(() => {
                 window.removalProof.allowSave = true;
@@ -311,7 +474,7 @@ async function exercise(browser, width, mode) {
                 recordId: 'rec_people',
                 tableId: 'tbl_children',
                 data: {
-                    fld_people: [people[1]],
+                    fld_people: expected,
                     fld_name: 'Edited adjacent draft',
                 },
             });
@@ -333,7 +496,15 @@ async function exercise(browser, width, mode) {
                 enterKeys: 0,
                 removeClicks: [],
             });
-        return { width, mode, ...final, refused, errors, disconnected: true };
+        return {
+            width,
+            mode,
+            ...(addQueries ? { addQueries } : {}),
+            ...final,
+            refused,
+            errors,
+            disconnected: true,
+        };
     } finally {
         await context.close();
     }
@@ -361,6 +532,10 @@ try {
         [375, 'click'],
         [1280, 'enter'],
         [1280, 'readonly'],
+        [375, 'add-empty'],
+        [375, 'add-one-selected'],
+        [1280, 'add-empty'],
+        [1280, 'add-one-selected'],
     ])
         report.cases.push(await exercise(browser, width, mode));
 } finally {
@@ -373,5 +548,5 @@ try {
     );
 }
 console.log(
-    'Installed root Form collaborator removal: three Chromium cases passed.'
+    'Installed root Form collaborator controls: seven Chromium cases passed.'
 );

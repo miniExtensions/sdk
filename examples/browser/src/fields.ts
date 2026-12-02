@@ -1241,7 +1241,9 @@ function mountSyncSource(
     };
 }
 
-function mountCollaboratorRemoval(
+let nextCollaboratorPickerId = 0;
+
+function mountCollaboratorSelection(
     binding: FormFieldBinding,
     schema: RuntimeFieldSchema,
     changed: () => void,
@@ -1256,10 +1258,26 @@ function mountCollaboratorRemoval(
     const message = element('p');
     const status = element('p', '', 'field-hint');
     status.setAttribute('role', 'status');
-    node.append(title, list, message, status);
+    const add = element('button', 'Add collaborator', 'secondary');
+    add.type = 'button';
+    add.hidden = true;
+    add.setAttribute('aria-expanded', 'false');
+    const picker = element('div', undefined, 'starter-collaborator-picker');
+    picker.id = `starter-collaborator-picker-${++nextCollaboratorPickerId}`;
+    picker.hidden = true;
+    add.setAttribute('aria-controls', picker.id);
+    const search = element('input');
+    search.type = 'search';
+    search.autocomplete = 'off';
+    const results = element('div', undefined, 'starter-collaborator-options');
+    const noMatches = element('p', '', 'field-hint');
+    noMatches.setAttribute('role', 'status');
+    picker.append(labeled('Search collaborators', search), results, noMatches);
+    node.append(title, list, message, add, picker, status);
     let active = true;
     let destroyed = false;
     let rendered = '';
+    let renderedOffers = '';
 
     const currentField = (state: FormFieldSnapshot) => {
         const field = state.field;
@@ -1289,6 +1307,124 @@ function mountCollaboratorRemoval(
             ? selectedCollaborators(state.value)
             : null;
     };
+    const available = (
+        schema: RuntimeFieldSchema,
+        selected: AirtableCollaborator[]
+    ) => {
+        const { config, isComputed } = schema.airtableField;
+        if (
+            isComputed !== false ||
+            config.type !== AirtableFieldType.MULTIPLE_COLLABORATORS ||
+            !Array.isArray(config.options?.choices)
+        )
+            return [];
+        const used = new Set(selected.map(({ id }) => id));
+        return config.options.choices.filter((actor) => {
+            if (
+                !isStoredCollaborator(actor) ||
+                !actor.id ||
+                !(actor.name || actor.email) ||
+                used.has(actor.id)
+            )
+                return false;
+            used.add(actor.id);
+            return true;
+        });
+    };
+
+    const closePicker = () => {
+        picker.hidden = true;
+        add.setAttribute('aria-expanded', 'false');
+        search.value = '';
+        results.replaceChildren();
+        noMatches.textContent = '';
+        renderedOffers = '';
+    };
+
+    const choose = (option: HTMLButtonElement, id: string, offer: string) => {
+        const readCurrentOffer = () => {
+            if (
+                destroyed ||
+                node.hidden ||
+                node.inert ||
+                !option.isConnected ||
+                !results.contains(option) ||
+                picker.hidden
+            )
+                return null;
+            const state = binding.getSnapshot();
+            const field = currentField(state);
+            const selected =
+                field && canChange(state, field.schema.miniExtConfig)
+                    ? selectedCollaborators(state.value)
+                    : null;
+            if (field && selected !== null) {
+                const actor = available(field.schema, selected).find(
+                    (choice) => choice.id === id
+                );
+                if (actor && JSON.stringify(actor) === offer)
+                    return { selected, actor };
+            }
+            render(state);
+            return null;
+        };
+        try {
+            if (!readCurrentOffer()) return;
+            beforeChange?.();
+            // Host callbacks can retire the binding or replace the offered
+            // person. Never commit a rendered object or an earlier selection.
+            const current = readCurrentOffer();
+            if (
+                current === null ||
+                !binding.setValue([...current.selected, current.actor]).accepted
+            )
+                return;
+            closePicker();
+            changed();
+            if (!destroyed && active && !node.hidden && node.isConnected) {
+                const next = add.hidden
+                    ? list.lastElementChild?.querySelector('button')
+                    : add;
+                next?.focus();
+            }
+        } catch (error) {
+            onError?.(error);
+        }
+    };
+
+    const renderPicker = (choices: AirtableCollaborator[]) => {
+        add.hidden = choices.length === 0;
+        if (add.hidden) {
+            closePicker();
+            return;
+        }
+        if (picker.hidden) return;
+        const query = search.value.trim().toLowerCase();
+        const matches = choices.filter(
+            ({ name, email }) =>
+                name.toLowerCase().includes(query) ||
+                email.toLowerCase().includes(query)
+        );
+        const key = JSON.stringify(matches);
+        if (key === renderedOffers) return;
+        renderedOffers = key;
+        noMatches.textContent = matches.length
+            ? ''
+            : 'No matching collaborators.';
+        results.replaceChildren(
+            ...matches.map((actor) => {
+                const { id, name, email } = actor;
+                const label = [name, email].filter(Boolean).join(' · ');
+                const option = element('button', label, 'secondary');
+                option.type = 'button';
+                const offer = JSON.stringify(actor);
+                option.addEventListener('click', () =>
+                    choose(option, id, offer)
+                );
+                return option;
+            })
+        );
+    };
 
     const render = (state: FormFieldSnapshot) => {
         if (destroyed) return;
@@ -1314,6 +1450,11 @@ function mountCollaboratorRemoval(
               : '';
         list.hidden = !selected?.length;
         const canRemove = field !== null && canChange(state, config);
+        renderPicker(
+            field && canRemove && selected !== null
+                ? available(field.schema, selected)
+                : []
+        );
         const labels = (selected ?? []).map(({ id, name, email }) => ({
             id,
             label: name || email,
@@ -1367,6 +1508,33 @@ function mountCollaboratorRemoval(
             })
         );
     };
+    add.addEventListener('click', () => {
+        if (destroyed || !add.isConnected) return;
+        const state = binding.getSnapshot();
+        render(state);
+        if (add.hidden) return;
+        if (!picker.hidden) {
+            closePicker();
+            add.focus();
+            return;
+        }
+        picker.hidden = false;
+        add.setAttribute('aria-expanded', 'true');
+        render(state);
+        search.focus();
+    });
+    search.addEventListener('input', () => render(binding.getSnapshot()));
+    node.addEventListener('keydown', (event) => {
+        if (picker.hidden || event.isComposing) return;
+        if (event.key === 'Enter' && event.target === search) {
+            event.preventDefault();
+        } else if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            closePicker();
+            if (!add.hidden) add.focus();
+        }
+    });
     const stop = binding.subscribe(render);
     return {
         node,
@@ -1386,6 +1554,8 @@ function mountCollaboratorRemoval(
             node.hidden = true;
             node.inert = true;
             list.replaceChildren();
+            add.hidden = true;
+            closePicker();
             message.textContent = '';
             status.textContent = '';
         },
@@ -1414,7 +1584,7 @@ export function mountBoundFormField(
         !initial.readOnly &&
         isPhysicalMultipleCollaborators(schema)
     )
-        return mountCollaboratorRemoval(
+        return mountCollaboratorSelection(
             binding,
             schema,
             changed,

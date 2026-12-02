@@ -179,6 +179,16 @@ button.secondary {
 .starter-collaborator-remove::before {
     content: '×';
 }
+.starter-collaborator-picker {
+    margin-block-start: 8px;
+}
+.starter-collaborator-options > button {
+    display: block;
+    width: 100%;
+    margin-block-start: 4px;
+    overflow-wrap: anywhere;
+    text-align: start;
+}
 button.danger {
     background: #b42d3b;
     border-color: #b42d3b;

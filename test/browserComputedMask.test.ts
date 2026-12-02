@@ -2790,3 +2790,267 @@ it('edits and clears only the current writable physical Barcode in a root Edit F
         other.destroy();
     }
 });
+
+it('clears only the current writable Email and Website on a mobile root Edit Form', async (test) => {
+    const { window, mountBoundFormField } = await environment(test);
+    window.happyDOM.setViewport({ width: 390, height: 844 });
+    const setUserAgent = (value: string) =>
+        Object.defineProperty(window.navigator, 'userAgent', {
+            configurable: true,
+            value,
+        });
+    setUserAgent(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1'
+    );
+    const globals = {
+        window: Object.getOwnPropertyDescriptor(globalThis, 'window'),
+        navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator'),
+    };
+    Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: window,
+    });
+    Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: window.navigator,
+    });
+    test.after(() => {
+        for (const [name, descriptor] of Object.entries(globals)) {
+            if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+            else Reflect.deleteProperty(globalThis, name);
+        }
+    });
+
+    const emailId = 'fld_email';
+    const websiteId = 'fld_website';
+    const fields = [
+        [emailId, 'Contact email', 'email', 'seed@example.test'],
+        [websiteId, 'Website', 'url', 'example.test/path'],
+        ['fld_other_null', 'Other null', 'singleLineText', null],
+        ['fld_other_absent', 'Other absent', 'singleLineText', undefined],
+    ] as const;
+    const loaded = loadedForm();
+    const initial = {
+        [emailId]: fields[0][3],
+        [websiteId]: fields[1][3],
+        fld_other_null: null,
+        fld_title: 'Keep sibling value',
+        fld_barcode: {
+            text: '00042',
+            type: 'qr',
+            metadata: { source: 'synthetic' },
+        },
+    };
+    loaded.payload.formRecord = {
+        type: 'edit',
+        recordId: 'rec_contact',
+        tableId: 'table_projects',
+        data: initial,
+    };
+    loaded.payload.fieldIdsInForm = [...fields.map(([id]) => id), 'fld_title'];
+    loaded.payload.formFieldIdsWithUnsavedChanges = [];
+    loaded.payload.urlPrefilledFieldIds = [];
+    for (const [id, name, type] of fields) {
+        const schema = {
+            fieldType: type,
+            airtableField: {
+                id,
+                name,
+                description: null,
+                isComputed: false,
+                isPrimaryField: false,
+                config: { type, options: null },
+            },
+            miniExtConfig: {},
+        } as RuntimeFieldSchema;
+        loaded.payload.fieldIdsToSchemas[id] = schema;
+        loaded.payload.fieldNamesToSchemas[name] = schema;
+    }
+
+    const saves: SaveFormInput[] = [];
+    const owner = createFormFieldBindings({
+        client: createMiniExtensionsClient({
+            apiOrigin: 'https://sdk.example.test',
+            fetch: async (input, init) => {
+                assert.equal(
+                    new URL(String(input)).searchParams.get('route'),
+                    'saveForm'
+                );
+                saves.push(JSON.parse(String(init?.body)));
+                return Response.json({
+                    type: 'error',
+                    formValidationErrors: [],
+                    formErrors: {},
+                });
+            },
+        }),
+        loaded,
+        saveOptions: formSaveOptions(),
+        getScope: () => ({ ownerId: 'rec_contact', revision: 0 }),
+    });
+    test.after(() => owner.destroy());
+    const form = window.document.createElement('form');
+    form.addEventListener('submit', () => assert.fail('Unexpected submit'));
+    window.document.body.append(form);
+    let presentEmail = (state: FormFieldSnapshot) => state;
+    let beforeEmailChange = () => {};
+    const mount = (
+        id: string,
+        root = true,
+        existing = true,
+        language: 'en' | 'es' | 'fr' = 'en'
+    ) => {
+        const owned = owner.field(id);
+        const present = (state: FormFieldSnapshot) =>
+            id === emailId ? presentEmail(state) : state;
+        const binding: FormFieldBinding = {
+            ...owned,
+            getSnapshot: () => present(owned.getSnapshot()),
+            subscribe: (listener) =>
+                owned.subscribe((state) => listener(present(state))),
+        };
+        const control = mountBoundFormField(
+            binding,
+            loaded.payload.fieldIdsToSchemas[id],
+            () => {},
+            undefined,
+            id === emailId ? () => beforeEmailChange() : undefined,
+            undefined,
+            root,
+            undefined,
+            language,
+            existing
+        );
+        const node: HTMLDivElement = control.node;
+        form.append(node);
+        test.after(() => control.destroy());
+        const input = node.querySelector('input');
+        assert.ok(input);
+        const clear = (name = 'Clear') =>
+            Array.from(node.querySelectorAll('button')).find(
+                (button) =>
+                    (
+                        button.getAttribute('aria-label') ?? button.textContent
+                    ).trim() === name &&
+                    button.closest('[hidden], [inert]') === null
+            );
+        return { control, node, input, clear, binding: owned };
+    };
+    const edit = (input: HTMLInputElement, text: string) => {
+        input.focus();
+        input.value = text;
+        input.dispatchEvent(new window.Event('input', { bubbles: true }));
+        input.dispatchEvent(new window.Event('change', { bubbles: true }));
+    };
+
+    const email = mount(emailId);
+    const website = mount(websiteId);
+    assert.ok(email.clear(), 'A populated mobile Email must have Clear');
+    assert.ok(website.clear(), 'A populated mobile Website must have Clear');
+    for (const [id, language, name] of [
+        [emailId, 'es', 'Borrar'],
+        [websiteId, 'fr', 'Effacer'],
+    ] as const) {
+        const localized = mount(id, true, true, language);
+        assert.ok(localized.clear(name));
+        assert.equal(localized.clear(), undefined);
+        localized.control.destroy();
+    }
+    const emailAfterEdit = initial[emailId] + 'x';
+    edit(email.input, emailAfterEdit);
+    const initialEmailField = email.binding.getSnapshot().field;
+    assert.ok(initialEmailField);
+    const fieldWithPolicy = (
+        miniExtConfig: RuntimeFieldSchema['miniExtConfig']
+    ) => ({
+        ...initialEmailField,
+        schema: {
+            ...initialEmailField.schema,
+            miniExtConfig,
+        } as RuntimeFieldSchema,
+    });
+    for (const patch of [
+        { field: fieldWithPolicy({ obscurePassword: true }) },
+        { field: fieldWithPolicy({ readOnly: true }) },
+        { visibility: { type: 'hidden', diagnostics: [] } },
+        { readOnly: true, canEdit: false },
+        { field: { ...initialEmailField, fieldId: 'fld_replacement' } },
+        { field: { ...initialEmailField, fieldType: 'url' } },
+        { field: { ...initialEmailField, isComputed: true } },
+        { retired: true },
+    ] satisfies Partial<FormFieldSnapshot>[]) {
+        const staleClear = email.clear();
+        assert.ok(staleClear);
+        beforeEmailChange = () => {
+            presentEmail = (state) => ({ ...state, ...patch });
+        };
+        staleClear.click();
+        assert.equal(email.binding.getSnapshot().value, emailAfterEdit);
+        owner.refresh();
+        assert.equal(email.clear(), undefined);
+        beforeEmailChange = () => {};
+        presentEmail = (state) => state;
+        owner.refresh();
+    }
+    assert.equal(website.input.value, initial[websiteId]);
+
+    for (const [control, id, type] of [
+        [email, emailId, 'email'],
+        [website, websiteId, 'url'],
+    ] as const) {
+        const other = id === emailId ? website : email;
+        const otherValue = other.input.value;
+        assert.equal(control.input.type, type);
+        edit(control.input, initial[id] + 'x');
+        const clear = control.clear();
+        assert.ok(clear);
+        assert.equal(clear.type, 'button');
+        clear.focus();
+        assert.equal(window.document.activeElement, clear);
+        clear.click();
+        assert.equal(control.input.value, '');
+        assert.equal(control.binding.getSnapshot().value, '');
+        assert.equal(control.clear(), undefined);
+        assert.notEqual(window.document.activeElement, control.input);
+        assert.equal(other.input.value, otherValue);
+        edit(control.input, 'x');
+        assert.ok(control.clear());
+        edit(control.input, '');
+        assert.equal(control.binding.getSnapshot().value, '');
+        assert.equal(control.clear(), undefined);
+    }
+    assert.equal(saves.length, 0);
+
+    await owner.save();
+    assert.equal(saves.length, 1);
+    assert.deepEqual(saves[0]?.formRecord.data, {
+        ...initial,
+        [emailId]: '',
+        [websiteId]: '',
+    });
+    assert.deepEqual(saves[0]?.formFieldIdsWithUnsavedChanges, [
+        emailId,
+        websiteId,
+    ]);
+
+    assert.equal(email.binding.setValue(initial[emailId]).accepted, true);
+    for (const [root, existing] of [
+        [false, true],
+        [true, false],
+    ] as const) {
+        const outOfScope = mount(emailId, root, existing);
+        assert.equal(outOfScope.input.value, initial[emailId]);
+        assert.equal(outOfScope.clear(), undefined);
+        outOfScope.control.destroy();
+    }
+    const desktopUA =
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 13_5) AppleWebKit/537.36 Chrome/133.0 Safari/537.36';
+    setUserAgent(desktopUA);
+    const desktop = mount(emailId);
+    assert.equal(window.innerWidth, 390);
+    assert.equal(desktop.input.type, 'email');
+    assert.equal(desktop.clear(), undefined);
+    edit(desktop.input, '');
+    assert.equal(desktop.binding.getSnapshot().value, null);
+    assert.equal(saves.length, 1);
+});

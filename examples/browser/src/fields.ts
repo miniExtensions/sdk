@@ -24,6 +24,7 @@ import {
 } from '@miniextensions/sdk/ui';
 import { getValidFormUrlHref } from '@miniextensions/sdk/forms';
 import { getReadableStringFromAirtableValue } from '@miniextensions/sdk/formulas';
+import { find } from 'linkifyjs';
 import { element, labeled } from './dom.js';
 import type {
     FormFieldBinding,
@@ -1022,6 +1023,12 @@ const isCreatedBySchema = (schema: RuntimeFieldSchema): boolean =>
     schema.fieldType === AirtableFieldType.CREATED_BY &&
     schema.airtableField.config.type === AirtableFieldType.CREATED_BY;
 
+const isComputedSyncSource = (schema: RuntimeFieldSchema): boolean =>
+    schema.fieldType === AirtableFieldType.EXTERNAL_SYNC_SOURCE &&
+    schema.airtableField.config.type ===
+        AirtableFieldType.EXTERNAL_SYNC_SOURCE &&
+    schema.airtableField.isComputed === true;
+
 const isPhysicalMultipleCollaborators = (schema: RuntimeFieldSchema): boolean =>
     schema.fieldType === AirtableFieldType.MULTIPLE_COLLABORATORS &&
     schema.airtableField.config.type ===
@@ -1117,6 +1124,107 @@ const readOnlyAiText = (
         fieldName: field.schema.airtableField.name,
     });
 };
+
+function mountSyncSource(
+    binding: FormFieldBinding,
+    schema: RuntimeFieldSchema
+): FieldControl {
+    const node = element('div');
+    const fieldId = schema.airtableField.id;
+    const title = element('div', schema.airtableField.name);
+    const answer = element('p');
+    answer.dataset.fieldId = fieldId;
+    const status = element('p', '', 'field-hint');
+    status.setAttribute('role', 'status');
+    node.append(title, answer, status);
+    let destroyed = false;
+    let presented: string | null = null;
+    const clear = () => {
+        for (const link of answer.querySelectorAll('a'))
+            link.removeAttribute('href');
+        answer.replaceChildren();
+    };
+    const render = (state: FormFieldSnapshot) => {
+        if (destroyed) return;
+        const field = state.field;
+        const visible =
+            !state.retired &&
+            state.visibility.type === 'visible' &&
+            state.readOnly &&
+            !state.canEdit &&
+            field?.fieldId === fieldId &&
+            field.fieldType === AirtableFieldType.EXTERNAL_SYNC_SOURCE &&
+            field.schema.airtableField.id === fieldId &&
+            isComputedSyncSource(field.schema);
+        const masked =
+            visible && hasMaskedValuePolicy(field.schema.miniExtConfig);
+        const value = visible && !masked ? state.value : null;
+        const text = typeof value === 'string' ? value : null;
+        node.hidden = !visible;
+        node.inert = !visible || state.pending;
+        node.setAttribute('aria-busy', String(state.pending));
+        if (visible) title.textContent = field.title;
+        status.textContent = visible ? fieldValidationText(state, false) : '';
+        if (text === null) {
+            const placeholder = masked
+                ? '••••••••'
+                : value == null
+                  ? ''
+                  : 'Value unavailable';
+            if (presented !== null || answer.textContent !== placeholder) {
+                clear();
+                answer.textContent = placeholder;
+            }
+            presented = null;
+            return;
+        }
+        if (text === presented) return;
+        presented = text;
+        clear();
+        let offset = 0;
+        for (const match of find(text, 'url', { defaultProtocol: 'http' })) {
+            const href = /^https?:\/\//i.test(match.href)
+                ? getValidFormUrlHref(match.href)
+                : null;
+            if (href === null) continue;
+            answer.append(text.slice(offset, match.start));
+            const link = element('a', text.slice(match.start, match.end));
+            link.href = href;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.addEventListener('click', (event) => {
+                event.stopPropagation();
+                if (
+                    destroyed ||
+                    !answer.contains(link) ||
+                    link.closest('[hidden], [inert]')
+                )
+                    event.preventDefault();
+            });
+            answer.append(link);
+            offset = match.end;
+        }
+        answer.append(text.slice(offset));
+    };
+    const stop = binding.subscribe(render);
+    return {
+        node,
+        editable: false,
+        read: () => null,
+        write: () => render(binding.getSnapshot()),
+        canPresentValidationDetails: () => false,
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            node.hidden = true;
+            node.inert = true;
+            node.setAttribute('aria-busy', 'false');
+            clear();
+            status.textContent = '';
+        },
+    };
+}
 
 function mountCollaboratorRemoval(
     binding: FormFieldBinding,
@@ -1283,6 +1391,8 @@ export function mountBoundFormField(
     existingRecord = false
 ): FieldControl {
     const initial = binding.getSnapshot();
+    if (directRootForm && existingRecord && isComputedSyncSource(schema))
+        return mountSyncSource(binding, schema);
     if (
         directRootForm &&
         existingRecord &&

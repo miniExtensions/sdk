@@ -362,6 +362,7 @@ export {
     type FormDisplayField,
     type FormPresentationIdentity,
 } from './header.js';
+export { sanitizeQuillHTML } from '../react/html/sanitizeHTML.js';
 
 export {
     compileSelectConditions,

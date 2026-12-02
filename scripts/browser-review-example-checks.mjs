@@ -294,6 +294,7 @@ export async function checkBrowserReviewExample({
         );
     const require = createRequire(import.meta.url);
     const { Window } = require(happyDomModulePath);
+    const { JSDOM } = require('jsdom');
     const { ratingPaths } = await import(
         pathToFileURL(
             join(
@@ -722,7 +723,12 @@ export async function checkBrowserReviewExample({
                     form,
                     'fld_populated_sequence',
                     'Populated sequence',
-                    27
+                    27,
+                    {
+                        subtitle:
+                            `<p onclick="return false">${sequenceHelp}</p>` +
+                            '<script>void 0</script><a href="javascript:void(0)"></a>',
+                    }
                 );
                 addSequence(
                     form,
@@ -756,13 +762,17 @@ export async function checkBrowserReviewExample({
             }
         }
         const initial = structuredClone(form.payload.formRecord.data);
-        const window = new Window({
-            url: 'https://review-starter.example.test',
-            settings: {
-                disableCSSFileLoading: true,
-                disableJavaScriptFileLoading: true,
-            },
-        });
+        const url = 'https://review-starter.example.test';
+        // Use the DOMPurify-supported DOM for the configured HTML cases.
+        const window = autoNumber
+            ? new JSDOM('', { url }).window
+            : new Window({
+                  url,
+                  settings: {
+                      disableCSSFileLoading: true,
+                      disableJavaScriptFileLoading: true,
+                  },
+              });
         window.document.write(
             readFileSync(join(consumer, 'index.html'), 'utf8').replace(
                 /<script\b[^>]*>[\s\S]*?<\/script>/g,
@@ -1009,10 +1019,15 @@ export async function checkBrowserReviewExample({
                             '0',
                             sequenceError
                         );
-                        checkPopulated(
-                            field('fld_populated_sequence'),
-                            'Populated sequence',
-                            '27'
+                        const populated = field('fld_populated_sequence');
+                        checkPopulated(populated, 'Populated sequence', '27');
+                        assert.equal(
+                            populated
+                                .closest('[role="group"]')
+                                .querySelector('script, [onclick], a[href]') ===
+                                null,
+                            true,
+                            'Configured guidance must strip executable markup and URLs.'
                         );
                         checkPopulated(
                             field('fld_masked_sequence'),
@@ -2267,7 +2282,8 @@ export async function checkBrowserReviewExample({
                     Object.defineProperty(globalThis, key, descriptor);
                 else Reflect.deleteProperty(globalThis, key);
             }
-            await window.happyDOM.close();
+            if (autoNumber) window.close();
+            else await window.happyDOM.close();
         }
     }
     return { checks: scenarios.length };

@@ -22,8 +22,10 @@ import {
     removeCollaboratorSelection,
     type SelectFieldAvailability,
 } from '@miniextensions/sdk/ui';
-import { getValidFormUrlHref } from '@miniextensions/sdk/forms';
-import { sanitizeHTML } from '@miniextensions/sdk/react/html';
+import {
+    getValidFormUrlHref,
+    sanitizeQuillHTML,
+} from '@miniextensions/sdk/forms';
 import { getReadableStringFromAirtableValue } from '@miniextensions/sdk/formulas';
 import { element, labeled } from './dom.js';
 import type {
@@ -1365,7 +1367,7 @@ export function mountBoundFormField(
                     ? config.subtitle
                     : '';
             if (renderedHelp !== subtitle) {
-                help.innerHTML = subtitle ? sanitizeHTML(subtitle) : '';
+                help.innerHTML = subtitle ? sanitizeQuillHTML(subtitle) : '';
                 renderedHelp = subtitle;
             }
             help.hidden = !help.hasChildNodes();

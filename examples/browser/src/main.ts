@@ -44,6 +44,7 @@ import {
     type FormPageOwner,
     type FormPageSnapshot,
     type FormControllerSaveOptions,
+    type LoadedFormFieldDescriptor,
 } from '@miniextensions/sdk/forms';
 import {
     createOuterFormPanel,
@@ -1236,6 +1237,28 @@ const ipDisclosureMessages = {
     'zh-Hans': '提交此表单时，将收集您的IP地址。',
     ca: 'La seva adreça IP serà recollida quan enviï aquest formulari.',
 } satisfies Record<RuntimeLanguage, string>;
+
+// Native treats a hidden linked-record finder without create or unlink as read-only.
+const canEditForTrackingDisclosure = ({
+    readOnly,
+    fieldType,
+    schema: { miniExtConfig: config },
+}: LoadedFormFieldDescriptor): boolean => {
+    if (readOnly) return false;
+    if (
+        fieldType !== AirtableFieldType.MULTIPLE_RECORD_LINKS ||
+        config == null ||
+        !('recordFinderMode' in config) ||
+        config.recordFinderMode !== 'hide-finder'
+    )
+        return true;
+    return (
+        ('allowUnlinkingRecords' in config &&
+            config.allowUnlinkingRecords === true) ||
+        ('allowCreatingRecords' in config &&
+            config.allowCreatingRecords === true)
+    );
+};
 
 const renderForm = (page: FormLoadedResult): void => {
     const visitor = visitors[activeVisitor];
@@ -3389,7 +3412,7 @@ const renderForm = (page: FormLoadedResult): void => {
                 readOnly:
                     bindingOwner?.controller
                         .getState()
-                        .fields.some(({ readOnly }) => !readOnly) !== true,
+                        .fields.some(canEditForTrackingDisclosure) !== true,
                 preview: false,
             });
         if (ipDisclosure.hidden === show) ipDisclosure.hidden = !show;

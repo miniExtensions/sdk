@@ -26,6 +26,12 @@ const cases = [
     { name: 'tracking-disabled', tracking: false },
     { name: 'missing-ip-destination', ipDestination: null },
     { name: 'read-only', readOnly: true },
+    { name: 'hide-finder-linked-only', hiddenFinder: 'only' },
+    {
+        name: 'hide-finder-with-writable-sibling',
+        hiddenFinder: 'with-sibling',
+        notice: english,
+    },
     {
         name: 'required-final-answer-missing',
         multipage: true,
@@ -42,6 +48,7 @@ function makeFixture({
     readOnly = false,
     requiredFinal = false,
     hiddenTail = false,
+    hiddenFinder,
 }) {
     const page = portalRecipeFixtures.makeForm({
         childExtensionInfo: { accessType: { type: 'create' } },
@@ -86,6 +93,40 @@ function makeFixture({
                 : {}),
         },
     }));
+    const data = {
+        fld_first: 'First initial value',
+        fld_second: requiredFinal ? '' : 'Second initial value',
+        ...(hiddenTail ? { fld_hidden: 'Third hidden value' } : {}),
+    };
+    if (hiddenFinder) {
+        const sibling = hiddenFinder === 'with-sibling';
+        fields.splice(sibling ? 1 : 0);
+        fields.unshift({
+            fieldType: 'multipleRecordLinks',
+            airtableField: {
+                id: 'fld_link',
+                name: 'Existing links',
+                isComputed: false,
+                isPrimaryField: false,
+                config: {
+                    type: 'multipleRecordLinks',
+                    options: {
+                        linkedTableId: 'tbl_target',
+                        inverseLinkFieldId: 'fld_inverse',
+                        prefersSingleRecordLink: false,
+                    },
+                },
+            },
+            miniExtConfig: {
+                recordFinderMode: 'hide-finder',
+                allowUnlinkingRecords: false,
+                allowCreatingRecords: false,
+            },
+        });
+        delete data.fld_second;
+        if (!sibling) delete data.fld_first;
+        data.fld_link = [];
+    }
     Object.assign(page, { language, extensionId: 'ext_tracking_disclosure' });
     Object.assign(page.payload.publicFields.state, {
         tableId: 'tbl_tracking_disclosure',
@@ -98,14 +139,7 @@ function makeFixture({
     Object.assign(page.payload, {
         extensionName: 'Tracking disclosure fixture',
         hasParentExtension: false,
-        formRecord: {
-            type: 'create',
-            data: {
-                fld_first: 'First initial value',
-                fld_second: requiredFinal ? '' : 'Second initial value',
-                ...(hiddenTail ? { fld_hidden: 'Third hidden value' } : {}),
-            },
-        },
+        formRecord: { type: 'create', data },
         fieldIdsInForm: fields.map((field) => field.airtableField.id),
         fieldIdsToSchemas: Object.fromEntries(
             fields.map((field) => [field.airtableField.id, field])
@@ -295,6 +329,36 @@ async function checkFixture(Window, html, bundledEntry, options) {
                 field('fld_second').value,
                 options.requiredFinal ? '' : 'Second local draft'
             );
+        } else if (options.hiddenFinder) {
+            const inputs = [...form.querySelectorAll('input, select, textarea')]
+                .filter(
+                    (input) =>
+                        visible(input) && !input.readOnly && !input.disabled
+                )
+                .map((input) => input.dataset.fieldId);
+            const sibling = options.hiddenFinder === 'with-sibling';
+            assert.deepEqual(inputs, sibling ? ['fld_first'] : []);
+            const fieldButtons = [...form.querySelectorAll('button')].filter(
+                (button) =>
+                    visible(button) &&
+                    !button.disabled &&
+                    !button.closest('.actions')
+            );
+            assert.equal(
+                fieldButtons.length,
+                0,
+                'Expected no linked field actions'
+            );
+            assertNotice(options.notice);
+            if (sibling) {
+                assert(visible(save) && !save.disabled);
+                assert.equal(field('fld_first').value, 'First initial value');
+                write('fld_first', 'Writable sibling draft');
+                assert.equal(
+                    field('fld_first').value,
+                    'Writable sibling draft'
+                );
+            }
         } else {
             assertNotice(options.notice);
             assert.equal(field('fld_first').value, 'First initial value');

@@ -35,6 +35,7 @@ import {
     hasMaskedValuePolicy,
     numericInputType,
 } from './privacy.js';
+import { ratingColors, ratingPaths } from './ratingPresentation.js';
 
 /** Raw backend text is presentation data only for a current, public field. */
 export const canPresentFieldValidation = (
@@ -918,6 +919,100 @@ const readOnlyCurrencyText = (
         : `${symbol}${amount}`;
 };
 
+const readOnlyRatingOptions = (schema: RuntimeFieldSchema) => {
+    const { airtableField, fieldType, miniExtConfig } = schema;
+    if (
+        fieldType !== AirtableFieldType.RATING ||
+        airtableField.config.type !== AirtableFieldType.RATING ||
+        airtableField.isComputed !== false ||
+        miniExtConfig == null ||
+        !('readOnly' in miniExtConfig) ||
+        miniExtConfig.readOnly !== true ||
+        hasMaskedValuePolicy(miniExtConfig)
+    )
+        return;
+    const options = airtableField.config.options;
+    if (
+        Number.isInteger(options.max) &&
+        options.max >= 1 &&
+        options.max <= 10 &&
+        Object.hasOwn(ratingPaths, options.icon)
+    )
+        return options;
+};
+
+const createReadOnlyRating = (fieldId: string) => {
+    const node = element('div');
+    const title = element('div', '', 'starter-readonly-rating-title');
+    title.setAttribute('aria-hidden', 'true');
+    const scale = element('div', '', 'starter-readonly-rating');
+    scale.dataset.fieldId = fieldId;
+    node.append(title, scale);
+    let lastScale: string | undefined;
+    const clear = () => {
+        title.textContent = '';
+        scale.removeAttribute('role');
+        scale.removeAttribute('aria-label');
+        scale.replaceChildren();
+        lastScale = undefined;
+    };
+    const render = (state: FormFieldSnapshot): boolean => {
+        const { field, value } = state;
+        const options =
+            !state.retired &&
+            state.readOnly &&
+            !state.canEdit &&
+            state.visibility.type === 'visible' &&
+            field?.fieldId === fieldId &&
+            field.fieldType === AirtableFieldType.RATING &&
+            field.schema.airtableField.id === fieldId
+                ? readOnlyRatingOptions(field.schema)
+                : undefined;
+        if (
+            !options ||
+            !field ||
+            typeof value !== 'number' ||
+            !Number.isFinite(value)
+        ) {
+            if (lastScale !== undefined) clear();
+            return false;
+        }
+        title.textContent = field.title;
+        const { icon, color, max } = options;
+        scale.setAttribute('role', 'img');
+        scale.setAttribute(
+            'aria-label',
+            `${field.title}: ${value} out of ${max}`
+        );
+        const key = `${icon}/${color}/${max}/${value}`;
+        if (key === lastScale) return true;
+        lastScale = key;
+        const fill = Object.hasOwn(ratingColors, color)
+            ? ratingColors[color]!
+            : 'gray';
+        const svgNamespace = 'http://www.w3.org/2000/svg';
+        scale.replaceChildren(
+            ...Array.from({ length: max }, (_, index) => {
+                const svg = document.createElementNS(svgNamespace, 'svg');
+                svg.setAttribute('viewBox', '0 0 18 18');
+                svg.setAttribute('aria-hidden', 'true');
+                svg.setAttribute('focusable', 'false');
+                const path = document.createElementNS(svgNamespace, 'path');
+                path.setAttribute('fill-rule', 'evenodd');
+                path.setAttribute(
+                    'fill',
+                    index + 1 <= value ? fill : '#e5e7eb'
+                );
+                path.setAttribute('d', ratingPaths[icon]);
+                svg.append(path);
+                return svg;
+            })
+        );
+        return true;
+    };
+    return { node, render, clear };
+};
+
 const isAiTextSchema = (
     schema: RuntimeFieldSchema
 ): schema is Extract<RuntimeFieldSchema, { fieldType: 'aiText' }> =>
@@ -1425,6 +1520,13 @@ export function mountBoundFormField(
         };
     }
     if (binding.scalar || binding.date) {
+        const rating =
+            directRootForm &&
+            existingRecord &&
+            initial.readOnly &&
+            readOnlyRatingOptions(schema)
+                ? createReadOnlyRating(schema.airtableField.id)
+                : undefined;
         const node = element('div');
         const input = element('input');
         const status = element('p', '', 'field-hint');
@@ -1462,7 +1564,8 @@ export function mountBoundFormField(
                     ? 'YYYY-MM-DD'
                     : 'YYYY-MM-DDTHH:mm:ssZ';
         }
-        node.append(labeled(initial.field?.title ?? '', input), status);
+        const label = labeled(initial.field?.title ?? '', input);
+        node.append(label, status);
         let destroyed = false;
         const stockNumber =
             initial.scalar?.kind === 'number' &&
@@ -1502,10 +1605,16 @@ export function mountBoundFormField(
                 directRootForm && formLanguage === 'en' && !retainInput
                     ? readOnlyCurrencyText(state, schema.airtableField.id)
                     : undefined;
-            node.inert = !state.canEdit && currencyText === undefined;
+            const display = rating?.render(state) ? rating.node : label;
+            node.inert =
+                !state.canEdit &&
+                currencyText === undefined &&
+                display === label;
             input.disabled = !state.canEdit || state.date?.canEdit === false;
             node.setAttribute('aria-busy', String(state.pending));
             if (retainInput) return;
+            if (node.firstChild !== display)
+                node.firstChild?.replaceWith(display);
             if (state.scalar?.kind === 'number')
                 input.type = boundNumberInputType(state.field?.schema);
             node.hidden = state.visibility.type !== 'visible';
@@ -1546,6 +1655,7 @@ export function mountBoundFormField(
                 if (destroyed) return;
                 destroyed = true;
                 stop();
+                rating?.clear();
                 input.removeEventListener('input', change);
                 input.removeEventListener('change', change);
             },

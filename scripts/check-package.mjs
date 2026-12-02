@@ -1270,6 +1270,23 @@ try {
         join(installedPackage, 'docs/forms.md'),
         'utf8'
     );
+    // The guide imports starter source without installing its development dependencies.
+    const browserStarterManifest = JSON.parse(
+        readFileSync(
+            join(installedPackage, 'examples/browser/package.json'),
+            'utf8'
+        )
+    );
+    const uaParserTypes = '@types/ua-parser-js';
+    run('npm', [
+        'install',
+        '--save-dev',
+        '--save-exact',
+        '--ignore-scripts',
+        '--no-audit',
+        '--no-fund',
+        `${uaParserTypes}@${browserStarterManifest.devDependencies[uaParserTypes]}`,
+    ]);
     // Typecheck local recipe imports against the exact archive's shipped source.
     cpSync(
         join(installedPackage, 'examples/browser/src'),

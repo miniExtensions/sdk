@@ -70,6 +70,10 @@ import {
 import { flatChoiceConditionRecord } from './choiceAvailability.js';
 import { hasMaskedValuePolicy } from './privacy.js';
 import {
+    loginExistingValuesField,
+    loginExistingValuesPicker,
+} from './loginExistingValues.js';
+import {
     createPortalView,
     type PortalFormOpener,
     type PortalView,
@@ -755,7 +759,24 @@ const renderLogin = (page: LoginPageResult): void => {
             card.append(instructions);
         }
     }
-    const controls = new Map<string, HTMLInputElement>();
+    const controls = new Map<string, () => string>();
+    const pickers: ReturnType<typeof loginExistingValuesPicker>[] = [];
+    const lookupClient = visitor.client;
+    const lookupConnection = connection;
+    const lookupSession = lookupClient?.getSession();
+    const lookupSessionKey = JSON.stringify(lookupSession);
+    const rootLogin =
+        copy !== null &&
+        !page.payload.hasParentExtension &&
+        visitor.root === null &&
+        visitor.formParentScope === null &&
+        visitor.formContext.type === 'direct-url';
+    const cancelLookups = () => {
+        for (const picker of pickers) picker.cancel();
+    };
+    disposeFormControls = () => {
+        for (const picker of pickers) picker.destroy();
+    };
     const fields = element('div', undefined, 'fields');
     for (const name of page.payload.loginFieldNames) {
         const input = element('input');
@@ -770,8 +791,74 @@ const renderLogin = (page: LoginPageResult): void => {
             input.type === 'password' ? 'current-password' : 'off';
         input.value = page.payload.prefillFieldNamesToValues[name] ?? '';
         input.required = true;
-        fields.append(labeled(name, input));
-        controls.set(name, input);
+        const label = labeled(name, input);
+        const fieldId =
+            rootLogin && !masked ? loginExistingValuesField(page, name) : null;
+        let selection: { raw: string; display: string } | null = null;
+        controls.set(name, () =>
+            selection?.display === input.value ? selection.raw : input.value
+        );
+        if (
+            fieldId === null ||
+            lookupClient == null ||
+            lookupConnection == null ||
+            lookupSession === undefined
+        ) {
+            fields.append(label);
+            continue;
+        }
+        const emailValidation =
+            input.type === 'email' ? element('input') : null;
+        if (emailValidation) {
+            emailValidation.type = 'email';
+            emailValidation.required = input.required;
+        }
+        const picker = loginExistingValuesPicker(
+            {
+                apiOrigin: lookupConnection.apiOrigin,
+                extensionId: page.extensionId,
+                fieldId,
+                session: lookupSession,
+                isCurrent: () =>
+                    ownsLoginCard() &&
+                    request === null &&
+                    connection === lookupConnection &&
+                    visitor.client === lookupClient &&
+                    visitor.verification === null &&
+                    JSON.stringify(lookupClient.getSession()) ===
+                        lookupSessionKey,
+            },
+            name,
+            screenNode,
+            (raw) => {
+                if (emailValidation) {
+                    // Email inputs trim the selected string. Keep native
+                    // validity while showing the stored value verbatim.
+                    emailValidation.value = raw;
+                    const showLiteral = emailValidation.value !== raw;
+                    input.type = showLiteral ? 'text' : 'email';
+                    if (showLiteral) input.inputMode = 'email';
+                    else input.removeAttribute('inputmode');
+                    input.setCustomValidity(
+                        showLiteral ? emailValidation.validationMessage : ''
+                    );
+                }
+                input.value = raw;
+                selection = { raw, display: input.value };
+            }
+        );
+        input.addEventListener('input', () => {
+            if (emailValidation && input.type === 'text') {
+                input.type = 'email';
+                input.removeAttribute('inputmode');
+                input.setCustomValidity('');
+            }
+            selection = null;
+        });
+        pickers.push(picker);
+        const field = element('div');
+        field.append(label, picker.node);
+        fields.append(field);
     }
     card.append(fields);
     const actions = element('div', undefined, 'actions');
@@ -786,7 +873,7 @@ const renderLogin = (page: LoginPageResult): void => {
     actions.append(submit);
     const credentials = () =>
         Object.fromEntries(
-            Array.from(controls, ([name, input]) => [name, input.value])
+            Array.from(controls, ([name, read]) => [name, read()])
         );
     let codeForm: HTMLFormElement | null = null;
     let codeInput: HTMLInputElement | null = null;
@@ -845,6 +932,7 @@ const renderLogin = (page: LoginPageResult): void => {
     let signupRequiresDecision = false;
     let signupDecisionPending = false;
     const signUp = async (attempt?: MissingSignupAttempt): Promise<void> => {
+        cancelLookups();
         let continueLoading: (() => void) | undefined;
         await run('Creating a visitor account…', async (context) => {
             const { visitor: owner, client, signal, current } = context;
@@ -893,6 +981,7 @@ const renderLogin = (page: LoginPageResult): void => {
     card.addEventListener('submit', (event) => {
         event.preventDefault();
         if (!ownsLoginCard() || signupDecisionPending) return;
+        cancelLookups();
         let continueLoading: (() => void) | undefined;
         let missingRecord: MissingSignupAttempt | undefined;
         void run('Checking visitor login…', async (context) => {
@@ -1035,6 +1124,24 @@ const renderLogin = (page: LoginPageResult): void => {
         screenNode.append(codeForm);
     }
 };
+
+const noSignatureMethodsMessages = {
+    en: 'No signature methods are enabled.',
+    es: 'No hay métodos de firma habilitados.',
+    fr: 'Aucune méthode de signature n’est activée.',
+    vi: 'Không có phương thức ký nào được bật.',
+    nl: 'Er zijn geen ondertekeningsmethoden ingeschakeld.',
+    de: 'Es sind keine Signaturmethoden aktiviert.',
+    ja: '有効な署名方法がありません。',
+    ko: '활성화된 서명 방법이 없습니다.',
+    pt: 'Nenhum método de assinatura está habilitado.',
+    cs: 'Nejsou povoleny žádné způsoby podpisu.',
+    he: 'לא הופעלו שיטות חתימה.',
+    it: 'Nessun metodo di firma è abilitato.',
+    ka: 'ხელმოწერის არცერთი მეთოდი არ არის ჩართული.',
+    'zh-Hans': '未启用任何签名方式。',
+    ca: 'No hi ha cap mètode de signatura habilitat.',
+} satisfies Record<RuntimeLanguage, string>;
 
 const renderForm = (page: FormLoadedResult): void => {
     const visitor = visitors[activeVisitor];
@@ -2512,6 +2619,30 @@ const renderForm = (page: FormLoadedResult): void => {
                 );
         }
         if (schema.fieldType === AirtableFieldType.MULTIPLE_ATTACHMENTS) {
+            const attachmentConfig = schema.miniExtConfig;
+            if (
+                directRootForm &&
+                schema.airtableField.id === fieldId &&
+                schema.airtableField.isComputed === false &&
+                fieldConfig.type === AirtableFieldType.MULTIPLE_ATTACHMENTS &&
+                attachmentConfig != null &&
+                'fieldMode' in attachmentConfig &&
+                attachmentConfig.fieldMode === 'hand-signature' &&
+                (attachmentConfig.allowDrawnSignature ?? true) === false &&
+                (attachmentConfig.allowTypedSignature ?? false) === false &&
+                (attachmentConfig.allowUploadedSignature ?? false) === false
+            ) {
+                const message = Object.hasOwn(
+                    noSignatureMethodsMessages,
+                    page.language
+                )
+                    ? noSignatureMethodsMessages[page.language]
+                    : noSignatureMethodsMessages.en;
+                const alert = element('p', message);
+                alert.setAttribute('role', 'alert');
+                control.node.append(alert);
+                continue;
+            }
             const file = element('input');
             file.type = 'file';
             file.hidden = true;

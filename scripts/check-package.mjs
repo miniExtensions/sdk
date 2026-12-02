@@ -569,6 +569,7 @@ const browserStarterFiles = [
     'src/customFieldRenderer.ts',
     'src/portal.ts',
     'src/portalChildTitle.ts',
+    'src/loginExistingValues.ts',
     'src/portalDuplicate.ts',
     'src/confirmation.ts',
     'src/loginSignupCopy.ts',

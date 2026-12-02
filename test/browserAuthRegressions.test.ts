@@ -1149,6 +1149,149 @@ describe(
     }
 );
 
+describe('starter Form Login existing values', () => {
+    const loadRoute = 'fetchExtensionForEndUser';
+    const optionRoute = 'fetchRecordsForLoginField';
+    const makePage = () => {
+        const page = browserLoginPage();
+        page.payload.fieldIdsToSchemas.field_email!.miniExtConfig = {
+            allowSearchFromExistingValuesInLogin: true,
+        };
+        return page;
+    };
+
+    it('reads exact synthetic pages and aborts a picker retired by a visitor switch', async (test) => {
+        const page = makePage();
+        const duplicate = '  duplicate@example.invalid  ';
+        const calls: string[] = [];
+        const pending = deferred<Response>();
+        let retiredSignal: AbortSignal | null | undefined;
+        const window = await environment(test, async (url, init) => {
+            const route = new URL(String(url)).searchParams.get('route')!;
+            calls.push(route);
+            if (route === loadRoute) return jsonResponse(page);
+            assert.equal(route, optionRoute);
+            assert.equal(init?.credentials, 'omit');
+            assert.equal(init?.cache, 'no-store');
+            const body = JSON.parse(String(init?.body));
+            assert.deepEqual(body, {
+                fieldId: 'field_email',
+                extensionId: page.extensionId,
+                searchTerm: '',
+                ...(calls.length === 3 ? { offset: 'page-2' } : {}),
+                viewMode: 'published',
+                miniExtStorageV4: {},
+            });
+            if (calls.length === 2)
+                return jsonResponse({
+                    recordsStringValues: [duplicate, '', duplicate],
+                    offset: 'page-2',
+                });
+            if (calls.length === 3)
+                return jsonResponse({ recordsStringValues: ['', duplicate] });
+            retiredSignal = init?.signal;
+            return pending.promise;
+        });
+        await connectBrowser(window, page);
+        enterEmail(window, 'before@example.invalid');
+        const opener = findButton(window, 'Search');
+        assert.ok(opener);
+        opener.click();
+        await waitFor(
+            () =>
+                window.document.querySelectorAll('[role="option"]').length === 3
+        );
+        findButton(window, 'Load more')?.click();
+        await waitFor(
+            () =>
+                window.document.querySelectorAll('[role="option"]').length === 5
+        );
+        assert.deepEqual(
+            [...window.document.querySelectorAll('[role="option"]')].map(
+                (option) => option.textContent
+            ),
+            [duplicate, '', duplicate, '', duplicate]
+        );
+        const options = window.document.querySelectorAll('[role="option"]');
+        assert.deepEqual(
+            [options[1], options[3]].map((option) =>
+                option?.getAttribute('aria-label')
+            ),
+            ['Blank value', 'Blank value']
+        );
+        (options[3] as unknown as HTMLElement).click();
+        const credential = window.document.querySelector('#screen input');
+        assert.ok(credential instanceof window.HTMLInputElement);
+        assert.equal(credential.value, '');
+        assert.equal(window.document.activeElement === opener, true);
+        const repeatedEnter = new window.KeyboardEvent('keydown', {
+            key: 'Enter',
+            repeat: true,
+            cancelable: true,
+        });
+        opener.dispatchEvent(repeatedEnter);
+        assert.equal(repeatedEnter.defaultPrevented, true);
+        assert.deepEqual(calls, [loadRoute, optionRoute, optionRoute]);
+        opener.click();
+        await waitFor(() => retiredSignal != null);
+        const oldDialog = window.document.querySelector('dialog[open]');
+        assert.ok(oldDialog);
+        const visitor = window.document.getElementById('visitor');
+        assert.ok(visitor instanceof window.HTMLSelectElement);
+        visitor.value = 'B';
+        visitor.dispatchEvent(new window.Event('change', { bubbles: true }));
+        assert.equal(oldDialog.isConnected, false);
+        assert.equal(retiredSignal?.aborted, true);
+        pending.resolve(
+            jsonResponse({ recordsStringValues: ['Retired result'] })
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.equal(
+            window.document.body.textContent?.includes('Retired result'),
+            false
+        );
+        assert.deepEqual(calls, [
+            loadRoute,
+            optionRoute,
+            optionRoute,
+            optionRoute,
+        ]);
+    });
+
+    for (const mode of [
+        'disabled',
+        'explicit mask',
+        'inferred PIN',
+        'unresolved',
+        'child Form',
+    ] as const)
+        it(`does not read existing values for ${mode}`, async (test) => {
+            const page = makePage();
+            const config =
+                page.payload.fieldIdsToSchemas.field_email!.miniExtConfig!;
+            if (mode === 'disabled')
+                Object.assign(config, {
+                    allowSearchFromExistingValuesInLogin: false,
+                });
+            if (mode === 'explicit mask')
+                Object.assign(config, { maskPasswordOnLoginScreen: true });
+            if (mode === 'inferred PIN')
+                Object.assign(config, { title: 'Visitor PIN' });
+            if (mode === 'unresolved') page.payload.fieldIdsToSchemas = {};
+            if (mode === 'child Form') page.payload.hasParentExtension = true;
+            const routes: string[] = [];
+            const window = await environment(test, async (url) => {
+                const route = new URL(String(url)).searchParams.get('route')!;
+                routes.push(route);
+                assert.equal(route, loadRoute);
+                return jsonResponse(page);
+            });
+            await connectBrowser(window, page);
+            assert.equal(findButton(window, 'Search'), undefined);
+            assert.deepEqual(routes, [loadRoute]);
+        });
+});
+
 describe('manual Form Login missing-record error', () => {
     for (const [language, message, expected] of [
         [

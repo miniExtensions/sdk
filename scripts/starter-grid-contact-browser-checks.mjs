@@ -122,6 +122,10 @@ function fixture(example, { fieldId, rowId, name, type }) {
     Object.assign(loaded.payload.fieldIdsToSchemas.fld_children.miniExtConfig, {
         layout: 'grid',
         disableInlineEdit: !editable,
+        ...(example.mobileList && {
+            allowCreatingRecords: false,
+            onMobileShowRecordsAs: 'list',
+        }),
         customViews: [
             {
                 id: 'view_example',

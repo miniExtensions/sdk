@@ -1747,8 +1747,8 @@ export async function checkBrowserReviewExample({
                     'SecondExactReviewSecret'
                 );
                 const savesAfterEdit = saves().length;
-                assert.equal(field(writablePercentId).value, '0.375');
-                edit(writablePercentId, String(editedPercent));
+                assert.equal(field(writablePercentId).value, '37.5');
+                edit(writablePercentId, '42.5');
                 dialog = await open();
                 assert.equal(rowText(writablePercentId), '42.5%');
                 assert.deepEqual(numberRows(), expectedNumberRows);
@@ -1758,7 +1758,7 @@ export async function checkBrowserReviewExample({
                 await settled();
                 assert.equal(saves().length, 0);
                 const savesAfterCancel = saves().length;
-                assert.equal(field(writablePercentId).value, '0.425');
+                assert.equal(field(writablePercentId).value, '42.5');
                 dialog = await open();
                 const editedWritable = rowText(writablePercentId);
                 assert.equal(editedWritable, '42.5%');

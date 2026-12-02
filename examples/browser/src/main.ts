@@ -2270,6 +2270,34 @@ const renderForm = (page: FormLoadedResult): void => {
         updateValidationPresentation();
         updateRecoveryReferences();
     };
+    const ownerWindow = card.ownerDocument.defaultView;
+    if (
+        directRootForm &&
+        recordId != null &&
+        ownerWindow != null &&
+        bindingOwner != null
+    ) {
+        const warnBeforeLeaving = (event: BeforeUnloadEvent) => {
+            if (
+                !event.cancelable ||
+                formRetired ||
+                request != null ||
+                !ownsLinkedRender()
+            )
+                return;
+            const { status, draft: currentDraft } =
+                bindingOwner.controller.getState();
+            if (status !== 'ready' || !currentDraft?.dirtyFieldIds.length)
+                return;
+            event.preventDefault();
+            // A nonempty legacy marker requests the browser-owned warning.
+            event.returnValue = 'true';
+        };
+        ownerWindow.addEventListener('beforeunload', warnBeforeLeaving);
+        formControlDisposers.push(() =>
+            ownerWindow.removeEventListener('beforeunload', warnBeforeLeaving)
+        );
+    }
     const useNextValidationSummary =
         directRootForm && manualPages && bindingOwner != null;
     const portalLinkedEdit =

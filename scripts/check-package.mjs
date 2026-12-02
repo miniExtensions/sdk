@@ -470,6 +470,7 @@ import { runInNewContext } from 'node:vm';
 import { build, stop } from 'esbuild';
 import {
     assertBrowserInputs,
+    assertBrowserRichTextAssets,
     assertInstalledArchive,
     assertPackedDocLinks,
 } from './package-checks.mjs';
@@ -562,10 +563,13 @@ const browserStarterFiles = [
     'build.mjs',
     'dev.mjs',
     'src/main.ts',
+    'src/formDescription.ts',
     'src/progress.ts',
     'src/privacy.ts',
     'src/linkedChildPanel.ts',
     'src/fields.ts',
+    'src/boundRichText.ts',
+    'src/richTextEditor.ts',
     'src/dateLocales.ts',
     'src/ratingPresentation.ts',
     'src/customFieldRenderer.ts',
@@ -4853,16 +4857,29 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
         }
         checkExampleSources(join(directory, 'src'));
         run('npm', ['run', 'build'], directory);
-        await assertBrowserInputs(
-            JSON.parse(
+        const metadata = JSON.parse(
+            readFileSync(join(directory, '.generated/metafile.json'), 'utf8')
+        );
+        await assertBrowserInputs(metadata, directory);
+        const outputFiles = ['main.js', 'index.html', 'styles.css'];
+        if (example === 'browser') {
+            const editor = JSON.parse(
                 readFileSync(
-                    join(directory, '.generated/metafile.json'),
+                    join(
+                        directory,
+                        '.generated/rich-text-editor.metafile.json'
+                    ),
                     'utf8'
                 )
-            ),
-            directory
-        );
-        for (const filename of ['main.js', 'index.html', 'styles.css']) {
+            );
+            await assertBrowserRichTextAssets(metadata, editor, directory);
+            outputFiles.push(
+                'rich-text-editor.js',
+                'rich-text-editor.js.map',
+                'rich-text-editor.css'
+            );
+        }
+        for (const filename of outputFiles) {
             assert(
                 readFileSync(join(directory, '.generated', filename)).length >
                     0,

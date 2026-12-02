@@ -34,7 +34,7 @@ import {
 import { getReadableStringFromAirtableValue } from '@miniextensions/sdk/formulas';
 import { find } from 'linkifyjs';
 import './dateLocales.js';
-import { element, labeled } from './dom.js';
+import { describeControl, element, labeled } from './dom.js';
 import type {
     FormFieldBinding,
     FormFieldSnapshot,
@@ -45,6 +45,11 @@ import {
     numericInputType,
 } from './privacy.js';
 import { ratingColors, ratingPaths } from './ratingPresentation.js';
+import {
+    canMountBoundRichText,
+    mountBoundRichText,
+    type BoundRichTextOwner,
+} from './boundRichText.js';
 
 /** Raw backend text is presentation data only for a current, public field. */
 export const canPresentFieldValidation = (
@@ -113,6 +118,7 @@ export type FieldControl = {
     editable: boolean;
     plainTextInput?: HTMLInputElement;
     canPresentValidationDetails?(state: FormFieldSnapshot): boolean;
+    validationTarget?(): HTMLElement | null;
     invalidInput?(): HTMLInputElement | null;
     updateSelectChoices?(choices: readonly SelectFieldChoice[]): void;
     updateSelectAvailability?(availability: SelectFieldAvailability): void;
@@ -1847,6 +1853,126 @@ function mountBarcodeEditor(
 
 let nextBarcodeHelpId = 0;
 
+let nextCheckboxButtonId = 0;
+
+const checkboxButtonConfig = (schema: RuntimeFieldSchema) => {
+    const config = schema.miniExtConfig;
+    return schema.fieldType === AirtableFieldType.CHECKBOX &&
+        schema.airtableField.config.type === AirtableFieldType.CHECKBOX &&
+        schema.airtableField.isComputed === false &&
+        config != null &&
+        'checkboxStyle' in config &&
+        config.checkboxStyle === 'button' &&
+        !('readOnly' in config && config.readOnly === true) &&
+        !(
+            'enableCalendlyIntegration' in config &&
+            config.enableCalendlyIntegration === true
+        ) &&
+        !hasMaskedValuePolicy(config)
+        ? config
+        : null;
+};
+
+function mountCheckboxButton(
+    binding: FormFieldBinding,
+    fieldId: string,
+    changed: () => void,
+    beforeChange?: () => void,
+    onError?: (error: unknown) => void
+): FieldControl {
+    const node = element('div');
+    const title = element('div');
+    title.id = `mx-starter-checkbox-title-${++nextCheckboxButtonId}`;
+    node.setAttribute('role', 'group');
+    node.setAttribute('aria-labelledby', title.id);
+    const control = element('button', '', 'secondary');
+    control.type = 'button';
+    control.dataset.fieldId = fieldId;
+    control.dataset.formCheckboxButton = '';
+    const status = element('p', '', 'field-hint');
+    status.setAttribute('role', 'status');
+    node.append(title, control, status);
+    let active = true;
+    let destroyed = false;
+
+    const presentation = (state: FormFieldSnapshot) => {
+        const field = state.field;
+        if (
+            !destroyed &&
+            !state.retired &&
+            !state.readOnly &&
+            state.visibility.type === 'visible' &&
+            field?.fieldId === fieldId &&
+            field.schema.airtableField.id === fieldId &&
+            state.scalar?.kind === 'checkbox'
+        ) {
+            const config = checkboxButtonConfig(field.schema);
+            if (config != null) return { field, config, scalar: state.scalar };
+        }
+        return null;
+    };
+    const render = (state: FormFieldSnapshot) => {
+        const current = presentation(state);
+        const enabled = active && state.canEdit && current != null;
+        const checked = current?.scalar.checked ?? false;
+        const config = current?.config;
+        const caption = checked
+            ? config?.checkedStateLabel
+            : config?.uncheckedStateLabel;
+        node.hidden = current == null;
+        node.inert = !enabled;
+        node.setAttribute('aria-busy', String(!destroyed && state.pending));
+        title.textContent = current?.field.title ?? '';
+        control.disabled = !enabled;
+        control.setAttribute('aria-pressed', String(checked));
+        const stateLabel = typeof caption === 'string' ? caption.trim() : '';
+        control.textContent =
+            current == null ? '' : stateLabel || String(checked);
+        control.setAttribute(
+            'aria-invalid',
+            String(current?.scalar.valid === false)
+        );
+        status.textContent = current == null ? '' : fieldValidationText(state);
+    };
+    const readCurrent = () => {
+        if (!active || node.hidden || !control.isConnected) return null;
+        const state = binding.getSnapshot();
+        return state.canEdit ? (presentation(state)?.scalar ?? null) : null;
+    };
+    const activate = () => {
+        if (readCurrent() == null) return;
+        try {
+            beforeChange?.();
+            // A host callback can change the current owner or value.
+            const current = readCurrent();
+            if (current && binding.scalar?.setChecked(!current.checked))
+                changed();
+        } catch (error) {
+            onError?.(error);
+        }
+    };
+    control.addEventListener('click', activate);
+    const stop = binding.subscribe(render);
+    return {
+        node,
+        editable: true,
+        read: () => binding.getSnapshot().value ?? null,
+        write: () => render(binding.getSnapshot()),
+        setActive(next) {
+            if (destroyed || active === next) return;
+            active = next;
+            render(binding.getSnapshot());
+        },
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            control.removeEventListener('click', activate);
+            render(binding.getSnapshot());
+        },
+    };
+}
+
 const rootPercentOptions = (schema: RuntimeFieldSchema) => {
     const { airtableField, fieldType, miniExtConfig } = schema;
     if (
@@ -2055,9 +2181,39 @@ export function mountBoundFormField(
     directRootForm = false,
     retainExpiredInput?: () => boolean,
     formLanguage?: FormLoadedResult['language'],
-    existingRecord = false
+    existingRecord = false,
+    richTextOwner?: BoundRichTextOwner
 ): FieldControl {
     const initial = binding.getSnapshot();
+    if (
+        directRootForm &&
+        existingRecord &&
+        richTextOwner != null &&
+        canMountBoundRichText(initial, schema)
+    )
+        return mountBoundRichText({
+            binding,
+            fieldId: schema.airtableField.id,
+            owner: richTextOwner,
+            changed,
+            beforeChange,
+            onError,
+            validationText: fieldValidationText,
+        });
+    if (
+        directRootForm &&
+        existingRecord &&
+        !initial.readOnly &&
+        initial.scalar?.kind === 'checkbox' &&
+        checkboxButtonConfig(schema) != null
+    )
+        return mountCheckboxButton(
+            binding,
+            schema.airtableField.id,
+            changed,
+            beforeChange,
+            onError
+        );
     if (
         directRootForm &&
         existingRecord &&
@@ -2781,10 +2937,11 @@ export function mountBoundFormField(
             ) {
                 status.id ||= `mx-starter-text-validation-${++nextTextValidationId}`;
                 plainTextInput.setAttribute('aria-invalid', 'true');
-                plainTextInput.setAttribute('aria-describedby', status.id);
+                describeControl(plainTextInput, status.id, true);
             } else {
                 plainTextInput.removeAttribute('aria-invalid');
-                plainTextInput.removeAttribute('aria-describedby');
+                if (status.id)
+                    describeControl(plainTextInput, status.id, false);
             }
         }
         control.node.hidden = state.visibility.type !== 'visible';

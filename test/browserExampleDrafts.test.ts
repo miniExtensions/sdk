@@ -290,9 +290,24 @@ it('reopens an accepted starter Edit with only newer native field writes dirty',
         store.write(draft, 'message', 'Typed');
         store.write(draft, 'repeat', 'Same');
         const submitted = store.revision(draft);
+        const submittedFields = store.fieldEditRevisions(draft);
         store.write(draft, 'repeat', 'Intermediate');
         store.write(draft, 'repeat', 'Same');
         store.write(draft, 'neighbor', 'Newer draft');
+        const latestFields = store.fieldEditRevisions(draft);
+        assert.deepEqual([...submittedFields.keys()], ['message', 'repeat']);
+        assert.equal(
+            latestFields.get('message'),
+            submittedFields.get('message')
+        );
+        assert.notEqual(
+            latestFields.get('repeat'),
+            submittedFields.get('repeat')
+        );
+        assert.notEqual(
+            latestFields.get('neighbor'),
+            submittedFields.get('neighbor')
+        );
         assert.equal(store.markSaved(draft, submitted), false);
 
         const next = store.reopenSavedEdit(

@@ -2,8 +2,10 @@
 
 This is a small TypeScript browser application. It imports the SDK from a
 packed archive installed in its own project, then serves the application at a
-different origin from miniExtensions. It has no React or miniExtensions
-source-code dependency.
+different origin from miniExtensions. The main bundle runs without React.
+An editable Rich Text field on a direct Form for an existing record loads
+a separate editor bundle and stylesheet. Both bundles use the installed SDK
+archive.
 
 ## Run from the supplied archive
 
@@ -58,7 +60,7 @@ npm install ../../miniextensions-sdk-0.1.0-alpha.0.tgz
 The development server watches the example's TypeScript files. Reload the
 browser after a change; it does not automatically replay requests.
 
-`npm run build` produces the browser bundle and static assets in `.generated`
+`npm run build` produces the browser bundles and static assets in `.generated`
 and exits. It starts no server or watch loop. From the SDK repository root,
 `pnpm check` also copies this example from the installed packed SDK into an
 isolated customer project, installs the exact archive with the customer

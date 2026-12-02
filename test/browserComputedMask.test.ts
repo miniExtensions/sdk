@@ -1680,6 +1680,135 @@ it('removes one native collaborator through the current root Form binding', asyn
     control.destroy();
 });
 
+it('clears and chooses one native person through the current root Form binding', async (test) => {
+    const { window, mountBoundFormField } = await environment(test);
+    const id = 'fld_assigned';
+    const first = {
+        id: 'usr_a',
+        name: 'Allowed A',
+        email: 'a@example.invalid',
+    };
+    const second = {
+        id: 'usr_b',
+        name: 'Allowed B',
+        email: 'b@example.invalid',
+    };
+    const retired = {
+        id: 'usr_c',
+        name: 'Retired C',
+        email: 'c@example.invalid',
+    };
+    const schema = {
+        fieldType: 'singleCollaborator',
+        airtableField: {
+            id,
+            name: 'Assigned collaborator',
+            description: null,
+            isPrimaryField: false,
+            isComputed: false,
+            config: {
+                type: 'singleCollaborator',
+                options: { choices: [first, second] },
+            },
+        },
+        miniExtConfig: {},
+    } satisfies RuntimeFieldSchema;
+    const loaded = loadedForm();
+    loaded.payload.fieldIdsInForm = [id, 'fld_title'];
+    loaded.payload.fieldIdsToSchemas[id] = schema;
+    loaded.payload.fieldNamesToSchemas['Assigned collaborator'] = schema;
+    loaded.payload.formFieldIdsWithUnsavedChanges = [];
+    loaded.payload.urlPrefilledFieldIds = [];
+    loaded.payload.formRecord = {
+        type: 'edit',
+        recordId: 'rec_people',
+        tableId: 'table_projects',
+        data: { [id]: retired, fld_title: 'Keep draft' },
+    };
+    const owner = createFormFieldBindings({
+        client: createMiniExtensionsClient({
+            apiOrigin: 'https://sdk.example.test',
+            fetch: async () => assert.fail('Unexpected transport'),
+        }),
+        loaded,
+        saveOptions: formSaveOptions(),
+        getScope: () => ({ ownerId: 'rec_people', revision: 0 }),
+    });
+    test.after(() => owner.destroy());
+    const binding = owner.field(id);
+    let changes = 0;
+    const control = mountBoundFormField(
+        binding,
+        schema,
+        () => changes++,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        'en',
+        true
+    );
+    test.after(() => control.destroy());
+    const form = window.document.createElement('form');
+    form.addEventListener('submit', () => assert.fail('Unexpected submit'));
+    form.append(control.node);
+    window.document.body.append(form);
+    const actions = () => [...control.node.querySelectorAll('button')];
+    const add = actions().find(
+        (button) => button.textContent === 'Choose collaborator'
+    );
+    const remove = actions().find(
+        (button) =>
+            button.getAttribute('aria-label') ===
+            'Remove collaborator Retired C'
+    );
+    const search = control.node.querySelector(
+        'input[type="search"]'
+    ) as HTMLInputElement | null;
+    assert.ok(add && remove && search);
+    assert.equal(add.hidden, true);
+    assert.equal(control.node.querySelector('li')?.textContent, 'Retired C');
+    remove.click();
+    assert.equal(binding.getSnapshot().value, null);
+    assert.equal(window.document.activeElement, add);
+    assert.equal(add.hidden, false);
+    add.click();
+    const offered = () =>
+        actions().filter((button) =>
+            button.closest('.starter-collaborator-options')
+        );
+    assert.deepEqual(
+        offered().map((button) => button.textContent),
+        ['Allowed A · a@example.invalid', 'Allowed B · b@example.invalid']
+    );
+    search.dispatchEvent(
+        new window.KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+        })
+    );
+    assert.equal(binding.getSnapshot().value, null);
+    assert.equal(window.document.activeElement, add);
+    assert.equal(add.getAttribute('aria-expanded'), 'false');
+    add.click();
+    search.value = first.email;
+    search.dispatchEvent(new window.Event('input', { bubbles: true }));
+    const [choice] = offered();
+    assert.equal(offered().length, 1);
+    assert.ok(choice);
+    choice.click();
+    assert.equal(changes, 2);
+    assert.deepEqual(owner.controller.getState().draft, {
+        data: { [id]: first, fld_title: 'Keep draft' },
+        dirtyFieldIds: [id],
+    });
+    remove.click();
+    choice.click();
+    assert.equal(changes, 2);
+});
+
 it('adds only a current offered collaborator through the existing root Form binding', async (test) => {
     const { window, mountBoundFormField } = await environment(test);
     const id = 'fld_people';

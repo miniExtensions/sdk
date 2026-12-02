@@ -293,9 +293,51 @@ async function exercise(browser, mode) {
                     hasText: 'Please correct the following fields:',
                 });
                 await summary.waitFor();
-                await summary
-                    .getByRole('link', { name: 'Approved', exact: true })
-                    .click();
+                const link = summary.getByRole('link', {
+                    name: 'Approved',
+                    exact: true,
+                });
+                await link.evaluate((anchor) => {
+                    const events = [];
+                    window.checkboxProof.summaryEvents = events;
+                    anchor.addEventListener('focus', (event) =>
+                        events.push({
+                            type: event.type,
+                            trusted: event.isTrusted,
+                        })
+                    );
+                    anchor.addEventListener('keydown', (event) =>
+                        events.push({
+                            type: event.type,
+                            key: event.key,
+                            trusted: event.isTrusted,
+                        })
+                    );
+                    anchor.addEventListener('click', (event) =>
+                        events.push({
+                            type: event.type,
+                            detail: event.detail,
+                            trusted: event.isTrusted,
+                            defaultPrevented: event.defaultPrevented,
+                        })
+                    );
+                });
+                for (let step = 0; step < 16; step++) {
+                    await page.keyboard.press('Tab');
+                    if (
+                        await link.evaluate(
+                            (anchor) => anchor === document.activeElement
+                        )
+                    )
+                        break;
+                }
+                assert.equal(
+                    await link.evaluate(
+                        (anchor) => anchor === document.activeElement
+                    ),
+                    true
+                );
+                await page.keyboard.press('Enter');
                 assert.equal(
                     await state.evaluate(
                         (control) => control === document.activeElement
@@ -303,13 +345,42 @@ async function exercise(browser, mode) {
                     true
                 );
                 await read(false);
-                await state.click();
+                assert.equal(await adjacent.isVisible(), false);
+                assert.equal(await summary.isVisible(), true);
+                assert.equal(page.url(), url);
+                const afterSummary = await page.evaluate(
+                    () => window.checkboxProof
+                );
+                assert.deepEqual(afterSummary.summaryEvents, [
+                    { type: 'focus', trusted: true },
+                    { type: 'keydown', key: 'Enter', trusted: true },
+                    {
+                        type: 'click',
+                        detail: 0,
+                        trusted: true,
+                        defaultPrevented: true,
+                    },
+                ]);
+                assert.deepEqual(afterSummary.checkboxClicks, []);
+                assert.deepEqual(afterSummary.formSubmits, []);
+                assert.deepEqual(afterSummary.saves, []);
+                assert.deepEqual(afterSummary.routes, [
+                    'fetchExtensionForEndUser',
+                ]);
+                await page.keyboard.press('Space');
                 await read(true);
                 await next.click();
                 await adjacent.waitFor();
                 assert.equal(await summary.count(), 0);
                 observations.push({
                     focusedFromSummary: true,
+                    afterSummary: {
+                        routes: afterSummary.routes,
+                        submits: afterSummary.formSubmits,
+                        activeName: 'Disabled',
+                        pressed: false,
+                        onApprovalPage: true,
+                    },
                     reachedDetails: true,
                 });
             } else if (mode !== 'fallback-caption') {
@@ -382,7 +453,7 @@ async function exercise(browser, mode) {
                 before.checkboxClicks,
                 Array(mode === 'required-navigation' ? 1 : 2).fill({
                     trusted: true,
-                    detail: 1,
+                    detail: mode === 'required-navigation' ? 0 : 1,
                     tag: 'BUTTON',
                     type: 'button',
                 })

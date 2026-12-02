@@ -1,4 +1,4 @@
-// Verify the shipped starter Grid Button with hermetic trusted Chromium input.
+// Verify the shipped starter Grid links with hermetic trusted Chromium input.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { checkedKit } from './check-portal-view-loss-ci.mjs';
 import { portalRecipeFixtures } from './portal-recipe-checks.mjs';
+import { checkStarterGridPhone } from './starter-grid-phone-browser-checks.mjs';
 
 const env = process.env;
 const [proofPath, outputPath] = process.argv.slice(2);
@@ -440,6 +441,7 @@ const report = {
     starterSha256: hash(assets.get('/starter/main.js').body),
     cases: [],
 };
+const phoneReport = { ...report, cases: [] };
 const browser = await chromium.launch({
     executablePath: env.SDK_NATIVE_CHROMIUM,
     headless: true,
@@ -448,8 +450,14 @@ const browser = await chromium.launch({
 });
 try {
     report.chromium = browser.version();
+    phoneReport.chromium = report.chromium;
     for (const example of cases)
         report.cases.push(await exercise(browser, example));
+    await checkStarterGridPhone(
+        browser,
+        { origin, api, assets },
+        phoneReport.cases
+    );
 } finally {
     await browser.close();
     report.browserClosed = !browser.isConnected();
@@ -458,7 +466,16 @@ try {
         JSON.stringify(report, null, 2) + '\n',
         { flag: 'wx' }
     );
+    phoneReport.browserClosed = report.browserClosed;
+    writeFileSync(
+        join(output, 'phone-result.json'),
+        JSON.stringify(phoneReport, null, 2) + '\n',
+        { flag: 'wx' }
+    );
 }
 console.log(
     `Installed physical Portal Grid Button: ${report.cases.length} Chromium cases passed.`
+);
+console.log(
+    `Installed read-only Portal Grid Phone: ${phoneReport.cases.length} Chromium cases passed.`
 );

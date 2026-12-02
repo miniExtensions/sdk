@@ -485,6 +485,95 @@ async function checkResponsiveReadOnlyGrid(mount) {
     }
 }
 
+async function checkResponsiveReadOnlyPhone(mount) {
+    const portal = readOnlyPagingPortal('grid', 'fr');
+    portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig.onMobileShowRecordsAs =
+        'list';
+    const details =
+        portal.payload.linkedRecordFieldIdToDetailFields.fld_children;
+    const phoneDetail = details[1];
+    Object.assign(phoneDetail, { fieldName: 'Phone', titleOverride: 'Phone' });
+    const maskedField = 'fld_private_phone';
+    details.push({
+        ...phoneDetail,
+        fieldId: maskedField,
+        fieldName: 'Private phone',
+        titleOverride: 'Private phone',
+        fieldIsInEditingChildForm: true,
+        childFormField: {
+            idOrName: { type: 'id', id: maskedField },
+            config: { type: 'phoneNumber', config: { obscurePassword: true } },
+        },
+    });
+    const literal = '+233 20 123 4567';
+    const protectedPhone = '+233 20 7788990';
+    const rows = page([
+        record('rec_phone', 'Present', literal),
+        record('rec_empty_phone', 'Empty', null),
+    ]);
+    const table = rows.tableIdsToLinkedTableStates.tbl_children;
+    const phoneSchema = table.airtableFields[1];
+    Object.assign(phoneSchema, {
+        name: 'Phone',
+        isComputed: false,
+        config: { type: 'phoneNumber', options: null },
+    });
+    table.airtableFields.push({
+        ...phoneSchema,
+        id: maskedField,
+        name: 'Private phone',
+    });
+    for (const item of Object.values(table.recordIdsToAirtableRecords))
+        item.fields[maskedField] = protectedPhone;
+    const h = await mount({ portal, handlers: { list: () => rows } });
+    try {
+        const root = h.view.node;
+        const resize = (width) =>
+            h.window.happyDOM.setViewport({ width, height: 780 });
+        resize(500);
+        await h.click('Load records');
+        for (const width of [500, 1000, 500]) {
+            const isList = width === 500;
+            const rowSelector = isList
+                ? '[data-portal-record-list] > li'
+                : 'table tbody > tr';
+            resize(width);
+            await waitFor(
+                () => root.querySelectorAll(rowSelector).length === 2
+            );
+            const cells = [...root.querySelectorAll(rowSelector)].map((row) =>
+                isList
+                    ? ['fld_quantity', maskedField].map(
+                          (id) =>
+                              row.querySelector(`[data-field-id="${id}"] dd`)
+                                  ?.textContent
+                      )
+                    : [row.cells[1].textContent, row.cells[2].textContent]
+            );
+            assert.deepEqual(cells, [
+                [literal, '••••••••'],
+                [isList ? '' : 'Pas de Valeur', '••••••••'],
+            ]);
+            assert.deepEqual(
+                [...root.querySelectorAll('a[href^="tel:"]')].map((link) =>
+                    link.getAttribute('href')
+                ),
+                isList ? [] : [`tel:${literal}`]
+            );
+            assert.doesNotMatch(root.textContent, /7788990/);
+        }
+        assert.deepEqual(
+            h.calls.map(({ operation }) => operation),
+            ['list']
+        );
+        assert.deepEqual(h.handoffs, []);
+        assert.deepEqual(h.failures, []);
+        assert.deepEqual(h.networkAttempts, []);
+    } finally {
+        await h.dispose();
+    }
+}
+
 async function checkTerminalEmptyOwnership(mount) {
     const custom = '  <strong>Nothing assigned yet</strong>  ';
     const olderCursor = 'opaque:/old?token=next+page==';
@@ -3544,6 +3633,7 @@ export async function checkBrowserPortalExample({
                 await checkTerminalEmptyPages(mount);
                 await checkTerminalEmptyOwnership(mount);
                 await checkResponsiveReadOnlyGrid(mount);
+                await checkResponsiveReadOnlyPhone(mount);
             }
         );
 

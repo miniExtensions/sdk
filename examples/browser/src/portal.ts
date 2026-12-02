@@ -282,6 +282,26 @@ const emptyRecordsLabels = {
 
 const websiteLinkClass = 'portal-grid-website-link';
 const gridButtonLinkClass = 'portal-grid-physical-button-link';
+const gridPhoneLinkClass = 'portal-grid-readonly-phone-link';
+
+// Native no_values_text('value') labels for the starter's read-only Phone cell.
+const emptyPhoneLabels = {
+    en: 'No Value',
+    es: 'Sin Valor',
+    fr: 'Pas de Valeur',
+    vi: 'Không có Giá trị',
+    nl: 'Geen Waarde',
+    de: 'Keine Wert',
+    ja: 'いいえ値',
+    ko: '아니요 값',
+    pt: 'Sem Valor',
+    cs: 'Žádná hodnota',
+    he: 'אין ערך',
+    it: 'Nessun Valore',
+    ka: 'არცერთი მნიშვნელობა',
+    'zh-Hans': '没有值',
+    ca: 'Sense Valor',
+} satisfies Record<PortalLoadedResult['language'], string>;
 
 const gridButtonTarget = (
     config: RuntimeLinkedRecordDetailField['miniExtConfig']
@@ -1173,7 +1193,7 @@ export const createPortalView = (options: {
     let rowOpeners = new Map<string, PortalFormOpener>();
     const revokeRecordLinks = (): void => {
         for (const link of results.querySelectorAll<HTMLAnchorElement>(
-            `a.${websiteLinkClass}[href], a.${gridButtonLinkClass}[href]`
+            `a.${websiteLinkClass}[href], a.${gridButtonLinkClass}[href], a.${gridPhoneLinkClass}[href]`
         )) {
             link.removeAttribute('href');
             link.inert = true;
@@ -2632,17 +2652,78 @@ export const createPortalView = (options: {
                 const writableRating =
                     canInlineEdit &&
                     recordField.config.type === AirtableFieldType.RATING;
+                const readOnlyPhone =
+                    isReadOnlyGrid &&
+                    recordField.isComputed === false &&
+                    recordField.config.type === AirtableFieldType.PHONE_NUMBER;
                 const { cell, selectRating } = portalSummaryCell(
                     portalCellSummary(
                         column.displayConfig,
                         (websiteCaption, isPresentationCurrent) => {
                             const config = recordField.config;
                             if (
-                                writableRating &&
+                                (writableRating || readOnlyPhone) &&
                                 hasMaskedValuePolicy(column.miniExtConfig)
                             )
                                 return '••••••••';
                             const value = record.fields[column.fieldId];
+                            if (readOnlyPhone && recordList === null) {
+                                if (value == null || value === '')
+                                    return Object.hasOwn(
+                                        emptyPhoneLabels,
+                                        page.language
+                                    )
+                                        ? emptyPhoneLabels[page.language]
+                                        : emptyPhoneLabels.en;
+                                if (typeof value !== 'string')
+                                    return 'Value unavailable';
+                                if (
+                                    renderedCollection === null ||
+                                    readRequired ||
+                                    needsRefresh
+                                )
+                                    return value;
+                                const href = `tel:${value}`;
+                                const link = element(
+                                    'a',
+                                    value,
+                                    gridPhoneLinkClass
+                                );
+                                link.setAttribute('href', href);
+                                link.target = '_blank';
+                                link.rel = 'noreferrer';
+                                const activate = (event: Event) => {
+                                    event.stopPropagation();
+                                    try {
+                                        if (
+                                            rowIsCurrent() &&
+                                            row.contains(link) &&
+                                            !readRequired &&
+                                            !needsRefresh &&
+                                            link.getAttribute('href') ===
+                                                href &&
+                                            isPresentationCurrent() &&
+                                            !hasMaskedValuePolicy(
+                                                column.miniExtConfig
+                                            ) &&
+                                            record.fields[column.fieldId] ===
+                                                value
+                                        )
+                                            return;
+                                    } catch {
+                                        // An invalid presentation cannot navigate.
+                                    }
+                                    link.removeAttribute('href');
+                                    event.preventDefault();
+                                };
+                                for (const type of [
+                                    'click',
+                                    'auxclick',
+                                    'contextmenu',
+                                ])
+                                    link.addEventListener(type, activate);
+                                return link;
+                            }
                             if (writableRating) {
                                 const rating =
                                     recordField.isComputed === false &&

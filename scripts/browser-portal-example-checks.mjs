@@ -191,17 +191,30 @@ async function checkTerminalEmptyPages(mount) {
 
 async function checkResponsiveReadOnlyGrid(mount) {
     const portal = readOnlyPagingPortal('grid', 'en', 'Nothing assigned yet');
-    portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig.onMobileShowRecordsAs =
-        'list';
+    const config = portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig;
+    config.onMobileShowRecordsAs = 'list';
+    config.showHideFieldsButton = true;
     const details =
         portal.payload.linkedRecordFieldIdToDetailFields.fld_children;
-    details.push({
-        ...details[1],
-        fieldId: 'fld_hidden',
-        fieldName: 'Hidden detail',
-        titleOverride: 'Hidden detail',
-        isHidden: true,
-    });
+    const [primary, detail] = details;
+    detail.titleOverride = '   ';
+    detail.fieldName = 'Stale field-name decoy';
+    details.push(
+        {
+            ...detail,
+            fieldId: 'fld_hidden',
+            fieldName: 'Hidden detail',
+            titleOverride: 'Hidden detail',
+            isHidden: true,
+        },
+        {
+            ...detail,
+            fieldId: 'fld_no_caption',
+            fieldName: 'Unlabelled detail',
+            titleOverride: 'Label suppressed',
+            miniExtConfig: { showTitle: false },
+        }
+    );
     const cursor = 'opaque:/next?token=keep+this==';
     const first = page(
         [
@@ -213,14 +226,18 @@ async function checkResponsiveReadOnlyGrid(mount) {
     );
     const table = first.tableIdsToLinkedTableStates.tbl_children;
     table.airtableFields[1].config = { type: 'singleLineText' };
-    table.airtableFields.push({
-        ...table.airtableFields[1],
-        id: 'fld_hidden',
-        name: 'Hidden detail',
-    });
+    for (const { fieldId, fieldName } of details.slice(2))
+        table.airtableFields.push({
+            ...table.airtableFields[1],
+            id: fieldId,
+            name: fieldName,
+        });
+    table.recordIdsToAirtableRecords.rec_b.fields.fld_no_caption =
+        'Unlabelled value';
     Object.assign(table.recordIdsToAirtableRecords.rec_a.fields, {
         Quantity: 'Field-name decoy',
         fld_hidden: 'Hidden value decoy',
+        Title: 'Field-name title decoy',
     });
     table.recordIdsToAirtableRecords.rec_excluded = record(
         'rec_excluded',
@@ -257,14 +274,27 @@ async function checkResponsiveReadOnlyGrid(mount) {
                         ?.textContent,
                     item.querySelector('dl > [data-field-id="fld_quantity"] dd')
                         ?.textContent,
+                    item.querySelector(
+                        'dl > [data-field-id="fld_no_caption"] dt'
+                    )?.hidden,
+                    item.querySelector(
+                        'dl > [data-field-id="fld_no_caption"] dd'
+                    )?.textContent,
                 ]),
                 [
-                    ['Accepted B', 'Count', 'Accepted detail B'],
-                    ['Accepted A', 'Count', ''],
+                    [
+                        'Accepted B',
+                        'Quantity',
+                        'Accepted detail B',
+                        true,
+                        'Unlabelled value',
+                    ],
+                    ['Accepted A', 'Quantity', '', true, ''],
                 ]
             );
             assert.doesNotMatch(list.textContent, /decoy|Hidden detail/);
             assert.deepEqual(rowIds(root), []);
+            assert.equal(buttons(root, 'Hide Columns').length, 0);
         };
         resize(639);
         await h.click('Load records');
@@ -273,6 +303,20 @@ async function checkResponsiveReadOnlyGrid(mount) {
         await waitFor(() => rowIds(root).length === 2);
         assert.deepEqual(rowIds(root), ids);
         assert.equal(root.querySelector(listSelector), null);
+        button(root, 'Hide Columns').click();
+        const chooser = root.querySelector('dialog[open]');
+        assert(chooser);
+        const hiddenInGrid = chooser.querySelector(
+            '[role="switch"][aria-label="Label suppressed"]'
+        );
+        assert(hiddenInGrid);
+        hiddenInGrid.click();
+        assert.equal(hiddenInGrid.getAttribute('aria-checked'), 'false');
+        assert.doesNotMatch(
+            root.querySelector('table').textContent,
+            /Unlabelled value/
+        );
+        button(chooser, 'Close').click();
         assert.equal(h.calls.length, 1);
 
         next.click();
@@ -316,6 +360,82 @@ async function checkResponsiveReadOnlyGrid(mount) {
         assert.deepEqual(h.networkAttempts, []);
     } finally {
         await h.dispose();
+    }
+
+    for (const primaryMode of [
+        'absent detail',
+        'hidden detail',
+        'ambiguous details',
+        'ambiguous schemas',
+        'duplicate schema ID',
+        'unreturned schema',
+        'configured field',
+        'unreturned configured field',
+    ]) {
+        const configured = structuredClone(portal);
+        const returned = structuredClone(first);
+        returned.airtableOffset = null;
+        const schema = returned.tableIdsToLinkedTableStates.tbl_children;
+        const returnedDetails = returned.customViewDetailFields.fld_children;
+        returnedDetails.shift();
+        if (primaryMode === 'hidden detail')
+            returnedDetails.push({ ...primary, isHidden: true });
+        else if (primaryMode === 'ambiguous details')
+            returnedDetails.push(primary, { ...primary, isHidden: true });
+        else if (primaryMode === 'ambiguous schemas')
+            schema.airtableFields[1].isPrimaryField = true;
+        else if (primaryMode === 'duplicate schema ID')
+            schema.airtableFields.push({
+                ...schema.airtableFields[0],
+                isPrimaryField: false,
+            });
+        else if (primaryMode === 'unreturned schema')
+            schema.airtableFields.shift();
+        else if (
+            primaryMode === 'configured field' ||
+            primaryMode === 'unreturned configured field'
+        )
+            configured.payload.fieldIdsToSchemas.fld_children.miniExtConfig.customPrimaryField =
+                primaryMode === 'configured field'
+                    ? 'fld_quantity'
+                    : 'fld_missing';
+        const h = await mount({
+            portal: configured,
+            handlers: { list: () => returned },
+        });
+        try {
+            h.window.happyDOM.setViewport({ width: 639, height: 780 });
+            await h.click('Load records');
+            const list = h.view.node.querySelector(
+                'ul[data-portal-record-list]'
+            );
+            assert(list, primaryMode);
+            assert.equal(list.children.length, 2, primaryMode);
+            assert.deepEqual(
+                [...list.querySelectorAll('p[data-portal-record-title]')]
+                    .map((title) => [title.dataset.fieldId, title.textContent])
+                    .filter(([, text]) => text !== ''),
+                primaryMode === 'absent detail'
+                    ? [
+                          ['fld_title', 'Accepted B'],
+                          ['fld_title', 'Accepted A'],
+                      ]
+                    : primaryMode === 'configured field'
+                      ? [['fld_quantity', 'Accepted detail B']]
+                      : [],
+                primaryMode
+            );
+            assert.doesNotMatch(list.textContent, /decoy/, primaryMode);
+            assert.deepEqual(
+                h.calls.map(({ operation }) => operation),
+                ['list']
+            );
+            assert.deepEqual(h.handoffs, []);
+            assert.deepEqual(h.failures, []);
+            assert.deepEqual(h.networkAttempts, []);
+        } finally {
+            await h.dispose();
+        }
     }
 }
 
@@ -2633,6 +2753,177 @@ export async function checkBrowserPortalExample({
                         assert.deepEqual({ portal, loaded }, untouched);
                     }
                     await h.dispose();
+                }
+            }
+        );
+
+        await check(
+            'read-only Grid column preferences repaint only the accepted view',
+            async () => {
+                const portal = editablePortal();
+                const config =
+                    portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig;
+                config.disableInlineEdit = true;
+                config.showHideFieldsButton = true;
+                const accepted = page([
+                    record('rec_B', 'Accepted B', 'Accepted detail B'),
+                    record('rec_A', 'Accepted A', ''),
+                ]);
+                const fields =
+                    accepted.tableIdsToLinkedTableStates.tbl_children
+                        .airtableFields;
+                fields[0].isPrimaryField = true;
+                fields[1].config = { type: 'singleLineText', options: null };
+                const details =
+                    portal.payload.linkedRecordFieldIdToDetailFields
+                        .fld_children;
+                details.find(
+                    (field) => field.fieldId === fields[0].id
+                ).titleOverride = 'Accepted title column';
+                details.find(
+                    (field) => field.fieldId === fields[1].id
+                ).titleOverride = 'Detail';
+                const h = await mount({
+                    portal,
+                    handlers: { list: () => structuredClone(accepted) },
+                });
+                const { node } = h.view;
+                const view = node.querySelectorAll('select')[1];
+                const headers = () =>
+                    [...node.querySelectorAll('th')].map(
+                        (cell) => cell.textContent
+                    );
+                const full = ['Accepted title column', 'Detail', 'Actions'];
+                const compact = ['Accepted title column', 'Actions'];
+                await h.click('Load records');
+                assert.deepEqual(headers(), full);
+                const opener = button(node, 'Hide Columns');
+                opener.click();
+                const dialog = node.querySelector('dialog[open]');
+                assert(dialog);
+                assert.equal(dialog.getAttribute('aria-label'), 'Hide Columns');
+                const switches = [
+                    ...dialog.querySelectorAll('[role="switch"]'),
+                ];
+                assert.deepEqual(
+                    switches.map((choice) => choice.getAttribute('aria-label')),
+                    ['Detail']
+                );
+                const [detail] = switches;
+                assert.equal(h.window.document.activeElement === detail, true);
+                detail.click();
+                assert.equal(h.window.document.activeElement === detail, true);
+                assert.equal(detail.getAttribute('aria-checked'), 'false');
+                assert.deepEqual(headers(), compact);
+                dialog.dispatchEvent(
+                    new h.window.Event('cancel', { cancelable: true })
+                );
+                assert.equal(h.window.document.activeElement === opener, true);
+                assert.equal(dialog.open, false);
+                opener.click();
+                view.value = 'view_other';
+                change(h.window, view);
+                assert.equal(opener.isConnected, false);
+                assert.equal(dialog.isConnected, false);
+                await h.click('Load records');
+                assert.deepEqual(headers(), full);
+                const replacement = button(node, 'Hide Columns');
+                replacement.focus();
+                detail.click();
+                button(dialog, 'Close').click();
+                assert.equal(
+                    h.window.document.activeElement === replacement,
+                    true
+                );
+                assert.deepEqual(headers(), full);
+                view.value = 'view_example';
+                change(h.window, view);
+                await h.click('Load records');
+                assert.deepEqual(headers(), compact);
+                button(node, 'Hide Columns').click();
+                const currentDialog = node.querySelector('dialog[open]');
+                currentDialog.querySelector('[role="switch"]').click();
+                assert.deepEqual(headers(), full);
+                assert.deepEqual(rowIds(node), ['rec_B', 'rec_A']);
+                assert.deepEqual(
+                    [...node.querySelectorAll('tbody tr')].map(
+                        (row) => row.cells[1].textContent
+                    ),
+                    ['Accepted detail B', '']
+                );
+                assert.deepEqual(
+                    h.calls.map(({ operation, input }) => [
+                        operation,
+                        input.selectedCustomViewId,
+                    ]),
+                    [
+                        ['list', 'view_example'],
+                        ['list', 'view_other'],
+                        ['list', 'view_example'],
+                    ]
+                );
+                assert.deepEqual(h.handoffs, []);
+                assert.deepEqual(h.networkAttempts, []);
+                assert.deepEqual(h.failures, []);
+                await h.dispose();
+
+                for (const primary of [
+                    'missing configured',
+                    'ambiguous physical',
+                    'duplicate descriptor',
+                ]) {
+                    const unavailable = structuredClone(portal);
+                    const data = structuredClone(accepted);
+                    const field =
+                        unavailable.payload.fieldIdsToSchemas.fld_children;
+                    const table = data.tableIdsToLinkedTableStates.tbl_children;
+                    if (primary === 'missing configured')
+                        field.miniExtConfig.customPrimaryField = 'fld_missing';
+                    else if (primary === 'ambiguous physical')
+                        table.airtableFields[1].isPrimaryField = true;
+                    else {
+                        const raw =
+                            unavailable.payload
+                                .linkedRecordFieldIdToDetailFields.fld_children;
+                        raw.push({
+                            ...raw.find(
+                                (detail) => detail.fieldId === fields[0].id
+                            ),
+                            isHidden: true,
+                        });
+                    }
+                    const unavailableGrid = await mount({
+                        portal: unavailable,
+                        handlers: { list: () => data },
+                    });
+                    const root = unavailableGrid.view.node;
+                    await unavailableGrid.click('Load records');
+                    assert.deepEqual(rowIds(root), ['rec_B', 'rec_A'], primary);
+                    assert.deepEqual(
+                        [...root.querySelectorAll('th')].map(
+                            (header) => header.textContent
+                        ),
+                        primary === 'duplicate descriptor'
+                            ? ['Detail', 'Actions']
+                            : full,
+                        primary
+                    );
+                    assert.equal(
+                        buttons(root, 'Hide Columns').length,
+                        0,
+                        primary
+                    );
+                    assert.equal(
+                        unavailableGrid.window.localStorage.length,
+                        0,
+                        primary
+                    );
+                    assert.deepEqual(
+                        unavailableGrid.calls.map(({ operation }) => operation),
+                        ['list']
+                    );
+                    assert.deepEqual(unavailableGrid.failures, []);
+                    await unavailableGrid.dispose();
                 }
             }
         );

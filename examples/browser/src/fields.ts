@@ -1584,17 +1584,28 @@ const rootPercentOptions = (schema: RuntimeFieldSchema) => {
         fieldType !== AirtableFieldType.PERCENT ||
         airtableField.config.type !== AirtableFieldType.PERCENT ||
         airtableField.isComputed !== false ||
-        miniExtConfig?.readOnly === true ||
-        hasMaskedValuePolicy(miniExtConfig)
+        hasMaskedValuePolicy(miniExtConfig) ||
+        (miniExtConfig != null &&
+            'readOnly' in miniExtConfig &&
+            miniExtConfig.readOnly === true)
     )
         return null;
     return {
         config: airtableField.config,
         policy: {
-            numberSeparator: miniExtConfig?.numberSeparator,
-            allowNegativeNumbers: miniExtConfig?.allowNegativeNumbers,
+            numberSeparator:
+                miniExtConfig != null && 'numberSeparator' in miniExtConfig
+                    ? miniExtConfig.numberSeparator
+                    : undefined,
+            allowNegativeNumbers:
+                miniExtConfig != null && 'allowNegativeNumbers' in miniExtConfig
+                    ? miniExtConfig.allowNegativeNumbers
+                    : undefined,
         },
-        showThousandsSeparator: miniExtConfig?.showThousandsSeparator === true,
+        showThousandsSeparator:
+            miniExtConfig != null &&
+            'showThousandsSeparator' in miniExtConfig &&
+            miniExtConfig.showThousandsSeparator === true,
     };
 };
 

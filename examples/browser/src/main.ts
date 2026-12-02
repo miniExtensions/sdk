@@ -71,6 +71,7 @@ import {
     canPresentFieldValidation,
     type FieldControl,
 } from './fields.js';
+import { createFormDescription } from './formDescription.js';
 import { flatChoiceConditionRecord } from './choiceAvailability.js';
 import { hasMaskedValuePolicy } from './privacy.js';
 import {
@@ -1395,7 +1396,8 @@ const renderForm = (page: FormLoadedResult): void => {
         recordTitle.title = opening.recordTitle;
         card.append(recordTitle);
     }
-    card.append(element('h2', page.payload.extensionName ?? 'Custom Form'));
+    const heading = element('h2', page.payload.extensionName ?? 'Custom Form');
+    card.append(heading);
     const navigationSlot = adjacentEdit == null ? null : element('div');
     if (navigationSlot) card.append(navigationSlot);
     const currentBack = () =>
@@ -2090,9 +2092,59 @@ const renderForm = (page: FormLoadedResult): void => {
     let fieldVisibility: Readonly<Record<string, FormFieldVisibility>> = {};
     const ownsAddressReads = (): boolean =>
         ownsLinkedFilters() && !screenNode.inert && !fields.inert;
+    const directRootForm =
+        !page.payload.hasParentExtension &&
+        context.type === 'direct-url' &&
+        visitor.root === null &&
+        visitor.formParentScope === null;
+    const headerDescription =
+        directRootForm && page.payload.formRecord.type === 'create'
+            ? createFormDescription(
+                  page.language,
+                  () => {
+                      if (formRetired || !ownsLinkedRender()) return null;
+                      const config = settings(page.payload.publicFields);
+                      const fieldId = config.formHeaderDescriptionField;
+                      if (
+                          config.enableFormDescription !== true ||
+                          config.formHeaderDescriptionType !==
+                              'airtableField' ||
+                          typeof fieldId !== 'string' ||
+                          fieldVisibility[fieldId]?.type !== 'visible' ||
+                          !Object.hasOwn(
+                              page.payload.fieldIdsToSchemas,
+                              fieldId
+                          )
+                      )
+                          return null;
+                      const schema = page.payload.fieldIdsToSchemas[fieldId];
+                      if (
+                          schema?.airtableField.id !== fieldId ||
+                          schema.fieldType !==
+                              schema.airtableField.config.type ||
+                          hasMaskedValuePolicy(schema.miniExtConfig)
+                      )
+                          return null;
+                      return {
+                          truncate: config.truncateDescription === true,
+                          field: {
+                              status: 'resolved',
+                              field: schema.airtableField,
+                              value: drafts.read(draft, fieldId),
+                          },
+                      };
+                  },
+                  () => !formRetired && ownsAddressReads()
+              )
+            : null;
+    if (headerDescription != null) {
+        heading.after(headerDescription.node);
+        formControlDisposers.push(headerDescription.destroy);
+    }
     let focusOpening =
         outerPanel != null && opening?.arrivedFromAdjacent !== true;
     updateFormActivity = () => {
+        headerDescription?.refresh();
         if (focusOpening && outerPanel?.focusClose()) focusOpening = false;
         observeReviewConfiguration();
         for (const [fieldId, control] of controls) {
@@ -2129,11 +2181,6 @@ const renderForm = (page: FormLoadedResult): void => {
         updateValidationPresentation();
         updateRecoveryReferences();
     };
-    const directRootForm =
-        !page.payload.hasParentExtension &&
-        context.type === 'direct-url' &&
-        visitor.root === null &&
-        visitor.formParentScope === null;
     const ownerWindow = card.ownerDocument.defaultView;
     if (
         directRootForm &&

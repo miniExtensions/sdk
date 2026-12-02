@@ -363,6 +363,12 @@ export {
     type FormPresentationIdentity,
 } from './header.js';
 export { sanitizeQuillHTML } from '../react/html/sanitizeHTML.js';
+export {
+    collapsedFormDescriptionHeight,
+    createFormDescriptionClipping,
+    formDescriptionLabels,
+    measureFormDescriptionOverflow,
+} from './headerDescription.js';
 
 export {
     compileSelectConditions,

@@ -47,6 +47,20 @@ h3 {
     margin-bottom: 20px;
     box-shadow: 0 3px 12px #19294205;
 }
+.starter-form-description {
+    margin-bottom: 16px;
+}
+.starter-form-description-content {
+    display: flow-root;
+    line-height: 1.42;
+    overflow-wrap: anywhere;
+}
+.starter-form-description-content p {
+    margin: 0;
+}
+.starter-form-description > button {
+    margin-top: 8px;
+}
 .connection-grid,
 .fields {
     display: grid;

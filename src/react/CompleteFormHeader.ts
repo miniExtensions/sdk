@@ -6,6 +6,7 @@ import {
     type FormDisplaySource,
     type FormPresentationIdentity,
 } from '../forms/header.js';
+import { formDescriptionLabels } from '../forms/headerDescription.js';
 import type { RuntimeLanguage } from '../runtime/types.js';
 import {
     CompleteQuillHTMLRenderer,
@@ -38,27 +39,10 @@ export type FormHeaderLabels = {
     readMore: string;
     showLess: string;
 };
-const disclosureLabels: Record<RuntimeLanguage, [string, string]> = {
-    en: ['Read more', 'Show less'],
-    es: ['Leer más', 'Mostrar menos'],
-    fr: ['Lire la suite', 'Afficher moins'],
-    vi: ['Đọc thêm', 'Hiển thị ít hơn'],
-    nl: ['Lees meer', 'Minder weergeven'],
-    de: ['Mehr lesen', 'Weniger anzeigen'],
-    ja: ['続きを読む', 'もっと少なく表示'],
-    ko: ['더 읽기', '덜 보이기'],
-    pt: ['Leia mais', 'Mostrar menos'],
-    cs: ['Číst více', 'Zobrazit méně'],
-    he: ['קרא עוד', 'הצג פחות'],
-    it: ['Leggi di più', 'Mostra meno'],
-    ka: ['მეტის წაკითხვა', 'ნაკლები ჩვენება'],
-    'zh-Hans': ['阅读更多', '显示较少'],
-    ca: ['Llegeix més', 'Mostra menys'],
-};
 export function formHeaderLabels(
     language: RuntimeLanguage = 'en'
 ): FormHeaderLabels {
-    const [readMore, showLess] = disclosureLabels[language];
+    const [readMore, showLess] = formDescriptionLabels(language);
     return {
         addLogo: 'Add logo',
         title: 'Form title',

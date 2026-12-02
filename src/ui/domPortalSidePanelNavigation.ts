@@ -157,6 +157,7 @@ export function createDOMPortalSidePanelNavigation({
             if (!stable)
                 focus.placed(
                     identity,
+                    frame.sourceExtensionSessionId,
                     frame.sourceRecordId,
                     frame.previousRecordId,
                     frame.nextRecordId,

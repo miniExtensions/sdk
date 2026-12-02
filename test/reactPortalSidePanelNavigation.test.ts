@@ -225,6 +225,110 @@ for (const outcome of ['opened', 'rejected', 'focus moved'] as const)
         fixture.unchangedEffects();
     });
 
+const targetPublications = {
+    equivalent: {},
+    'different target record': { sourceRecordId: 'D' },
+    'different reverse neighbor': { previousRecordId: 'A' },
+    'different forward neighbor': { nextRecordId: 'D' },
+    'different target session': { sourceExtensionSessionId: 'newSessionC' },
+    'user focus moved': {},
+    'toolbar unmounted': {},
+} satisfies Record<string, Partial<PortalSidePanelNavigationFrame>>;
+
+for (const [scenario, publication] of Object.entries(targetPublications)) {
+    it(`validates a second placement while keyboard focus is pending: ${scenario}`, async (t) => {
+        const fixture = await htmlPresentationFixture(t);
+        const completion = deferred();
+        const opened: string[] = [];
+        const props: PortalSidePanelNavigationProps = {
+            ...defaults,
+            async openAdjacent(request) {
+                opened.push(request.recordId);
+                await completion.promise;
+            },
+        };
+        const render = (frame: PortalSidePanelNavigationFrame) =>
+            fixture.render(h(PortalSidePanelNavigation, { ...props, frame }));
+        await render(middle);
+        const [previous, next] = fixture.container.querySelectorAll('button');
+        assert(previous && next);
+        let focusCount = 0;
+        const focusPrevious = previous.focus.bind(previous);
+        previous.focus = () => {
+            focusCount++;
+            focusPrevious();
+        };
+
+        await act(async () => {
+            next.focus();
+            next.dispatchEvent(
+                new fixture.window.KeyboardEvent('keydown', {
+                    key: 'Enter',
+                    bubbles: true,
+                })
+            );
+            next.dispatchEvent(
+                new fixture.window.MouseEvent('click', {
+                    bubbles: true,
+                    detail: 0,
+                })
+            );
+        });
+        assert.deepEqual(opened, ['C']);
+        const target: PortalSidePanelNavigationFrame = {
+            ownerToken: {},
+            sourceExtensionSessionId: 'sessionC',
+            sourceRecordId: 'C',
+            previousRecordId: 'B',
+            nextRecordId: null,
+        };
+        await render(target);
+        const document = fixture.window.document;
+        assert.equal(focusCount, 0);
+        assert.notEqual(document.activeElement, previous);
+
+        if (scenario === 'user focus moved') {
+            const outside = document.createElement('button');
+            document.body.append(outside);
+            outside.focus();
+            assert.equal(document.activeElement, outside);
+            t.after(() => outside.remove());
+        }
+        if (scenario === 'toolbar unmounted') {
+            await fixture.render(null);
+            assert.equal(previous.isConnected, false);
+            assert.equal(next.isConnected, false);
+        } else {
+            await render({ ...target, ...publication, ownerToken: {} });
+        }
+        // Re-offering the valid placement must never re-arm an invalidated handoff.
+        await render({ ...target, ownerToken: {} });
+        const [acceptedPrevious, acceptedNext] =
+            fixture.container.querySelectorAll('button');
+        assert(acceptedPrevious && acceptedNext);
+        assert.equal(
+            acceptedPrevious === previous,
+            scenario !== 'toolbar unmounted'
+        );
+        assert.equal(acceptedNext === next, scenario !== 'toolbar unmounted');
+        assert.equal(acceptedNext.disabled, true);
+        assert.equal(focusCount, 0);
+        const focusBeforeAcknowledgement = document.activeElement;
+        await act(async () => completion.resolve(true));
+        assert.equal(focusCount, scenario === 'equivalent' ? 1 : 0);
+        assert.equal(
+            document.activeElement,
+            scenario === 'equivalent'
+                ? acceptedPrevious
+                : focusBeforeAcknowledgement
+        );
+        await render({ ...target, ownerToken: {} });
+        assert.equal(focusCount, scenario === 'equivalent' ? 1 : 0);
+        assert.deepEqual(opened, ['C']);
+        fixture.unchangedEffects();
+    });
+}
+
 it('drops a pending key or pointer press when the exact offered target changes', async (t) => {
     const fixture = await htmlPresentationFixture(t);
     const opened: string[] = [];

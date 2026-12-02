@@ -145,7 +145,7 @@ for (const boundary of [false, true])
                 assert.equal(request.signal.aborted, false);
                 const target = frame('C', 'B', boundary ? null : 'D');
                 f.mount(target, refuse, true);
-                f.mount(target, { ...refuse });
+                f.mount({ ...target, ownerToken: {} }, { ...refuse });
             },
         };
         f.mount(middle, host);

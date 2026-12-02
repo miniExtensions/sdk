@@ -83,13 +83,21 @@ export function PortalSidePanelNavigation({
     useCommitEffect(() => {
         focus.placed(
             placement,
+            sourceExtensionSessionId,
             sourceRecordId,
             previous,
             next,
             previousButton.current,
             nextButton.current
         );
-    }, [focus, placement, sourceRecordId, previous, next]);
+    }, [
+        focus,
+        placement,
+        sourceExtensionSessionId,
+        sourceRecordId,
+        previous,
+        next,
+    ]);
 
     if (!token || !sourceExtensionSessionId || !sourceRecordId) return null;
     if (previous === null && next === null) return null;

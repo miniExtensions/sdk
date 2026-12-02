@@ -19,6 +19,7 @@ import {
     AddressAutocompleteConfigurationError,
     formatDateInputValue,
     formatNumberInputCompatibility,
+    isDateInputTimeZone,
     projectLookupValues,
     removeCollaboratorSelection,
     type SelectFieldAvailability,
@@ -821,6 +822,26 @@ const plainCreatedTimeResult = (schema: RuntimeFieldSchema) => {
         result?.type === AirtableFieldType.DATE_TIME
     )
         return result;
+};
+
+const hasDateFormat = (
+    format: { name: unknown; format: unknown } | null | undefined
+): boolean =>
+    typeof format?.name === 'string' &&
+    typeof format.format === 'string' &&
+    format.format.trim() !== '';
+
+const hasCompleteCreatedTimeResult = (
+    result: NonNullable<ReturnType<typeof plainCreatedTimeResult>>
+): boolean => {
+    if (!hasDateFormat(result.options?.dateFormat)) return false;
+    if (result.type === AirtableFieldType.DATE) return true;
+    const { timeFormat, timeZone } = result.options;
+    return (
+        hasDateFormat(timeFormat) &&
+        typeof timeZone === 'string' &&
+        (timeZone === 'client' || isDateInputTimeZone(timeZone))
+    );
 };
 
 type LookupTextItem = { text: string; member: boolean };
@@ -2197,7 +2218,7 @@ export function mountBoundFormField(
             answer.setAttribute('aria-label', field.title);
             if (hasMaskedValuePolicy(field.schema.miniExtConfig)) {
                 answer.textContent = '••••••••';
-            } else {
+            } else if (hasCompleteCreatedTimeResult(result)) {
                 const value = state.value;
                 answer.textContent =
                     typeof value === 'string' && value !== ''
@@ -2207,6 +2228,8 @@ export function mountBoundFormField(
                               language: formLanguage,
                           })
                         : '';
+            } else {
+                answer.textContent = '';
             }
             status.textContent = fieldValidationText(state);
         };

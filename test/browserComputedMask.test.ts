@@ -507,6 +507,8 @@ it('renders only current plain Created Time without changing the bound timestamp
     const { mountBoundFormField } = await environment(test);
     const id = 'fld_created';
     const timestamp = '2024-02-03T12:13:00.000Z';
+    const nextTimestamp = '2025-04-16T12:13:00.000Z';
+    const dateFormat = { name: 'friendly', format: 'LL' } as const;
     const schema = {
         fieldType: 'createdTime',
         airtableField: {
@@ -520,9 +522,7 @@ it('renders only current plain Created Time without changing the bound timestamp
                 options: {
                     result: {
                         type: 'date',
-                        options: {
-                            dateFormat: { name: 'friendly', format: 'LL' },
-                        },
+                        options: { dateFormat },
                     },
                 },
             },
@@ -563,23 +563,25 @@ it('renders only current plain Created Time without changing the bound timestamp
         getSnapshot: () => snapshot,
         setValue: unexpected,
         subscribe(listener) {
-            listeners.add(listener);
             listener(snapshot);
+            listeners.add(listener);
             return () => listeners.delete(listener);
         },
     };
-    const control = mountBoundFormField(
-        binding,
-        schema,
-        unexpected,
-        undefined,
-        unexpected,
-        unexpected,
-        true,
-        undefined,
-        'en',
-        true
-    );
+    const mount = (mountedSchema: RuntimeFieldSchema = schema) =>
+        mountBoundFormField(
+            binding,
+            mountedSchema,
+            unexpected,
+            undefined,
+            unexpected,
+            unexpected,
+            true,
+            undefined,
+            'en',
+            true
+        );
+    const control = mount();
     test.after(() => control.destroy());
     const answer = control.node.querySelector('[role="group"]');
     assert.ok(answer);
@@ -600,7 +602,135 @@ it('renders only current plain Created Time without changing the bound timestamp
         assert.equal(snapshot.revision, initial.revision);
         assert.deepEqual(owner.controller.getState().draft, draft);
     };
-    publish({ value: '2025-04-16T12:13:00.000Z', pending: true });
+    const timeFormat = { name: '24hour', format: 'HH:mm' } as const;
+    const validDateTime = {
+        type: 'dateTime',
+        options: { dateFormat, timeFormat, timeZone: 'utc' },
+    };
+    const incomplete = [
+        ['missing date format', { type: 'date', options: {} }],
+        [
+            'malformed date format',
+            {
+                type: 'date',
+                options: { dateFormat: { ...dateFormat, format: 42 } },
+            },
+        ],
+        [
+            'missing time format',
+            {
+                type: 'dateTime',
+                options: { dateFormat, timeZone: 'utc' },
+            },
+        ],
+        [
+            'missing zone',
+            { type: 'dateTime', options: { dateFormat, timeFormat } },
+        ],
+        [
+            'unknown zone',
+            {
+                type: 'dateTime',
+                options: { dateFormat, timeFormat, timeZone: 'Unknown/Zone' },
+            },
+        ],
+    ] as const;
+    const withResult = (result: unknown) =>
+        ({
+            ...schema,
+            airtableField: {
+                ...schema.airtableField,
+                config: { type: 'createdTime', options: { result } },
+            },
+        }) as RuntimeFieldSchema;
+    await test.test(
+        'incomplete metadata at mount leaves a named blank value',
+        () => {
+            for (const [label, result] of incomplete) {
+                const incompleteSchema = withResult(result);
+                snapshot = {
+                    ...initial,
+                    field: { ...field, schema: incompleteSchema },
+                };
+                const mounted = mount(incompleteSchema);
+                try {
+                    const passive =
+                        mounted.node.querySelector('[role="group"]');
+                    assert.ok(passive, label);
+                    assert.equal(
+                        passive.getAttribute('aria-label'),
+                        'Created',
+                        label
+                    );
+                    assert.equal(passive.textContent, '', label);
+                    assert.equal(
+                        mounted.node.querySelector('input,textarea'),
+                        null,
+                        label
+                    );
+                    assert.equal(mounted.read(), timestamp, label);
+                } finally {
+                    mounted.destroy();
+                    snapshot = initial;
+                }
+            }
+        }
+    );
+    await test.test(
+        'an incomplete same-revision update clears the old text and preserves the new timestamp',
+        () => {
+            for (const [label, result] of incomplete) {
+                const dateTime = result.type === 'dateTime';
+                const readySchema = dateTime
+                    ? withResult(validDateTime)
+                    : schema;
+                const readyField = { ...field, schema: readySchema };
+                const timeSuffix = dateTime ? ' 12:13' : '';
+                publish({ field: readyField });
+                assert.equal(
+                    answer.textContent,
+                    `February 3, 2024${timeSuffix}`,
+                    label
+                );
+                const incompleteField = {
+                    ...field,
+                    schema: withResult(result),
+                };
+                assert.doesNotThrow(
+                    () =>
+                        publish({
+                            field: incompleteField,
+                            value: nextTimestamp,
+                        }),
+                    label
+                );
+                assert.equal(answer.textContent, '', label);
+                assert.equal(control.read(), nextTimestamp, label);
+                publish({
+                    field: {
+                        ...incompleteField,
+                        schema: {
+                            ...incompleteField.schema,
+                            miniExtConfig: { obscurePassword: true },
+                        } as RuntimeFieldSchema,
+                    },
+                    get value() {
+                        return assert.fail(
+                            'Masked timestamps must not be read.'
+                        );
+                    },
+                });
+                assert.equal(answer.textContent, '••••••••', label);
+                publish({ field: readyField, value: nextTimestamp });
+                assert.equal(
+                    answer.textContent,
+                    `April 16, 2025${timeSuffix}`,
+                    label
+                );
+            }
+        }
+    );
+    publish({ value: nextTimestamp, pending: true });
     assert.equal(answer.textContent, 'April 16, 2025');
     assert.equal(control.node.getAttribute('aria-busy'), 'true');
     control.write(timestamp);

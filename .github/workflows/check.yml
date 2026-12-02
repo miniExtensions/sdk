@@ -123,7 +123,7 @@ jobs:
                   SDK_NATIVE_RESULT_DIR: ${{ runner.temp }}/sdk-native-browser-results/starter-sync-source
                   SDK_NATIVE_CHROMIUM: /usr/bin/google-chrome
                   SDK_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-            - name: Qualify installed physical Portal Grid Button in Chromium
+            - name: Qualify installed Portal Grid Button and Phone in Chromium
               timeout-minutes: 3
               run: node scripts/check-starter-grid-button-browser.mjs
               env:

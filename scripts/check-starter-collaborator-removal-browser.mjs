@@ -106,7 +106,7 @@ function fixture(readOnly, initialCount) {
     return loaded;
 }
 
-async function exerciseAddition(page, screen, names, initial) {
+async function exerciseAddition(page, screen, names, initial, trace) {
     const add = screen.getByRole('button', {
         name: 'Add collaborator',
         exact: true,
@@ -123,6 +123,52 @@ async function exerciseAddition(page, screen, names, initial) {
     };
     const target = people[1];
     const matching = options.filter({ hasText: target.email });
+    const removeLabel = `Remove collaborator ${target.name}`;
+    const transferredFocus = initial.length ? removeLabel : 'Add collaborator';
+    const startKeyTrace = () =>
+        page.evaluate(() => {
+            window.removalProof.enterEvents = [];
+        });
+    const endKeyTrace = () =>
+        page.evaluate(() => {
+            const events = window.removalProof.enterEvents;
+            window.removalProof.enterEvents = null;
+            return events.map(({ event, target }) => ({
+                type: event.type,
+                key: event.key,
+                repeat: event.repeat,
+                isTrusted: event.isTrusted,
+                defaultPrevented: event.defaultPrevented,
+                target,
+            }));
+        });
+    const pickerState = async () => {
+        const current = await trace();
+        return {
+            selected: await names.allTextContents(),
+            searchVisible: await search.isVisible(),
+            focus: await page.evaluate(() => {
+                const button = document.activeElement.closest('#screen button');
+                return (
+                    button?.getAttribute('aria-label') ||
+                    button?.textContent.trim() ||
+                    null
+                );
+            }),
+            removeClicks: current.removeClicks,
+            routes: current.routes,
+            submits: current.submits,
+            saves: current.saves,
+        };
+    };
+    const enter = (type, target, repeat = false, defaultPrevented = false) => ({
+        type,
+        key: 'Enter',
+        target,
+        repeat,
+        defaultPrevented,
+        isTrusted: true,
+    });
     assert.equal(await add.count(), 1, 'Writable field has one Add button');
     assert.equal(await add.getAttribute('type'), 'button');
     await page.locator('#logout').focus();
@@ -169,14 +215,44 @@ async function exerciseAddition(page, screen, names, initial) {
     assert.equal(await matching.getAttribute('type'), 'button');
     await page.keyboard.press('Tab');
     assert.equal(await focus(matching), true);
-    await page.keyboard.press('Enter');
+    const optionLabel = await matching.innerText();
+    await startKeyTrace();
+    await page.keyboard.down('Enter');
+    const afterSelection = await pickerState();
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    const afterRepeat = await pickerState();
+    const heldEnter = {
+        afterSelection,
+        afterRepeat,
+        keys: await endKeyTrace(),
+    };
 
     const expected = [...initial, target];
+    const selectedWithoutSaving = {
+        selected: expected.map(({ name }) => name),
+        searchVisible: false,
+        focus: transferredFocus,
+        removeClicks: [],
+        routes: ['fetchExtensionForEndUser'],
+        submits: [],
+        saves: [],
+    };
     assert.deepEqual(
-        await names.allTextContents(),
-        expected.map(({ name }) => name)
+        heldEnter,
+        {
+            afterSelection: selectedWithoutSaving,
+            afterRepeat: selectedWithoutSaving,
+            keys: [
+                enter('keydown', optionLabel),
+                enter('keydown', transferredFocus, true, true),
+                enter('keyup', transferredFocus),
+            ],
+        },
+        'Held Enter must preserve the selected collaborator and transferred focus'
     );
-    assert.equal(await search.isVisible(), false);
+
+    let freshRemove;
     if (initial.length === 0) {
         await add.focus();
         await page.keyboard.press('Enter');
@@ -193,8 +269,45 @@ async function exerciseAddition(page, screen, names, initial) {
             false,
             'All offered people are selected'
         );
+        await startKeyTrace();
+        await page.keyboard.press('Enter');
+        freshRemove = { state: await pickerState(), keys: await endKeyTrace() };
+        assert.deepEqual(freshRemove.keys[0], enter('keydown', removeLabel));
+        assert.deepEqual(
+            freshRemove.state.selected,
+            initial.map(({ name }) => name)
+        );
+        assert.deepEqual(freshRemove.state.removeClicks, [
+            { label: removeLabel, trusted: true },
+        ]);
+        assert.deepEqual(freshRemove.state.routes, [
+            'fetchExtensionForEndUser',
+        ]);
+        assert.deepEqual(freshRemove.state.submits, []);
+        assert.deepEqual(freshRemove.state.saves, []);
+
+        // Restore the actor deliberately before the existing explicit Save.
+        await add.focus();
+        await page.keyboard.press('Enter');
+        assert.equal(await focus(search), true);
+        assert.equal((await query(emailQuery)).length, 1);
+        await page.keyboard.press('Tab');
+        assert.equal(await focus(matching), true);
+        await page.keyboard.press('Enter');
+        assert.deepEqual(
+            await names.allTextContents(),
+            selectedWithoutSaving.selected
+        );
+        assert.equal(await search.isVisible(), false);
     }
-    return { expected, queries: { excludedQuery, nameQuery, emailQuery } };
+    return {
+        expected,
+        evidence: {
+            queries: { excludedQuery, nameQuery, emailQuery },
+            heldEnter,
+            freshRemove,
+        },
+    };
 }
 
 async function exercise(browser, width, mode) {
@@ -282,6 +395,19 @@ async function exercise(browser, width, mode) {
                     node.closest?.(
                         'button[aria-label^="Remove collaborator "]'
                     );
+                const recordEnter = (event) => {
+                    if (
+                        event.key !== 'Enter' ||
+                        !window.removalProof.enterEvents
+                    )
+                        return;
+                    const button = event.target.closest?.('#screen button');
+                    const target =
+                        button?.getAttribute('aria-label') ||
+                        button?.textContent.trim() ||
+                        null;
+                    window.removalProof.enterEvents.push({ event, target });
+                };
                 document.addEventListener(
                     'click',
                     (event) => {
@@ -318,6 +444,7 @@ async function exercise(browser, width, mode) {
                 document.addEventListener(
                     'keydown',
                     (event) => {
+                        recordEnter(event);
                         if (
                             event.isTrusted &&
                             event.key === 'Enter' &&
@@ -327,6 +454,7 @@ async function exercise(browser, width, mode) {
                     },
                     true
                 );
+                document.addEventListener('keyup', recordEnter, true);
             },
             {
                 api,
@@ -353,7 +481,7 @@ async function exercise(browser, width, mode) {
         const buttons = screen.getByRole('button', {
             name: /^Remove collaborator /,
         });
-        let addQueries;
+        let addEvidence;
         if (readOnly) {
             assert.equal(await buttons.count(), 0);
             assert.equal(
@@ -388,10 +516,11 @@ async function exercise(browser, width, mode) {
                     page,
                     screen,
                     names,
-                    initial
+                    initial,
+                    trace
                 );
                 expected = result.expected;
-                addQueries = result.queries;
+                addEvidence = result.evidence;
             } else {
                 const [a, b] = people.map(({ name }) =>
                     screen.getByRole('button', {
@@ -429,9 +558,17 @@ async function exercise(browser, width, mode) {
                 routes: ['fetchExtensionForEndUser'],
                 submits: [],
                 saves: [],
-                enterKeys: mode === 'enter' ? 1 : 0,
+                enterKeys:
+                    mode === 'add-one-selected' ? 2 : mode === 'enter' ? 1 : 0,
                 removeClicks: adding
-                    ? []
+                    ? initial.length
+                        ? [
+                              {
+                                  label: `Remove collaborator ${people[1].name}`,
+                                  trusted: true,
+                              },
+                          ]
+                        : []
                     : [
                           {
                               label: `Remove collaborator ${people[0].name}`,
@@ -444,7 +581,8 @@ async function exercise(browser, width, mode) {
                               'open',
                               'open',
                               'select',
-                              ...(initial.length === 0 ? ['open'] : []),
+                              'open',
+                              ...(initial.length ? ['select'] : []),
                           ].map((action) => ({
                               action,
                               trusted: true,
@@ -499,7 +637,7 @@ async function exercise(browser, width, mode) {
         return {
             width,
             mode,
-            ...(addQueries ? { addQueries } : {}),
+            ...(addEvidence ? { addEvidence } : {}),
             ...final,
             refused,
             errors,
@@ -536,8 +674,26 @@ try {
         [375, 'add-one-selected'],
         [1280, 'add-empty'],
         [1280, 'add-one-selected'],
-    ])
-        report.cases.push(await exercise(browser, width, mode));
+    ]) {
+        try {
+            report.cases.push(await exercise(browser, width, mode));
+        } catch (error) {
+            if (!mode.startsWith('add-')) throw error;
+            // Retain the same failure probe at both widths before failing the lane.
+            (report.additionFailures ??= []).push({
+                width,
+                mode,
+                message: error.message,
+                actual: error.actual,
+                expected: error.expected,
+            });
+        }
+    }
+    assert.equal(
+        report.additionFailures?.length ?? 0,
+        0,
+        'All four addition cases must pass'
+    );
 } finally {
     await browser.close();
     report.browserClosed = !browser.isConnected();

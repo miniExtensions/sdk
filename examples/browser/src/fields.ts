@@ -1525,7 +1525,13 @@ function mountCollaboratorSelection(
     });
     search.addEventListener('input', () => render(binding.getSnapshot()));
     node.addEventListener('keydown', (event) => {
-        if (picker.hidden || event.isComposing) return;
+        if (event.isComposing) return;
+        // Adding can move focus before this Enter press is released.
+        if (event.key === 'Enter' && event.repeat) {
+            event.preventDefault();
+            return;
+        }
+        if (picker.hidden) return;
         if (event.key === 'Enter' && event.target === search) {
             event.preventDefault();
         } else if (event.key === 'Escape') {

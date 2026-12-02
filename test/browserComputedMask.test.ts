@@ -1642,13 +1642,14 @@ it('adds only a current offered collaborator through the existing root Form bind
             node.querySelectorAll(`[data-field-id="${id}"] li`),
             (item) => item.textContent
         );
-    const keydown = (input: HTMLInputElement, key: string) => {
+    const keydown = (target: HTMLElement, key: string, repeat = false) => {
         const event = new window.KeyboardEvent('keydown', {
             key,
+            repeat,
             bubbles: true,
             cancelable: true,
         });
-        input.dispatchEvent(event);
+        target.dispatchEvent(event);
         return event;
     };
 
@@ -1667,10 +1668,24 @@ it('adds only a current offered collaborator through the existing root Form bind
     assert.deepEqual(writes, []);
 
     search('INITIAL@EXAMPLE.INVALID');
-    pick(first.name, first.email).click();
+    const firstOption = pick(first.name, first.email);
+    firstOption.focus();
+    assert.equal(keydown(firstOption, 'Enter').defaultPrevented, false);
+    // Happy DOM does not synthesize the native button click from Enter.
+    firstOption.click();
     assert.deepEqual(selected(), [first.name]);
     assert.deepEqual(writes, [[first]]);
     assert.equal(changes, 1);
+    const focusedAdd = showAdd();
+    assert.ok(focusedAdd);
+    assert.equal(window.document.activeElement, focusedAdd);
+    assert.equal(searchInput(), undefined);
+    assert.equal(keydown(focusedAdd, 'Enter', true).defaultPrevented, true);
+    assert.equal(searchInput(), undefined);
+    assert.deepEqual(writes, [[first]]);
+    assert.equal(keydown(focusedAdd, 'Enter').defaultPrevented, false);
+    focusedAdd.click();
+    assert.equal(window.document.activeElement, searchInput());
     search(first.email);
     assert.deepEqual(options(), []);
     search('sEcOnD AlLoWeD');

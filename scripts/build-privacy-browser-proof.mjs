@@ -32,6 +32,7 @@ const starterFiles = [
     'index.html',
     'styles.css',
     'src/main.ts',
+    'src/formDescription.ts',
     'src/progress.ts',
     'src/privacy.ts',
     'src/linkedChildPanel.ts',

@@ -145,7 +145,7 @@ for (const boundary of [false, true])
                 assert.equal(request.signal.aborted, false);
                 const target = frame('C', 'B', boundary ? null : 'D');
                 f.mount(target, refuse, true);
-                f.mount(target, { ...refuse });
+                f.mount({ ...target, ownerToken: {} }, { ...refuse });
             },
         };
         f.mount(middle, host);
@@ -168,6 +168,113 @@ for (const boundary of [false, true])
         assert(f.arrows()[0] === previous && f.arrows()[1] === next);
         assert.equal(requests[0]?.signal.aborted, true);
         assert(f.document.activeElement === (boundary ? previous : next));
+        assert.equal(f.submits(), 0);
+    });
+
+for (const attachBeforeAcknowledgement of [true, false])
+    it(`uses the original detached target only if connected at acknowledgement, attach=${attachBeforeAcknowledgement}`, async (test) => {
+        const f = fixture(test);
+        const ready = defer<void>();
+        const acknowledge = defer<void>();
+        const card = f.document.createElement('section');
+        f.mount(frame('A', null, 'B'), {
+            ...refuse,
+            confirmDismissal: () => true,
+            async openAdjacent(request) {
+                assert.equal(request.recordId, 'B');
+                f.adapter.mount(
+                    card as unknown as HTMLElement,
+                    frame('B', 'A', null),
+                    refuse
+                );
+                ready.resolve();
+                await acknowledge.promise;
+            },
+        });
+        const [previous, next] = f.arrows();
+        next.focus();
+        f.activate(next);
+        await ready.promise;
+        assert.equal(card.querySelector('button'), previous);
+        assert(next.disabled && !previous.disabled);
+        assert(!previous.isConnected);
+        if (attachBeforeAcknowledgement) f.shell.append(card);
+        assert.notEqual(f.document.activeElement, previous);
+        acknowledge.resolve();
+        await flush();
+        assert.equal(
+            f.document.activeElement === previous,
+            attachBeforeAcknowledgement
+        );
+        if (!attachBeforeAcknowledgement) {
+            f.shell.append(card);
+            await flush();
+            assert.notEqual(f.document.activeElement, previous);
+        }
+        assert.equal(f.submits(), 0);
+    });
+
+for (const outcome of [
+    'same parent',
+    'move and return',
+    'detach and restore',
+    'focus elsewhere',
+])
+    it(`keeps a pending destination only in its first target parent: ${outcome}`, async (test) => {
+        const f = fixture(test);
+        const ready = defer<void>();
+        const acknowledge = defer<void>();
+        const parent = f.document.createElement('form');
+        const other = f.document.createElement('form');
+        const outside = f.document.createElement('button');
+        const target = frame('B', 'A', null);
+        f.mount(frame('A', null, 'B'), {
+            ...refuse,
+            confirmDismissal: () => true,
+            async openAdjacent(request) {
+                assert.equal(request.recordId, 'B');
+                f.adapter.mount(
+                    parent as unknown as HTMLElement,
+                    target,
+                    refuse
+                );
+                ready.resolve();
+                await acknowledge.promise;
+            },
+        });
+        const [previous, next] = f.arrows();
+        f.shell.append(parent, other);
+        f.document.body.append(outside);
+        next.focus();
+        f.activate(next);
+        await ready.promise;
+        const group = f.group();
+        assert(group && group.parentNode === parent);
+        if (outcome === 'move and return') {
+            f.adapter.mount(other as unknown as HTMLElement, target, refuse);
+            assert.equal(group.parentNode, other);
+        } else if (outcome === 'detach and restore') {
+            group.remove();
+            assert(!group.isConnected);
+        } else if (outcome === 'focus elsewhere') {
+            outside.focus();
+        }
+        f.adapter.mount(parent as unknown as HTMLElement, target, refuse);
+        f.adapter.mount(
+            parent as unknown as HTMLElement,
+            { ...target, ownerToken: {} },
+            refuse
+        );
+        assert.equal(group.parentNode, parent);
+        assert.notEqual(f.document.activeElement, previous);
+        acknowledge.resolve();
+        await flush();
+        assert.equal(
+            f.document.activeElement === previous,
+            outcome === 'same parent'
+        );
+        if (outcome === 'focus elsewhere')
+            assert.equal(f.document.activeElement, outside);
         assert.equal(f.submits(), 0);
     });
 

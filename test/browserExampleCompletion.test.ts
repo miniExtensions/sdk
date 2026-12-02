@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, before, describe, it, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -21,7 +20,8 @@ let directory: string;
 let moduleRevision = 0;
 
 before(async () => {
-    directory = await mkdtemp(join(tmpdir(), 'sdk-browser-completion-'));
+    // The Node HTML sanitizer lazily resolves its parser from this bundle.
+    directory = await mkdtemp(join(root, 'dist/test/sdk-browser-completion-'));
     await compiler.build({
         entryPoints: [join(root, 'examples/browser/src/main.ts')],
         alias: {
@@ -111,7 +111,15 @@ const makeForm = ({
 const mount = async (
     test: TestContext,
     form: FormLoadedResult,
-    { throwOnClose = true }: { throwOnClose?: boolean } = {}
+    {
+        throwOnClose = true,
+        onClose,
+        retainLoadedForm = false,
+    }: {
+        throwOnClose?: boolean;
+        onClose?(): void;
+        retainLoadedForm?: boolean;
+    } = {}
 ) => {
     const window = new Window({
         url: 'https://starter.example.test',
@@ -127,6 +135,7 @@ const mount = async (
     let closeAttempts = 0;
     const close = () => {
         closeAttempts++;
+        onClose?.();
         if (throwOnClose) throw new Error('Synthetic browser close failure');
     };
     window.close = close;
@@ -163,8 +172,12 @@ const mount = async (
         fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
             const route = new URL(String(input)).searchParams.get('route');
             routes.push(route);
-            if (route === 'fetchExtensionForEndUser')
-                return Response.json(form);
+            if (route === 'fetchExtensionForEndUser') {
+                const loaded = Response.json(form);
+                // Keep the mounted payload observable for the capture test.
+                if (retainLoadedForm) loaded.json = async () => form;
+                return loaded;
+            }
             if (route === 'saveForm') {
                 saves.push(JSON.parse(String(init?.body)) as SaveFormInput);
                 return response;
@@ -231,6 +244,12 @@ const mount = async (
         await waitFor(() => saves.length === 1);
     };
     const idle = () => screen.getAttribute('aria-busy') === 'false';
+    const pageTransition = (type: 'pagehide' | 'pageshow') => {
+        const event = Object.assign(new window.PageTransitionEvent(type), {
+            persisted: true,
+        });
+        window.dispatchEvent(event);
+    };
 
     const clock = () => {
         test.mock.timers.enable({ apis: ['setTimeout'] });
@@ -260,7 +279,9 @@ const mount = async (
         snapshot,
         receive,
         idle,
+        screen,
         switchVisitor,
+        pageTransition,
         clock,
         assertNoExtraEffects,
     };
@@ -390,6 +411,120 @@ describe('actual starter standalone Create Close completion', () => {
             /You can close this page/
         );
         assert.match(fixture.snapshot().status ?? '', /Switched to Visitor A/);
+        fixture.assertNoExtraEffects();
+    });
+
+    it('cannot close a restored page from a Save held across pagehide and pageshow', async (test) => {
+        const fixture = await mount(test, makeForm());
+        const advance = fixture.clock();
+        await fixture.begin();
+        fixture.pageTransition('pagehide');
+        fixture.pageTransition('pageshow');
+        await advance(0);
+        assert.equal(fixture.snapshot().closeAttempts, 0);
+
+        fixture.receive(saveAccepted());
+        await waitFor(fixture.idle);
+        await advance(10_000);
+        assert.equal(fixture.snapshot().closeAttempts, 0);
+        assert.doesNotMatch(
+            fixture.snapshot().text ?? '',
+            /Closing the form|You can close this page/
+        );
+        fixture.assertNoExtraEffects();
+    });
+
+    it('shows the sanitized static success body before the independently delayed close', async (test) => {
+        const form = makeForm({ closeDelay: 2, successMessageDelay: 1 });
+        Object.assign(form.payload.publicFields.state, {
+            successAction: true,
+            successMessageType: 'static',
+            successMessageStatic:
+                '<p onclick="untrusted()">Saved <strong>offline</strong></p>' +
+                '<script>untrusted()</script>',
+        });
+        const fixture = await mount(test, form, { retainLoadedForm: true });
+        const advance = fixture.clock();
+        await fixture.begin();
+        Object.assign(form.payload.publicFields.state, {
+            successMessageStatic: '<p>Newer configured body</p>',
+            successMessageDelay: 9,
+            closeDelay: 12,
+        });
+        form.language = 'fr';
+        await advance(3000);
+        assert.equal(fixture.snapshot().closeAttempts, 0);
+        assert.doesNotMatch(fixture.snapshot().text ?? '', /Saved offline/);
+
+        fixture.receive(saveAccepted());
+        await waitFor(fixture.idle);
+        assert.ok(
+            fixture.screen.querySelector(
+                '[role="status"][aria-label="Loading"]'
+            )
+        );
+        assert.doesNotMatch(fixture.snapshot().text ?? '', /Saved offline/);
+        await advance(999);
+        assert.doesNotMatch(fixture.snapshot().text ?? '', /Saved offline/);
+        assert.equal(fixture.snapshot().closeAttempts, 0);
+
+        await advance(1);
+        assert.equal(
+            fixture.screen.querySelector('strong')?.textContent,
+            'offline'
+        );
+        assert.equal(fixture.screen.querySelector('script, [onclick]'), null);
+        assert.equal(fixture.screen.querySelector('[role="status"]'), null);
+        assert.match(fixture.snapshot().text ?? '', /Closing the form/);
+        await advance(1999);
+        assert.match(fixture.snapshot().text ?? '', /Saved offline/);
+        assert.equal(fixture.snapshot().closeAttempts, 0);
+
+        await advance(1);
+        assert.equal(fixture.snapshot().closeAttempts, 1);
+        assert.match(fixture.snapshot().text ?? '', /You can close this page/);
+        assert.match(fixture.snapshot().text ?? '', /Saved offline/);
+        assert.doesNotMatch(
+            fixture.snapshot().text ?? '',
+            /Newer configured body/
+        );
+        await advance(10_000);
+        assert.equal(fixture.snapshot().closeAttempts, 1);
+        fixture.assertNoExtraEffects();
+    });
+
+    it('attempts close while Closing is visible and cannot replace a newer visitor with fallback', async (test) => {
+        const during: string[] = [];
+        const closingNotices: Pick<Element, 'isConnected' | 'textContent'>[] =
+            [];
+        let onClose: () => void = () => {};
+        const fixture = await mount(test, makeForm(), {
+            onClose: () => onClose(),
+        });
+        onClose = () => {
+            const notice = [...fixture.screen.querySelectorAll('p')].find(
+                (node) =>
+                    node.textContent === 'Closing the form...' ||
+                    node.textContent === 'You can close this page'
+            );
+            during.push(notice?.textContent ?? '');
+            if (notice != null) closingNotices.push(notice);
+            fixture.switchVisitor('B');
+        };
+        const advance = fixture.clock();
+        await fixture.begin();
+        fixture.receive(saveAccepted());
+        await advance(10_000);
+
+        assert.equal(fixture.snapshot().closeAttempts, 1);
+        assert.deepEqual(during, ['Closing the form...']);
+        assert.equal(closingNotices[0]?.isConnected, false);
+        assert.equal(closingNotices[0]?.textContent, 'Closing the form...');
+        assert.match(fixture.snapshot().status ?? '', /Switched to Visitor B/);
+        assert.doesNotMatch(
+            fixture.snapshot().text ?? '',
+            /You can close this page/
+        );
         fixture.assertNoExtraEffects();
     });
 

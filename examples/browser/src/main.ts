@@ -35,10 +35,11 @@ import {
     FormPageError,
     createFormSaveInput,
     createFormCompletionCountdown,
-    formCompletionLabels,
+    projectFormCompletion,
     makeDefaultSuccessMessage,
     normalizeFormSaveResult,
     openLoadedFormDraft,
+    type FormCompletionConfiguration,
     type FormFieldVisibility,
     type FormAttachmentController,
     type FormPageOwner,
@@ -209,24 +210,64 @@ let connection: {
 let request: AbortController | null = null;
 const pendingChildDeleteCancels = new WeakMap<AbortSignal, () => boolean>();
 let disposeFormControls = (): void => {};
-let closeCompletion: ReturnType<typeof createFormCompletionCountdown> | null =
-    null;
+let closeDocumentGeneration = 0;
+let disposeCloseCompletion: (() => void) | null = null;
 const clearCloseCompletion = (): void => {
-    closeCompletion?.retire();
-    closeCompletion = null;
+    const dispose = disposeCloseCompletion;
+    disposeCloseCompletion = null;
+    dispose?.();
 };
 
 const showCloseCompletion = (
     ownerWindow: Window,
     language: RuntimeLanguage,
-    duration: number,
+    configuration: FormCompletionConfiguration,
     isCurrent: () => boolean
 ): void => {
     if (!isCurrent()) return;
-    const labels = formCompletionLabels[language];
-    const notice = element('p', labels.closing, 'card');
-    notice.setAttribute('role', 'alert');
-    screenNode.replaceChildren(notice);
+    // Only published static success copy is resolved on this surface.
+    const { labels, message, duration } = projectFormCompletion({
+        configuration,
+        language,
+        filteredValues: {},
+        unfilteredValues: {},
+        fields: {},
+        linkedTableStates: {},
+    });
+    if (!Number.isFinite(duration) || duration * 1_000 > 2_147_483_647) return;
+
+    const card = element('section', undefined, 'card');
+    card.setAttribute('role', 'alert');
+    const notice = element('p', labels.closing);
+    const body = element('div');
+    if (configuration.successAction) card.append(body);
+    card.append(notice);
+    screenNode.replaceChildren(card);
+
+    let active = true;
+    const ownsCompletion = () => active && card.isConnected && isCurrent();
+    const revealMessage = () => {
+        if (!ownsCompletion()) return;
+        if (message.format === 'html')
+            body.innerHTML = sanitizeQuillHTML(message.text);
+        else body.textContent = message.text;
+    };
+    let messageTimer: number | undefined;
+    if (configuration.successAction) {
+        const delay = configuration.successMessageDelay;
+        if (delay == null) revealMessage();
+        else {
+            const loadingLabel = message.loadingLabel ?? 'Loading';
+            const loading = element('span', loadingLabel);
+            loading.setAttribute('role', 'status');
+            loading.setAttribute('aria-label', loadingLabel);
+            body.append(loading);
+            messageTimer = ownerWindow.setTimeout(
+                revealMessage,
+                Math.ceil(Math.max(0, delay) * 1_000)
+            );
+        }
+    }
     const countdown = createFormCompletionCountdown({
         start: duration,
         clock: {
@@ -237,16 +278,20 @@ const showCloseCompletion = (
                 ownerWindow.clearTimeout(handle as number),
         },
         onComplete: () => {
-            if (!notice.isConnected || !isCurrent()) return;
-            notice.textContent = labels.canClose;
+            if (!ownsCompletion()) return;
             try {
                 ownerWindow.close();
             } catch {
-                // Some browsers reject self-close. The completion stays visible.
+                // Some browsers reject self-close. The owning card can still guide the visitor.
             }
+            if (ownsCompletion()) notice.textContent = labels.canClose;
         },
     });
-    closeCompletion = countdown;
+    disposeCloseCompletion = () => {
+        active = false;
+        if (messageTimer != null) ownerWindow.clearTimeout(messageTimer);
+        countdown.retire();
+    };
     countdown.start();
 };
 
@@ -4026,14 +4071,43 @@ const renderForm = (page: FormLoadedResult): void => {
             config.afterFormSubmission !== 'close'
         )
             return null;
-        const messageDelay = config.successMessageDelay ?? 0;
-        const closeDelay = config.closeDelay ?? 2;
-        if (typeof messageDelay !== 'number' || typeof closeDelay !== 'number')
+        const messageDelay = config.successMessageDelay;
+        const closeDelay = config.closeDelay;
+        if (
+            (messageDelay != null &&
+                (typeof messageDelay !== 'number' ||
+                    !Number.isFinite(messageDelay) ||
+                    messageDelay * 1_000 > 2_147_483_647)) ||
+            (closeDelay != null && typeof closeDelay !== 'number')
+        )
             return null;
-        const delay = messageDelay + closeDelay;
-        if (!Number.isFinite(delay) || delay * 1_000 > 2_147_483_647)
-            return null;
-        return { ownerWindow, duration: Math.max(0, delay), connection };
+        const configuration: FormCompletionConfiguration = {
+            afterFormSubmission: 'close',
+            successAction: config.successAction === true,
+            successMessageType:
+                config.successMessageType === 'airtableField'
+                    ? 'airtableField'
+                    : 'static',
+            successMessageStatic:
+                typeof config.successMessageStatic === 'string'
+                    ? config.successMessageStatic
+                    : null,
+            successMessageDelay: messageDelay ?? null,
+            closeDelay: closeDelay ?? null,
+            accessingRecordsMethod:
+                typeof config.accessingRecordsMethod === 'string'
+                    ? config.accessingRecordsMethod
+                    : null,
+            sessionExpiration:
+                config.sessionExpiration === 'keep' ? 'keep' : null,
+        };
+        return {
+            ownerWindow,
+            configuration,
+            language: page.language,
+            connection,
+            documentGeneration: closeDocumentGeneration,
+        };
     };
     const save = (prepared?: {
         snapshot: FormDraftSnapshot<AirtableValue>;
@@ -4421,10 +4495,12 @@ const renderForm = (page: FormLoadedResult): void => {
             if (completion != null && result.context.type === 'direct-url')
                 showCloseCompletion(
                     completion.ownerWindow,
-                    page.language,
-                    completion.duration,
+                    completion.language,
+                    completion.configuration,
                     () =>
                         current() &&
+                        closeDocumentGeneration ===
+                            completion.documentGeneration &&
                         visitor.screen === null &&
                         visitor.formLoadVersion === loadVersion &&
                         visitor.formContext === context &&
@@ -5067,5 +5143,8 @@ nodeById('disconnect').addEventListener('click', () => {
 });
 setBusy(false);
 document.defaultView?.addEventListener('pagehide', clearStayConfirmation);
-document.defaultView?.addEventListener('pagehide', clearCloseCompletion);
+document.defaultView?.addEventListener('pagehide', () => {
+    closeDocumentGeneration++;
+    clearCloseCompletion();
+});
 render();

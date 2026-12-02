@@ -316,6 +316,8 @@ try {
             output,
             fixtures,
             root,
+            archivePath: archive,
+            archiveSha256: report.packageSha256,
         }
     );
     report.installedEdit = [];
@@ -347,6 +349,8 @@ try {
                     root,
                     onlySelectedEditDialog: true,
                     reactVersion,
+                    archivePath: archive,
+                    archiveSha256: report.packageSha256,
                 });
                 report.installedEdit.push({
                     reactVersion,

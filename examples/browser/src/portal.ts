@@ -857,11 +857,10 @@ export type PortalFormOpener = {
 const gridColumnLabel = (column: DetailField): string =>
     column.title ?? column.airtableField.name ?? column.fieldId;
 
-const hasGridPrimary = (
+const uniquePrimaryField = (
     fields: readonly RuntimeAirtableField[],
-    details: readonly RuntimeLinkedRecordDetailField[] | undefined,
     configuredPrimary: string | null | undefined
-): boolean => {
+): RuntimeAirtableField | undefined => {
     const matches = fields.filter(
         (field) =>
             isObject(field) &&
@@ -869,12 +868,22 @@ const hasGridPrimary = (
                 ? field.id === configuredPrimary
                 : field.isPrimaryField === true)
     );
-    const id = matches.length === 1 ? matches[0]?.id : undefined;
-    if (typeof id !== 'string' || id === '') return false;
+    const field = matches.length === 1 ? matches[0] : undefined;
+    return typeof field?.id === 'string' && field.id !== '' ? field : undefined;
+};
+
+const hasGridPrimary = (
+    fields: readonly RuntimeAirtableField[],
+    details: readonly RuntimeLinkedRecordDetailField[] | undefined,
+    configuredPrimary: string | null | undefined
+): boolean => {
+    const primary = uniquePrimaryField(fields, configuredPrimary);
+    if (primary === undefined) return false;
     // A schema-only primary is valid. Count all overrides, even hidden ones.
     return (
-        (details?.filter((detail) => isObject(detail) && detail.fieldId === id)
-            .length ?? 0) <= 1
+        (details?.filter(
+            (detail) => isObject(detail) && detail.fieldId === primary.id
+        ).length ?? 0) <= 1
     );
 };
 
@@ -1081,6 +1090,8 @@ export const createPortalView = (options: {
     card.append(eligibilityMessage);
     const actions = element('div', undefined, 'actions');
     const results = element('div', undefined, 'table-scroll');
+    const wideViewport =
+        card.ownerDocument.defaultView?.matchMedia?.('(min-width: 640px)');
     const emptyRecords = element('p', undefined, 'hint');
     emptyRecords.dataset.portalEmptyRecords = '';
     emptyRecords.setAttribute('role', 'status');
@@ -1403,6 +1414,23 @@ export const createPortalView = (options: {
             : selectedView()?.config?.viewBehavior === 'custom'
               ? selectedView()?.config?.[key]
               : config()?.[key];
+    const isReadOnlyRecordLayout = (layout: unknown, allowEditing: boolean) =>
+        (layout === 'grid' || layout === 'list') &&
+        (!allowEditing ||
+            ((layout === 'list' ||
+                layoutSetting('disableInlineEdit') === true) &&
+                configuredChildId(config(), false) == null &&
+                (!directRelationship() ||
+                    layoutSetting('allowUsersToUnlinkRecords') !== true))) &&
+        creatingChildId() == null;
+    const usesMobileList = (layout: unknown, view?: CustomView['config']) =>
+        layout === 'grid' &&
+        isReadOnlyRecordLayout(
+            layout,
+            view?.disableEditingForCustomView !== true
+        ) &&
+        (view?.viewBehavior === 'custom' ? view : config())
+            ?.onMobileShowRecordsAs !== 'grid';
     const fillViews = (): void => {
         const previousView = viewSelect.value;
         const available = availableViews(fieldSelect.value);
@@ -2534,15 +2562,60 @@ export const createPortalView = (options: {
         const allowGridInlineEditing =
             allowEditing && layoutSetting('disableInlineEdit') !== true;
         const isReadOnlyGrid = isGrid && !allowGridInlineEditing;
-        const makerAllowsHiding =
-            view?.config?.viewBehavior === 'custom'
-                ? view.config.showHideFieldsButton
-                : config()?.showHideFieldsButton;
+        const recordList =
+            wideViewport?.matches === false &&
+            usesMobileList(layout, view?.config)
+                ? element('ul', undefined, 'portal-mobile-record-list')
+                : null;
+        if (recordList !== null) {
+            retireColumnChooser();
+            recordList.dataset.portalRecordList = '';
+            recordList.setAttribute('role', 'list');
+        }
+        const layoutConfig =
+            view?.config?.viewBehavior === 'custom' ? view.config : config();
+        const makerAllowsHiding = layoutConfig?.showHideFieldsButton;
+        const hideListCaptions = layoutConfig?.hidePreviewFieldsTitles === true;
         const configuredPrimary = configuredTitleField();
+        const listPrimary =
+            recordList === null
+                ? undefined
+                : uniquePrimaryField(state.airtableFields, configuredPrimary);
+        let schemaOnlyPrimary: DetailField | undefined;
+        if (
+            listPrimary !== undefined &&
+            Array.isArray(rawDetails) &&
+            !rawDetails.some(
+                (detail) =>
+                    isObject(detail) && detail.fieldId === listPrimary.id
+            )
+        ) {
+            // Native List admits a unique returned primary even when the
+            // detail projection doesn't repeat it. Reuse column admission to
+            // reject ambiguous schemas, including IDs shared across tables.
+            const descriptor = {
+                fieldId: listPrimary.id,
+                fieldName: listPrimary.name,
+                titleOverride: null,
+                miniExtConfig: undefined,
+                isHidden: false,
+                fieldIsInEditingChildForm: false,
+                childFormField: null,
+            } satisfies RuntimeLinkedRecordDetailField;
+            [schemaOnlyPrimary] = detailFields(
+                [descriptor],
+                [descriptor],
+                linkedTableId,
+                data.tableIdsToLinkedTableStates
+            );
+        }
         const canHide = (column: DetailField): boolean =>
             column.fieldId !== configuredPrimary &&
             column.airtableField.isPrimaryField !== true;
-        const switchableColumns = isReadOnlyGrid ? columns.filter(canHide) : [];
+        const switchableColumns =
+            isReadOnlyGrid && recordList === null
+                ? columns.filter(canHide)
+                : [];
         const preferenceKey =
             'mx-starter-grid-columns:' +
             JSON.stringify([
@@ -2562,6 +2635,12 @@ export const createPortalView = (options: {
                       (column) =>
                           !canHide(column) || !hidden.has(column.fieldId)
                   );
+        const renderedColumns =
+            recordList === null
+                ? shownColumns
+                : schemaOnlyPrimary === undefined
+                  ? columns
+                  : [schemaOnlyPrimary, ...columns];
         const table = element('table');
         const head = element('tr');
         for (const column of shownColumns)
@@ -2606,10 +2685,17 @@ export const createPortalView = (options: {
             );
         };
         for (const recordId of data.recordIds) {
+            if (
+                recordList !== null &&
+                !Object.hasOwn(state.recordIdsToAirtableRecords, recordId)
+            )
+                continue;
             const record = state.recordIdsToAirtableRecords[recordId];
             if (record == null) continue;
             const row = element('tr');
             row.dataset.recordId = recordId;
+            const listItem = recordList === null ? null : element('li');
+            const listDetails = listItem === null ? null : element('dl');
             const rowSelectionCurrent = (): boolean => {
                 return (
                     !destroyed &&
@@ -2630,7 +2716,12 @@ export const createPortalView = (options: {
                     owner.revision === renderedOwner.revision
                 );
             };
-            for (const column of shownColumns) {
+            for (const column of renderedColumns) {
+                if (
+                    column === schemaOnlyPrimary &&
+                    !Object.hasOwn(record.fields, column.fieldId)
+                )
+                    continue;
                 const recordField = column.airtableField;
                 const canInlineEdit =
                     isGrid &&
@@ -2655,7 +2746,7 @@ export const createPortalView = (options: {
                             )
                                 return '••••••••';
                             const value = record.fields[column.fieldId];
-                            if (readOnlyPhone) {
+                            if (readOnlyPhone && recordList === null) {
                                 if (value == null || value === '')
                                     return Object.hasOwn(
                                         emptyPhoneLabels,
@@ -3022,6 +3113,10 @@ export const createPortalView = (options: {
                             return displayValue(value);
                         },
                         (includeCriteriaEditorEpoch) => {
+                            if (column === schemaOnlyPrimary)
+                                return summaryIsCurrent(
+                                    includeCriteriaEditorEpoch
+                                );
                             const current = renderedData.detailFields.filter(
                                 (detail) => detail.fieldId === column.fieldId
                             );
@@ -3040,6 +3135,37 @@ export const createPortalView = (options: {
                             recordField.config.type === AirtableFieldType.URL
                     )
                 );
+                if (listItem !== null && listDetails !== null) {
+                    const text = cell.textContent ?? '';
+                    if (column.fieldId === listPrimary?.id) {
+                        const title = element('p', text);
+                        title.dataset.portalRecordTitle = '';
+                        title.dataset.fieldId = column.fieldId;
+                        listItem.append(title);
+                    } else {
+                        const detail = element('div');
+                        detail.dataset.fieldId = column.fieldId;
+                        const display = column.displayConfig;
+                        const hideTitle =
+                            hideListCaptions ||
+                            (display != null &&
+                                'showTitle' in display &&
+                                display.showTitle === false);
+                        const caption = element(
+                            'dt',
+                            hideTitle
+                                ? undefined
+                                : column.title?.trim()
+                                  ? column.title
+                                  : (column.airtableField.name ??
+                                    column.fieldId)
+                        );
+                        caption.hidden = hideTitle;
+                        detail.append(caption, element('dd', text));
+                        listDetails.append(detail);
+                    }
+                    continue;
+                }
                 if (
                     ratingToRestore?.recordId === recordId &&
                     ratingToRestore.fieldId === column.fieldId
@@ -3078,6 +3204,17 @@ export const createPortalView = (options: {
                     );
                 }
                 row.append(cell);
+            }
+            if (
+                recordList !== null &&
+                listItem !== null &&
+                listDetails !== null
+            ) {
+                listItem.dataset.recordId = recordId;
+                if (listDetails.childElementCount > 0)
+                    listItem.append(listDetails);
+                recordList.append(listItem);
+                continue;
             }
             const controls = element('td', undefined, 'record-actions');
             if (allowEditing && configuredChildId(config(), false) != null) {
@@ -3344,7 +3481,7 @@ export const createPortalView = (options: {
         }
         table.append(tbody);
         // A later cell can retire the lease after earlier cells were formatted.
-        // Publish the detached table only while the whole render is still owned.
+        // Publish the detached results only while the whole render is still owned.
         if (!summaryIsCurrent()) return;
         rowOpeners = openers;
         if (
@@ -3373,27 +3510,17 @@ export const createPortalView = (options: {
                 `${data.recordIds.length} loaded records${data.airtableOffset == null ? '' : ' · more available'}`,
                 'hint'
             ),
-            table
+            recordList ?? table
         );
         if (data.recordIds.length === 0) {
-            const settings = config();
-            const canEditRecords =
-                allowEditing &&
-                (configuredChildId(settings, false) != null ||
-                    (directRelationship() &&
-                        layoutSetting('allowUsersToUnlinkRecords') === true));
-            const readOnlyGridOrList =
-                (isReadOnlyGrid || layout === 'list') &&
-                !canEditRecords &&
-                creatingChildId() == null;
-            if (!readOnlyGridOrList) {
+            if (!isReadOnlyRecordLayout(layout, allowEditing)) {
                 results.append(element('p', 'No matching records.', 'hint'));
             } else if (
                 renderedCollection !== null &&
                 !readRequired &&
                 data.airtableOffset === null
             ) {
-                const message = settings?.customNoRecordsFoundMessage;
+                const message = config()?.customNoRecordsFoundMessage;
                 emptyRecords.textContent =
                     typeof message === 'string' && message.trim() !== ''
                         ? message
@@ -3556,6 +3683,22 @@ export const createPortalView = (options: {
         };
         reset();
     });
+    const redrawForViewport = (): void => {
+        if (
+            !destroyed &&
+            card.isConnected &&
+            data !== null &&
+            collection?.isCurrent() &&
+            usesMobileList(
+                layoutSetting('layout') ?? 'grid',
+                selectedView()?.config
+            )
+        ) {
+            renderRecords();
+            if (readRequired) revokeRecordLinks();
+        }
+    };
+    wideViewport?.addEventListener('change', redrawForViewport);
     fillViews();
     if (options.initialCriteria != null) {
         if (
@@ -3578,6 +3721,7 @@ export const createPortalView = (options: {
         retireCollection,
         destroy: () => {
             destroyed = true;
+            wideViewport?.removeEventListener('change', redrawForViewport);
             retireSearch();
             searchTerms.clear();
             retireCollection();

@@ -307,6 +307,30 @@ button:disabled {
     overflow: auto;
     margin-top: 18px;
 }
+.portal-mobile-record-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+}
+.portal-mobile-record-list > li {
+    border-bottom: 1px solid #e2e7ef;
+    padding: 12px 10px;
+}
+.portal-mobile-record-list :is(p, dl, dd) {
+    margin: 0;
+}
+.portal-mobile-record-list [data-portal-record-title] {
+    font-weight: 600;
+}
+.portal-mobile-record-list dt:not(:empty) {
+    margin-block-start: 6px;
+    color: #596a81;
+}
+.portal-mobile-record-list :is(p, dd) {
+    white-space: pre-wrap;
+}
 table {
     border-collapse: collapse;
     width: 100%;

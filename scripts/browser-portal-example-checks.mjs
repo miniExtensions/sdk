@@ -189,6 +189,391 @@ async function checkTerminalEmptyPages(mount) {
     }
 }
 
+async function checkResponsiveReadOnlyGrid(mount) {
+    const portal = readOnlyPagingPortal('grid', 'en', 'Nothing assigned yet');
+    const config = portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig;
+    config.onMobileShowRecordsAs = 'list';
+    config.showHideFieldsButton = true;
+    const details =
+        portal.payload.linkedRecordFieldIdToDetailFields.fld_children;
+    const [primary, detail] = details;
+    detail.titleOverride = '   ';
+    detail.fieldName = 'Stale field-name decoy';
+    details.push(
+        {
+            ...detail,
+            fieldId: 'fld_hidden',
+            fieldName: 'Hidden detail',
+            titleOverride: 'Hidden detail',
+            isHidden: true,
+        },
+        {
+            ...detail,
+            fieldId: 'fld_no_caption',
+            fieldName: 'Unlabelled detail',
+            titleOverride: 'Label suppressed',
+            miniExtConfig: { showTitle: false },
+        }
+    );
+    const cursor = 'opaque:/next?token=keep+this==';
+    const first = page(
+        [
+            record('rec_b', 'Accepted B', 'Accepted detail B'),
+            record('rec_a', 'Accepted A', ''),
+        ],
+        cursor,
+        { customViewDetailFields: { fld_children: details } }
+    );
+    const table = first.tableIdsToLinkedTableStates.tbl_children;
+    table.airtableFields[1].config = { type: 'singleLineText' };
+    for (const { fieldId, fieldName } of details.slice(2))
+        table.airtableFields.push({
+            ...table.airtableFields[1],
+            id: fieldId,
+            name: fieldName,
+        });
+    table.recordIdsToAirtableRecords.rec_b.fields.fld_no_caption =
+        'Unlabelled value';
+    Object.assign(table.recordIdsToAirtableRecords.rec_a.fields, {
+        Quantity: 'Field-name decoy',
+        fld_hidden: 'Hidden value decoy',
+        Title: 'Field-name title decoy',
+    });
+    table.recordIdsToAirtableRecords.rec_excluded = record(
+        'rec_excluded',
+        'Unreturned record decoy'
+    );
+    const listSelector = 'ul[data-portal-record-list]';
+    const ids = ['rec_b', 'rec_a'];
+    const assertList = (root, hideCaptions = false) => {
+        const quantityCaption = hideCaptions ? '' : 'Quantity';
+        assert.equal(root.querySelectorAll(listSelector).length, 1);
+        const list = root.querySelector(listSelector);
+        const items = [...list.children];
+        assert(items.every((item) => item.localName === 'li'));
+        assert.deepEqual(
+            items.map((item) => item.dataset.recordId),
+            ids
+        );
+        assert.deepEqual(
+            items.map((item) => {
+                const quantity = item.querySelector(
+                    'dl > [data-field-id="fld_quantity"]'
+                );
+                const unlabeled = item.querySelector(
+                    'dl > [data-field-id="fld_no_caption"]'
+                );
+                return [
+                    item.querySelector(
+                        'p[data-portal-record-title][data-field-id="fld_title"]'
+                    )?.textContent,
+                    quantity?.querySelector('dt')?.textContent,
+                    quantity?.querySelector('dt')?.hidden,
+                    quantity?.querySelector('dd')?.textContent,
+                    unlabeled?.querySelector('dt')?.hidden,
+                    unlabeled?.querySelector('dd')?.textContent,
+                ];
+            }),
+            [
+                [
+                    'Accepted B',
+                    quantityCaption,
+                    hideCaptions,
+                    'Accepted detail B',
+                    true,
+                    'Unlabelled value',
+                ],
+                ['Accepted A', quantityCaption, hideCaptions, '', true, ''],
+            ]
+        );
+        assert.doesNotMatch(list.textContent, /decoy|Hidden detail/);
+        assert.deepEqual(rowIds(root), []);
+        assert.equal(buttons(root, 'Hide Columns').length, 0);
+    };
+    const nextReply = deferred();
+    const pages = [first, nextReply.promise, page([])];
+    const h = await mount({
+        portal,
+        handlers: { list: () => pages.shift() },
+    });
+    try {
+        const root = h.view.node;
+        const next = button(root, 'Next page');
+        const resize = (width) =>
+            h.window.happyDOM.setViewport({ width, height: 780 });
+        resize(639);
+        await h.click('Load records');
+        assertList(root);
+        resize(640);
+        await waitFor(() => rowIds(root).length === 2);
+        assert.deepEqual(rowIds(root), ids);
+        assert.equal(root.querySelector(listSelector), null);
+        button(root, 'Hide Columns').click();
+        const chooser = root.querySelector('dialog[open]');
+        assert(chooser);
+        const hiddenInGrid = chooser.querySelector(
+            '[role="switch"][aria-label="Label suppressed"]'
+        );
+        assert(hiddenInGrid);
+        hiddenInGrid.click();
+        assert.equal(hiddenInGrid.getAttribute('aria-checked'), 'false');
+        assert.doesNotMatch(
+            root.querySelector('table').textContent,
+            /Unlabelled value/
+        );
+        button(chooser, 'Close').click();
+        assert.equal(h.calls.length, 1);
+
+        next.click();
+        await waitFor(() => h.calls.length === 2);
+        resize(639);
+        await waitFor(() => root.querySelector(listSelector) != null);
+        assertList(root);
+        assert.equal(next.disabled, true);
+        assert.equal(root.querySelector(portalEmptyNotice), null);
+        nextReply.resolve({
+            ...first,
+            airtableOffset: null,
+            recordIds: [],
+        });
+        await h.settle();
+        assertList(root);
+        assert.equal(root.querySelector(portalEmptyNotice), null);
+
+        await h.click('Load records');
+        const noticeText = () =>
+            [...root.querySelectorAll(portalEmptyNotice)].map(
+                (notice) => notice.textContent
+            );
+        assert.deepEqual(noticeText(), ['Nothing assigned yet']);
+        resize(640);
+        await waitFor(() => root.querySelector('table') != null);
+        assert.deepEqual(noticeText(), ['Nothing assigned yet']);
+        assert.deepEqual(
+            h.calls.map(({ operation, input }) => [
+                operation,
+                input.airtableOffset,
+            ]),
+            [
+                ['list', null],
+                ['list', cursor],
+                ['list', null],
+            ]
+        );
+        assert.deepEqual(h.failures, []);
+        assert.deepEqual(h.handoffs, []);
+        assert.deepEqual(h.networkAttempts, []);
+    } finally {
+        await h.dispose();
+    }
+
+    const captionPortal = structuredClone(portal);
+    const captionConfig =
+        captionPortal.payload.fieldIdsToSchemas.fld_children.miniExtConfig;
+    captionConfig.hidePreviewFieldsTitles = true;
+    Object.assign(captionConfig.customViews[1].config, {
+        viewBehavior: 'custom',
+        layout: 'grid',
+        onMobileShowRecordsAs: 'list',
+        hidePreviewFieldsTitles: false,
+    });
+    const captions = await mount({
+        portal: captionPortal,
+        handlers: { list: () => ({ ...first, airtableOffset: null }) },
+    });
+    try {
+        const root = captions.view.node;
+        captions.window.happyDOM.setViewport({ width: 639, height: 780 });
+        await captions.click('Load records');
+        assertList(root, true);
+        const view = root.querySelectorAll('.toolbar select')[1];
+        view.value = 'view_other';
+        change(captions.window, view);
+        await captions.click('Load records');
+        assertList(root);
+        assert.deepEqual(
+            captions.calls.map(({ operation, input }) => [
+                operation,
+                input.selectedCustomViewId,
+            ]),
+            [
+                ['list', 'view_example'],
+                ['list', 'view_other'],
+            ]
+        );
+        assert.deepEqual(captions.handoffs, []);
+        assert.deepEqual(captions.failures, []);
+        assert.deepEqual(captions.networkAttempts, []);
+    } finally {
+        await captions.dispose();
+    }
+
+    for (const primaryMode of [
+        'absent detail',
+        'hidden detail',
+        'ambiguous details',
+        'ambiguous schemas',
+        'duplicate schema ID',
+        'unreturned schema',
+        'configured field',
+        'unreturned configured field',
+    ]) {
+        const configured = structuredClone(portal);
+        const returned = structuredClone(first);
+        returned.airtableOffset = null;
+        const schema = returned.tableIdsToLinkedTableStates.tbl_children;
+        const returnedDetails = returned.customViewDetailFields.fld_children;
+        returnedDetails.shift();
+        if (primaryMode === 'hidden detail')
+            returnedDetails.push({ ...primary, isHidden: true });
+        else if (primaryMode === 'ambiguous details')
+            returnedDetails.push(primary, { ...primary, isHidden: true });
+        else if (primaryMode === 'ambiguous schemas')
+            schema.airtableFields[1].isPrimaryField = true;
+        else if (primaryMode === 'duplicate schema ID')
+            schema.airtableFields.push({
+                ...schema.airtableFields[0],
+                isPrimaryField: false,
+            });
+        else if (primaryMode === 'unreturned schema')
+            schema.airtableFields.shift();
+        else if (
+            primaryMode === 'configured field' ||
+            primaryMode === 'unreturned configured field'
+        )
+            configured.payload.fieldIdsToSchemas.fld_children.miniExtConfig.customPrimaryField =
+                primaryMode === 'configured field'
+                    ? 'fld_quantity'
+                    : 'fld_missing';
+        const h = await mount({
+            portal: configured,
+            handlers: { list: () => returned },
+        });
+        try {
+            h.window.happyDOM.setViewport({ width: 639, height: 780 });
+            await h.click('Load records');
+            const list = h.view.node.querySelector(
+                'ul[data-portal-record-list]'
+            );
+            assert(list, primaryMode);
+            assert.equal(list.children.length, 2, primaryMode);
+            assert.deepEqual(
+                [...list.querySelectorAll('p[data-portal-record-title]')]
+                    .map((title) => [title.dataset.fieldId, title.textContent])
+                    .filter(([, text]) => text !== ''),
+                primaryMode === 'absent detail'
+                    ? [
+                          ['fld_title', 'Accepted B'],
+                          ['fld_title', 'Accepted A'],
+                      ]
+                    : primaryMode === 'configured field'
+                      ? [['fld_quantity', 'Accepted detail B']]
+                      : [],
+                primaryMode
+            );
+            assert.doesNotMatch(list.textContent, /decoy/, primaryMode);
+            assert.deepEqual(
+                h.calls.map(({ operation }) => operation),
+                ['list']
+            );
+            assert.deepEqual(h.handoffs, []);
+            assert.deepEqual(h.failures, []);
+            assert.deepEqual(h.networkAttempts, []);
+        } finally {
+            await h.dispose();
+        }
+    }
+}
+
+async function checkResponsiveReadOnlyPhone(mount) {
+    const portal = readOnlyPagingPortal('grid', 'fr');
+    portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig.onMobileShowRecordsAs =
+        'list';
+    const details =
+        portal.payload.linkedRecordFieldIdToDetailFields.fld_children;
+    const phoneDetail = details[1];
+    Object.assign(phoneDetail, { fieldName: 'Phone', titleOverride: 'Phone' });
+    const maskedField = 'fld_private_phone';
+    details.push({
+        ...phoneDetail,
+        fieldId: maskedField,
+        fieldName: 'Private phone',
+        titleOverride: 'Private phone',
+        fieldIsInEditingChildForm: true,
+        childFormField: {
+            idOrName: { type: 'id', id: maskedField },
+            config: { type: 'phoneNumber', config: { obscurePassword: true } },
+        },
+    });
+    const literal = '+233 20 123 4567';
+    const protectedPhone = '+233 20 7788990';
+    const rows = page([
+        record('rec_phone', 'Present', literal),
+        record('rec_empty_phone', 'Empty', null),
+    ]);
+    const table = rows.tableIdsToLinkedTableStates.tbl_children;
+    const phoneSchema = table.airtableFields[1];
+    Object.assign(phoneSchema, {
+        name: 'Phone',
+        isComputed: false,
+        config: { type: 'phoneNumber', options: null },
+    });
+    table.airtableFields.push({
+        ...phoneSchema,
+        id: maskedField,
+        name: 'Private phone',
+    });
+    for (const item of Object.values(table.recordIdsToAirtableRecords))
+        item.fields[maskedField] = protectedPhone;
+    const h = await mount({ portal, handlers: { list: () => rows } });
+    try {
+        const root = h.view.node;
+        const resize = (width) =>
+            h.window.happyDOM.setViewport({ width, height: 780 });
+        resize(500);
+        await h.click('Load records');
+        for (const width of [500, 1000, 500]) {
+            const isList = width === 500;
+            const rowSelector = isList
+                ? '[data-portal-record-list] > li'
+                : 'table tbody > tr';
+            resize(width);
+            await waitFor(
+                () => root.querySelectorAll(rowSelector).length === 2
+            );
+            const cells = [...root.querySelectorAll(rowSelector)].map((row) =>
+                isList
+                    ? ['fld_quantity', maskedField].map(
+                          (id) =>
+                              row.querySelector(`[data-field-id="${id}"] dd`)
+                                  ?.textContent
+                      )
+                    : [row.cells[1].textContent, row.cells[2].textContent]
+            );
+            assert.deepEqual(cells, [
+                [literal, '••••••••'],
+                [isList ? '' : 'Pas de Valeur', '••••••••'],
+            ]);
+            assert.deepEqual(
+                [...root.querySelectorAll('a[href^="tel:"]')].map((link) =>
+                    link.getAttribute('href')
+                ),
+                isList ? [] : [`tel:${literal}`]
+            );
+            assert.doesNotMatch(root.textContent, /7788990/);
+        }
+        assert.deepEqual(
+            h.calls.map(({ operation }) => operation),
+            ['list']
+        );
+        assert.deepEqual(h.handoffs, []);
+        assert.deepEqual(h.failures, []);
+        assert.deepEqual(h.networkAttempts, []);
+    } finally {
+        await h.dispose();
+    }
+}
+
 async function checkTerminalEmptyOwnership(mount) {
     const custom = '  <strong>Nothing assigned yet</strong>  ';
     const olderCursor = 'opaque:/old?token=next+page==';
@@ -3247,6 +3632,8 @@ export async function checkBrowserPortalExample({
                 await h.dispose();
                 await checkTerminalEmptyPages(mount);
                 await checkTerminalEmptyOwnership(mount);
+                await checkResponsiveReadOnlyGrid(mount);
+                await checkResponsiveReadOnlyPhone(mount);
             }
         );
 

@@ -416,7 +416,14 @@ async function runScene(browser, assets, scene, width) {
             );
             assert.deepEqual(
                 await rows.evaluateAll((items) =>
-                    items.map((row) => row.querySelector('td').textContent)
+                    items.map(
+                        (row) =>
+                            (
+                                row.querySelector(
+                                    '[data-portal-record-title]'
+                                ) ?? row.querySelector('td')
+                            ).textContent
+                    )
                 ),
                 expected.map((id) =>
                     id === 'rec_B' ? 'Accepted B' : 'Accepted A'

@@ -45,6 +45,7 @@ import {
 } from '@miniextensions/sdk/formulas';
 import {
     formatDateInputValue,
+    formatNumberInputCompatibility,
     getSelectFieldPolicy,
     isDateFieldNativeValue,
     type PortalSidePanelNavigationFrame,
@@ -107,7 +108,7 @@ type DetailField = {
     airtableField: RuntimeAirtableField;
     title: string | null;
     miniExtConfig?: RuntimeFieldSchema['miniExtConfig'];
-    displayConfig: unknown;
+    displayConfig: RuntimeLinkedRecordDetailField['miniExtConfig'];
     inlineEditable: boolean;
 };
 
@@ -1805,6 +1806,10 @@ export const createPortalView = (options: {
         const tbody = element('tbody');
         const view = selectedView();
         const allowEditing = view?.config?.disableEditingForCustomView !== true;
+        const isGrid = (layoutSetting('layout') ?? 'grid') === 'grid';
+        const allowGridInlineEditing =
+            allowEditing && layoutSetting('disableInlineEdit') !== true;
+        const isReadOnlyGrid = isGrid && !allowGridInlineEditing;
         const renderedData = data;
         const renderedOwner = dataScope == null ? null : { ...dataScope };
         const renderedFieldId = fieldSelect.value;
@@ -1866,13 +1871,11 @@ export const createPortalView = (options: {
             };
             for (const column of columns) {
                 const recordField = column.airtableField;
-                const isGrid = (layoutSetting('layout') ?? 'grid') === 'grid';
                 const canInlineEdit =
                     isGrid &&
-                    allowEditing &&
+                    allowGridInlineEditing &&
                     column.inlineEditable &&
-                    !recordField.isComputed &&
-                    layoutSetting('disableInlineEdit') !== true;
+                    !recordField.isComputed;
                 const cell = portalSummaryCell(
                     portalCellSummary(
                         column.displayConfig,
@@ -1916,6 +1919,26 @@ export const createPortalView = (options: {
                                     String(value),
                                     config.options.durationFormat,
                                     true
+                                );
+                            }
+                            if (
+                                isReadOnlyGrid &&
+                                config.type === AirtableFieldType.NUMBER &&
+                                recordField.isComputed === false &&
+                                typeof value === 'number' &&
+                                Number.isFinite(value)
+                            ) {
+                                const display = column.displayConfig;
+                                return formatNumberInputCompatibility(
+                                    value,
+                                    config,
+                                    display != null &&
+                                        'numberSeparator' in display
+                                        ? display.numberSeparator
+                                        : undefined,
+                                    display != null &&
+                                        'showThousandsSeparator' in display &&
+                                        display.showThousandsSeparator === true
                                 );
                             }
                             if (
@@ -2031,7 +2054,7 @@ export const createPortalView = (options: {
                                         : undefined;
                                 return typeof name === 'string' ? name : '';
                             }
-                            const displayConfig = column.displayConfig;
+                            const displayConfig: unknown = column.displayConfig;
                             if (
                                 config.type === AirtableFieldType.CHECKBOX &&
                                 canInlineEdit &&

@@ -139,7 +139,7 @@ function form(recordId) {
     return page;
 }
 
-async function fixture(browser, action) {
+async function fixture(browser, action, outcome = 'saved') {
     const context = await browser.newContext({
         viewport: { width: 1280, height: 720 },
         serviceWorkers: 'block',
@@ -165,7 +165,7 @@ async function fixture(browser, action) {
             await dialog.dismiss();
         });
         await page.addInitScript(
-            ({ api, fixtures, tableId, originalId }) => {
+            ({ api, fixtures, tableId, originalId, notesId, outcome }) => {
                 const trace = { routes: [], loads: [], saves: [], submits: [] };
                 window.leaveProof = trace;
                 const listeners = new Set();
@@ -229,6 +229,17 @@ async function fixture(browser, action) {
                             await new Promise((resolve) => {
                                 window.settleLeaveSave = resolve;
                             });
+                            if (outcome === 'validation-error')
+                                return Response.json({
+                                    type: 'error',
+                                    formErrors: {
+                                        [notesId]:
+                                            'Correct Notes before saving.',
+                                    },
+                                    formValidationErrors: [],
+                                });
+                            if (outcome === 'transport-error')
+                                throw Error('Synthetic unknown Save outcome.');
                             return Response.json({
                                 type: 'saved',
                                 tableId,
@@ -256,6 +267,8 @@ async function fixture(browser, action) {
                 api,
                 tableId,
                 originalId,
+                notesId,
+                outcome,
                 fixtures: {
                     [originalId]: form(originalId),
                     [replacementId]: form(replacementId),
@@ -413,6 +426,89 @@ async function otherScreens(page) {
     return { mode: 'out-of-scope', create, portal, ...trace };
 }
 
+async function rejectedSave(page, outcome) {
+    await connect(page, originalId);
+    await notes(page).waitFor();
+    await notes(page).fill(changed);
+    const dirty = await inspect(page, true, 1, originalLoad);
+    const screen = page.locator('#screen');
+    await screen.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.waitForFunction(() => window.leaveProof.saves.length === 1);
+    const pending = await inspect(page, false, 1, afterSave);
+    await page.evaluate(() => window.settleLeaveSave());
+    const validation = outcome === 'validation-error';
+    const error = validation
+        ? 'Correct Notes before saving.'
+        : 'We could not confirm the earlier attempt. It may have completed. Check the latest requests before taking another action.';
+    await screen.getByText(error, { exact: true }).first().waitFor();
+    await page.waitForFunction(
+        () => !document.getElementById('reload').disabled
+    );
+    assert.equal(await notes(page).inputValue(), changed);
+    assert.equal(await adjacent(page).inputValue(), sentinel);
+    const afterError = await inspect(page, false, 1, afterSave);
+    let afterEdit = null;
+    let afterReload = null;
+    if (validation) {
+        const revised = 'A later edit while validation remains visible';
+        await notes(page).fill(revised);
+        assert.equal(await notes(page).inputValue(), revised);
+        assert.equal(
+            await screen.getByText(error, { exact: true }).first().isVisible(),
+            true
+        );
+        afterEdit = await inspect(page, false, 1, afterSave);
+        const old = await notes(page).elementHandle();
+        assert(old);
+        await page.locator('#reload').click();
+        await page.waitForFunction((before) => !before.isConnected, old);
+        await old.dispose();
+        await notes(page).waitFor();
+        await page.waitForFunction(
+            () => !document.getElementById('reload').disabled
+        );
+        assert.equal(await screen.getByText(error, { exact: true }).count(), 0);
+        await notes(page).fill('Fresh accepted edit after reload');
+        afterReload = await inspect(page, true, 1, [
+            ...afterSave,
+            ...originalLoad,
+        ]);
+    }
+    await page.locator('#disconnect').click();
+    assert.equal(await notes(page).count(), 0);
+    const trace = await page.evaluate(() => window.leaveProof);
+    assert.deepEqual(
+        trace.loads,
+        Array(validation ? 2 : 1).fill({
+            shareId: 'shr_complete_multiline_save',
+            recordId: originalId,
+        })
+    );
+    assert.deepEqual(trace.submits, [true]);
+    assert.deepEqual(trace.saves, [
+        {
+            record: {
+                type: 'edit',
+                recordId: originalId,
+                tableId,
+                data: { [notesId]: changed, [adjacentId]: sentinel },
+            },
+            dirty: [notesId],
+        },
+    ]);
+    const disconnected = await inspect(page, false, 0, trace.routes);
+    return {
+        mode: outcome,
+        dirty,
+        pending,
+        afterError,
+        afterEdit,
+        afterReload,
+        afterDisconnect: disconnected,
+        ...trace,
+    };
+}
+
 mkdirSync(output, { recursive: true });
 const report = {
     source: manifest.source,
@@ -432,6 +528,14 @@ try {
     report.chromium = browser.version();
     for (const action of [editLifecycle, otherScreens])
         report.cases.push(await fixture(browser, action));
+    for (const outcome of ['validation-error', 'transport-error'])
+        report.cases.push(
+            await fixture(
+                browser,
+                (page) => rejectedSave(page, outcome),
+                outcome
+            )
+        );
 } finally {
     await browser.close();
     report.browserClosed = !browser.isConnected();

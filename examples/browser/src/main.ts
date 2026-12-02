@@ -2135,15 +2135,23 @@ const renderForm = (page: FormLoadedResult): void => {
         visitor.root === null &&
         visitor.formParentScope === null;
     const ownerWindow = card.ownerDocument.defaultView;
-    if (directRootForm && recordId != null && ownerWindow != null) {
+    if (
+        directRootForm &&
+        recordId != null &&
+        ownerWindow != null &&
+        bindingOwner != null
+    ) {
         const warnBeforeLeaving = (event: BeforeUnloadEvent) => {
             if (
                 !event.cancelable ||
                 formRetired ||
                 request != null ||
-                !ownsLinkedRender() ||
-                !drafts.snapshot(draft)?.dirtyFieldIds.length
+                !ownsLinkedRender()
             )
+                return;
+            const { status, draft: currentDraft } =
+                bindingOwner.controller.getState();
+            if (status !== 'ready' || !currentDraft?.dirtyFieldIds.length)
                 return;
             event.preventDefault();
             // A nonempty legacy marker requests the browser-owned warning.

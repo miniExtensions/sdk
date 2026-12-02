@@ -2778,7 +2778,6 @@ export const createPortalView = (options: {
                             const readOnlyCheckbox =
                                 isReadOnlyGrid &&
                                 recordList === null &&
-                                directRelationship() &&
                                 recordField.isComputed === false &&
                                 config.type === AirtableFieldType.CHECKBOX &&
                                 (!isObject(displayConfig) ||

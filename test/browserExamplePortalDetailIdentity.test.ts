@@ -887,68 +887,78 @@ describe('Portal Grid Checkbox Button captions', () => {
             cell.firstChild?.nodeType === 3 ? cell.firstChild.textContent : ''
         );
 
-    it('shows one passive mark for a literal true in an ordinary read-only Grid Checkbox', async (test) => {
-        const returned = checkboxList({ readOnly: true });
-        const table = returned.tableIdsToLinkedTableStates[tableId]!;
-        table.recordIdsToAirtableRecords.rec_null = {
-            id: 'rec_null',
-            fields: { [fieldId]: null },
-        };
-        returned.recordIds = [
-            'rec_checked',
-            'rec_unchecked',
-            'rec_null',
-            recordId,
-        ];
-        const original = structuredClone(returned);
-        const fixture = await mount(
-            test,
-            returned,
-            portalPage({ disableInlineEdit: true, allowEditingRecords: false }),
-            undefined,
-            4
-        );
-        const node: HTMLElement = fixture.view.node;
-        const checkboxes = cells(node);
-        assert.deepEqual(
-            checkboxes.map((cell) => cell.closest('tr')?.dataset.recordId),
-            returned.recordIds
-        );
-        const [checked, ...empty] = checkboxes;
-        assert.ok(checked);
-        assert.deepEqual(
-            Array.from(
-                checked.querySelectorAll('[data-checkbox-grid-value="true"]'),
-                (mark) => mark.getAttribute('aria-hidden')
-            ),
-            ['true']
-        );
-        assert.deepEqual(
-            Array.from(
-                checked.querySelectorAll('.sr-only'),
-                (label) => label.textContent
-            ),
-            ['true']
-        );
-        for (const cell of empty) assert.equal(cell.childNodes.length, 0);
-        let submits = 0;
-        node.addEventListener('submit', () => submits++);
-        for (const cell of checkboxes) {
-            assert.equal(
-                cell.querySelector(
-                    'button, input, a, [role="checkbox"], [tabindex]'
-                ),
-                null
+    for (const [relationship, makePage] of [
+        ['direct', portalPage],
+        ['Lookup', lookupPortalPage],
+    ] as const) {
+        it(`shows one passive mark for a literal true in a read-only Grid Checkbox under a ${relationship} parent`, async (test) => {
+            const returned = checkboxList({ readOnly: true });
+            const table = returned.tableIdsToLinkedTableStates[tableId]!;
+            table.recordIdsToAirtableRecords.rec_null = {
+                id: 'rec_null',
+                fields: { [fieldId]: null },
+            };
+            returned.recordIds = [
+                'rec_checked',
+                'rec_unchecked',
+                'rec_null',
+                recordId,
+            ];
+            const original = structuredClone(returned);
+            const fixture = await mount(
+                test,
+                returned,
+                makePage({
+                    disableInlineEdit: true,
+                    allowEditingRecords: false,
+                }),
+                undefined,
+                4
             );
-            cell.click();
-        }
-        await fixture.settle();
-        assert.equal(submits, 0);
-        assert.deepEqual(fixture.routes, [list]);
-        assert.deepEqual(fixture.saves, []);
-        assert.deepEqual(fixture.failures, []);
-        assert.deepEqual(returned, original);
-    });
+            const node: HTMLElement = fixture.view.node;
+            const checkboxes = cells(node);
+            assert.deepEqual(
+                checkboxes.map((cell) => cell.closest('tr')?.dataset.recordId),
+                returned.recordIds
+            );
+            const [checked, ...empty] = checkboxes;
+            assert.ok(checked);
+            assert.deepEqual(
+                Array.from(
+                    checked.querySelectorAll(
+                        '[data-checkbox-grid-value="true"]'
+                    ),
+                    (mark) => mark.getAttribute('aria-hidden')
+                ),
+                ['true']
+            );
+            assert.deepEqual(
+                Array.from(
+                    checked.querySelectorAll('.sr-only'),
+                    (label) => label.textContent
+                ),
+                ['true']
+            );
+            for (const cell of empty) assert.equal(cell.childNodes.length, 0);
+            let submits = 0;
+            node.addEventListener('submit', () => submits++);
+            for (const cell of checkboxes) {
+                assert.equal(
+                    cell.querySelector(
+                        'button, input, a, [role="checkbox"], [tabindex]'
+                    ),
+                    null
+                );
+                cell.click();
+            }
+            await fixture.settle();
+            assert.equal(submits, 0);
+            assert.deepEqual(fixture.routes, [list]);
+            assert.deepEqual(fixture.saves, []);
+            assert.deepEqual(fixture.failures, []);
+            assert.deepEqual(returned, original);
+        });
+    }
 
     it('keeps a child-masked read-only Grid Checkbox concealed before reading it', async (test) => {
         const returned = checkboxList({ readOnly: true });

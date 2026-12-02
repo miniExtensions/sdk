@@ -34,6 +34,8 @@ import {
     createFormPageOwner,
     FormPageError,
     createFormSaveInput,
+    createFormCompletionCountdown,
+    projectFormCompletion,
     createScalarFormRecordProjection,
     makeDefaultSuccessMessage,
     normalizeFormSaveResult,
@@ -41,6 +43,7 @@ import {
     reconcileFormComputeResult,
     getEffectiveFormTracking,
     isFormTrackingDisclosureVisible,
+    type FormCompletionConfiguration,
     type FormFieldVisibility,
     type FormAttachmentController,
     type FormPageOwner,
@@ -214,6 +217,91 @@ let connection: {
 let request: AbortController | null = null;
 const pendingChildDeleteCancels = new WeakMap<AbortSignal, () => boolean>();
 let disposeFormControls = (): void => {};
+let closeDocumentGeneration = 0;
+let disposeCloseCompletion: (() => void) | null = null;
+const clearCloseCompletion = (): void => {
+    const dispose = disposeCloseCompletion;
+    disposeCloseCompletion = null;
+    dispose?.();
+};
+
+const showCloseCompletion = (
+    ownerWindow: Window,
+    language: RuntimeLanguage,
+    configuration: FormCompletionConfiguration,
+    isCurrent: () => boolean
+): void => {
+    if (!isCurrent()) return;
+    // Only published static success copy is resolved on this surface.
+    const { labels, message, duration } = projectFormCompletion({
+        configuration,
+        language,
+        filteredValues: {},
+        unfilteredValues: {},
+        fields: {},
+        linkedTableStates: {},
+    });
+    if (!Number.isFinite(duration) || duration * 1_000 > 2_147_483_647) return;
+
+    const card = element('section', undefined, 'card');
+    card.setAttribute('role', 'alert');
+    const notice = element('p', labels.closing);
+    const body = element('div');
+    if (configuration.successAction) card.append(body);
+    card.append(notice);
+    screenNode.replaceChildren(card);
+
+    let active = true;
+    const ownsCompletion = () => active && card.isConnected && isCurrent();
+    const revealMessage = () => {
+        if (!ownsCompletion()) return;
+        if (message.format === 'html')
+            body.innerHTML = sanitizeQuillHTML(message.text);
+        else body.textContent = message.text;
+    };
+    let messageTimer: number | undefined;
+    if (configuration.successAction) {
+        const delay = configuration.successMessageDelay;
+        if (delay == null) revealMessage();
+        else {
+            const loadingLabel = message.loadingLabel ?? 'Loading';
+            const loading = element('span', loadingLabel);
+            loading.setAttribute('role', 'status');
+            loading.setAttribute('aria-label', loadingLabel);
+            body.append(loading);
+            messageTimer = ownerWindow.setTimeout(
+                revealMessage,
+                Math.ceil(Math.max(0, delay) * 1_000)
+            );
+        }
+    }
+    const countdown = createFormCompletionCountdown({
+        start: duration,
+        clock: {
+            now: () => ownerWindow.performance.now(),
+            setTimeout: (callback, milliseconds) =>
+                ownerWindow.setTimeout(callback, Math.ceil(milliseconds)),
+            clearTimeout: (handle) =>
+                ownerWindow.clearTimeout(handle as number),
+        },
+        onComplete: () => {
+            if (!ownsCompletion()) return;
+            try {
+                ownerWindow.close();
+            } catch {
+                // Some browsers reject self-close. The owning card can still guide the visitor.
+            }
+            if (ownsCompletion()) notice.textContent = labels.canClose;
+        },
+    });
+    disposeCloseCompletion = () => {
+        active = false;
+        if (messageTimer != null) ownerWindow.clearTimeout(messageTimer);
+        countdown.retire();
+    };
+    countdown.start();
+};
+
 let stayConfirmation: { isCurrent(): boolean; dispose(): void } | null = null;
 const clearStayConfirmation = (): void => {
     const previous = stayConfirmation;
@@ -586,6 +674,7 @@ const acceptRootLoad = (
 const load = (sessionNotice?: string): void => {
     cancelConfirmation();
     clearStayConfirmation();
+    clearCloseCompletion();
     void run(
         'Loading the published extension…',
         async ({ visitor, client, signal, current }) => {
@@ -2225,6 +2314,34 @@ const renderForm = (page: FormLoadedResult): void => {
         updateValidationPresentation();
         updateRecoveryReferences();
     };
+    const ownerWindow = card.ownerDocument.defaultView;
+    if (
+        directRootForm &&
+        recordId != null &&
+        ownerWindow != null &&
+        bindingOwner != null
+    ) {
+        const warnBeforeLeaving = (event: BeforeUnloadEvent) => {
+            if (
+                !event.cancelable ||
+                formRetired ||
+                request != null ||
+                !ownsLinkedRender()
+            )
+                return;
+            const { status, draft: currentDraft } =
+                bindingOwner.controller.getState();
+            if (status !== 'ready' || !currentDraft?.dirtyFieldIds.length)
+                return;
+            event.preventDefault();
+            // A nonempty legacy marker requests the browser-owned warning.
+            event.returnValue = 'true';
+        };
+        ownerWindow.addEventListener('beforeunload', warnBeforeLeaving);
+        formControlDisposers.push(() =>
+            ownerWindow.removeEventListener('beforeunload', warnBeforeLeaving)
+        );
+    }
     const useNextValidationSummary =
         directRootForm && manualPages && bindingOwner != null;
     const portalLinkedEdit =
@@ -4405,6 +4522,58 @@ const renderForm = (page: FormLoadedResult): void => {
         if (!canPresentStayField(fieldId, record.data)) return null;
         return { fieldId, delayMs: delay * 1_000, revision, record };
     };
+    const captureCloseSubmission = (input: Readonly<SaveFormInput>) => {
+        const ownerWindow = document.defaultView;
+        const config = settings(page.payload.publicFields);
+        if (
+            !directRootForm ||
+            page.payload.hasParentExtension !== false ||
+            ownerWindow == null ||
+            ownerWindow.top !== ownerWindow ||
+            input.context.type !== 'direct-url' ||
+            visitor.formContext !== context ||
+            input.formRecord.type !== 'create' ||
+            config.afterFormSubmission !== 'close'
+        )
+            return null;
+        const messageDelay = config.successMessageDelay;
+        const closeDelay = config.closeDelay;
+        if (
+            (messageDelay != null &&
+                (typeof messageDelay !== 'number' ||
+                    !Number.isFinite(messageDelay) ||
+                    messageDelay * 1_000 > 2_147_483_647)) ||
+            (closeDelay != null && typeof closeDelay !== 'number')
+        )
+            return null;
+        const configuration: FormCompletionConfiguration = {
+            afterFormSubmission: 'close',
+            successAction: config.successAction === true,
+            successMessageType:
+                config.successMessageType === 'airtableField'
+                    ? 'airtableField'
+                    : 'static',
+            successMessageStatic:
+                typeof config.successMessageStatic === 'string'
+                    ? config.successMessageStatic
+                    : null,
+            successMessageDelay: messageDelay ?? null,
+            closeDelay: closeDelay ?? null,
+            accessingRecordsMethod:
+                typeof config.accessingRecordsMethod === 'string'
+                    ? config.accessingRecordsMethod
+                    : null,
+            sessionExpiration:
+                config.sessionExpiration === 'keep' ? 'keep' : null,
+        };
+        return {
+            ownerWindow,
+            configuration,
+            language: page.language,
+            connection,
+            documentGeneration: closeDocumentGeneration,
+        };
+    };
     const save = (
         prepared?: {
             snapshot: FormDraftSnapshot<AirtableValue>;
@@ -4496,6 +4665,9 @@ const renderForm = (page: FormLoadedResult): void => {
             discard.disabled = true;
             let normalized: ReturnType<typeof normalizeFormSaveResult>;
             let stay: ReturnType<typeof captureStaySubmission> = null;
+            const submission: {
+                close: ReturnType<typeof captureCloseSubmission>;
+            } = { close: null };
             let dispatched = false;
             let knownNotDispatched = false;
             try {
@@ -4515,11 +4687,14 @@ const renderForm = (page: FormLoadedResult): void => {
                         (prepared?.current(dispatched) ?? true),
                     lifecycle: {
                         dispatch: (submitted, revision) => {
-                            if (compute == null)
+                            if (compute == null) {
                                 stay = captureStaySubmission(
                                     submitted,
                                     revision
                                 );
+                                submission.close =
+                                    captureCloseSubmission(submitted);
+                            }
                             const attempt = recovery.begin(
                                 scope,
                                 recordId,
@@ -4927,6 +5102,22 @@ const renderForm = (page: FormLoadedResult): void => {
             )
                 messages.push('An update link email was sent.');
             status([...messages, ...warnings].join(' '));
+            const completion = submission.close;
+            if (completion != null && result.context.type === 'direct-url')
+                showCloseCompletion(
+                    completion.ownerWindow,
+                    completion.language,
+                    completion.configuration,
+                    () =>
+                        current() &&
+                        closeDocumentGeneration ===
+                            completion.documentGeneration &&
+                        visitor.screen === null &&
+                        visitor.formLoadVersion === loadVersion &&
+                        visitor.formContext === context &&
+                        connection === completion.connection &&
+                        sessionKey(client) === formSession
+                );
         });
     card.addEventListener('submit', async (event) => {
         event.preventDefault();
@@ -5204,6 +5395,7 @@ const renderComments = (
 const render = (): void => {
     cancelConfirmation();
     clearStayConfirmation();
+    clearCloseCompletion();
     disposeFormControls();
     disposeFormControls = () => {};
     refreshOuterEditFrame = () => {};
@@ -5571,4 +5763,8 @@ nodeById('disconnect').addEventListener('click', () => {
 });
 setBusy(false);
 document.defaultView?.addEventListener('pagehide', clearStayConfirmation);
+document.defaultView?.addEventListener('pagehide', () => {
+    closeDocumentGeneration++;
+    clearCloseCompletion();
+});
 render();

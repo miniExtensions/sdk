@@ -106,7 +106,8 @@ type Mask = 'obscurePassword' | 'maskPasswordOnLoginScreen' | 'none';
 const numberForm = (
     mask: Mask,
     readOnly = false,
-    native: AirtableValue = 1234
+    native: AirtableValue = 1234,
+    precision = 0
 ) => {
     const form = loadedForm();
     const previous = form.payload.fieldIdsToSchemas.fld_title;
@@ -119,7 +120,7 @@ const numberForm = (
             ...previous.airtableField,
             config: {
                 type: AirtableFieldType.NUMBER,
-                options: { precision: 0 },
+                options: { precision },
             },
         },
         miniExtConfig: {
@@ -142,8 +143,12 @@ const numberForm = (
     form.payload.urlPrefilledFieldIds = [];
     return { form, schema };
 };
-const inputIn = (window: Window, node = window.document) => {
-    const input = node.querySelector('[data-field-id="fld_title"]');
+const inputIn = (
+    window: Window,
+    node = window.document,
+    fieldId = 'fld_title'
+) => {
+    const input = node.querySelector(`[data-field-id="${fieldId}"]`);
     assert.ok(input instanceof window.HTMLInputElement);
     return input;
 };
@@ -155,16 +160,35 @@ const edit = (
     input.value = value;
     input.dispatchEvent(new window.Event('input', { bubbles: true }));
 };
-const mountMain = async (test: TestContext, form: FormLoadedResult) => {
+const mountMain = async (
+    test: TestContext,
+    form: FormLoadedResult,
+    fieldId = 'fld_title',
+    acceptEditSave = false
+) => {
     const saves: SaveFormInput[] = [];
+    const routes: string[] = [];
     const window = environment(test, async (resource, init) => {
         const url = new URL(String(resource));
         assert.equal(url.origin, 'https://sdk.example.test');
         const route = url.searchParams.get('route');
+        if (route) routes.push(route);
         if (route === 'fetchExtensionForEndUser')
             return new Response(JSON.stringify(form));
         if (route === 'saveForm') {
-            saves.push(JSON.parse(String(init?.body)));
+            const save = JSON.parse(String(init?.body)) as SaveFormInput;
+            saves.push(save);
+            if (acceptEditSave) {
+                const record = save.formRecord;
+                assert.equal(record.type, 'edit');
+                return Response.json({
+                    type: 'saved',
+                    tableId: record.tableId,
+                    context: { type: 'direct-url' },
+                    loggedInUserRecord: null,
+                    record: { id: record.recordId, fields: record.data },
+                });
+            }
             return new Response(
                 JSON.stringify({
                     type: 'error',
@@ -194,13 +218,18 @@ const mountMain = async (test: TestContext, form: FormLoadedResult) => {
     );
     await waitFor(
         () =>
-            window.document.querySelector('[data-field-id="fld_title"]') !==
+            window.document.querySelector(`[data-field-id="${fieldId}"]`) !==
                 null &&
             window.document
                 .getElementById('screen')
                 ?.getAttribute('aria-busy') === 'false'
     );
-    return { window, saves, input: inputIn(window) };
+    return {
+        window,
+        saves,
+        routes,
+        input: inputIn(window, window.document, fieldId),
+    };
 };
 const mountFallback = async (
     test: TestContext,
@@ -239,10 +268,16 @@ const mountBinding = async (
     mask: Mask,
     readOnly = false,
     native: AirtableValue = 1234,
-    extraMask: Record<string, unknown> = {}
+    extraMask: Record<string, unknown> = {},
+    root?: { precision: number; direct?: boolean }
 ) => {
     const window = environment(test);
-    const { form, schema } = numberForm(mask, readOnly, native);
+    const { form, schema } = numberForm(
+        mask,
+        readOnly,
+        native,
+        root?.precision
+    );
     schema.miniExtConfig = {
         ...schema.miniExtConfig,
         ...extraMask,
@@ -280,6 +315,8 @@ const mountBinding = async (
     // A caller-owned binding can supply a newer accepted presentation schema
     // while retaining its scalar model. The control must not use mount-time policy.
     let presentation = schema;
+    let beforeChange: (() => void) | undefined;
+    const writes: AirtableValue[] = [];
     const binding = {
         ...owned,
         getSnapshot() {
@@ -292,7 +329,21 @@ const mountBinding = async (
         },
     };
     let changes = 0;
-    const control = mountBoundFormField(binding, schema, () => changes++);
+    const control = mountBoundFormField(
+        {
+            ...binding,
+            setValue(value: AirtableValue) {
+                writes.push(value);
+                return binding.setValue(value);
+            },
+        },
+        schema,
+        () => changes++,
+        undefined,
+        () => beforeChange?.(),
+        undefined,
+        root !== undefined && root.direct !== false
+    );
     window.document.body.append(control.node);
     test.after(() => {
         control.destroy();
@@ -304,8 +355,12 @@ const mountBinding = async (
         binding,
         control,
         saves,
+        writes,
         input: inputIn(window),
         changes: () => changes,
+        beforeChange(callback: () => void) {
+            beforeChange = callback;
+        },
         setPolicy(mask: Mask) {
             presentation = numberForm(mask, readOnly, native).schema;
             control.write(native);
@@ -337,6 +392,445 @@ const mountBinding = async (
         },
     };
 };
+
+const commaNumber = {
+    numberSeparator: 'period-comma',
+    showThousandsSeparator: true,
+    allowNegativeNumbers: true,
+};
+
+const twoPageNumberForm = (required: boolean): FormLoadedResult => {
+    const { form, schema } = numberForm('none', false, 10, 2);
+    const amount = {
+        ...schema,
+        airtableField: {
+            ...schema.airtableField,
+            id: 'fld_amount',
+            name: 'Amount',
+        },
+        miniExtConfig: {
+            ...commaNumber,
+            required,
+            enableSectionHeader: true,
+            headerSectionTitle: 'Validation',
+        },
+    } as RuntimeFieldSchema;
+    const text = (
+        id: string,
+        name: string,
+        config: RuntimeFieldSchema['miniExtConfig']
+    ): RuntimeFieldSchema =>
+        ({
+            fieldType: 'singleLineText',
+            airtableField: {
+                id,
+                name,
+                description: null,
+                isPrimaryField: false,
+                isComputed: false,
+                config: { type: 'singleLineText', options: null },
+            },
+            miniExtConfig: config,
+        }) as RuntimeFieldSchema;
+    const message = text('fld_message', 'Message', {
+        customErrorMessageForFieldValidation:
+            'La valeur doit atteindre le seuil avant de continuer.',
+        fieldValidationConditionalFields: {
+            logicalOperator: 'and',
+            conditions: [
+                {
+                    id: 'numeric-threshold',
+                    type: 'singleCondition',
+                    setting: {
+                        idOrName: { type: 'id', id: 'fld_amount' },
+                        fieldType: 'number',
+                        type: 'greaterThanOrEqualsTo',
+                        value: 10,
+                    },
+                },
+            ],
+        },
+    });
+    const adjacent = text('fld_adjacent', 'Adjacent', {
+        enableSectionHeader: true,
+        headerSectionTitle: 'Finish',
+    });
+    const fields = [amount, message, adjacent];
+    form.language = 'fr';
+    Object.assign(form.payload.publicFields.state, {
+        tableId: 'tbl_numeric_validation',
+        multiPageFormMode: 'multi-page',
+    });
+    Object.assign(form.payload, {
+        hasParentExtension: false,
+        fieldIdsInForm: fields.map((field) => field.airtableField.id),
+        fieldIdsToSchemas: Object.fromEntries(
+            fields.map((field) => [field.airtableField.id, field])
+        ),
+        fieldNamesToSchemas: Object.fromEntries(
+            fields.map((field) => [field.airtableField.name, field])
+        ),
+        formRecord: {
+            type: 'edit',
+            tableId: 'tbl_numeric_validation',
+            recordId: 'rec_numeric_validation',
+            data: {
+                fld_amount: 10,
+                fld_message: 'Explication conservée',
+                fld_adjacent: 'Initial adjacent',
+            },
+        },
+    });
+    return form;
+};
+
+for (const [entry, canonical, required] of [
+    ['12,50', 12.5, false],
+    ['12', 12, false],
+    ['12,50', 12.5, true],
+] as const) {
+    const scenario = required
+        ? 'after a required Amount clear'
+        : 'from a fresh root Edit';
+    it(`reaches Finish ${scenario} with ${entry} and saves numeric ${canonical} once`, async (test) => {
+        const h = await mountMain(
+            test,
+            twoPageNumberForm(required),
+            'fld_amount',
+            true
+        );
+        const form = h.input.closest('form');
+        assert.ok(form);
+        const visible = (node: { closest(selectors: string): unknown }) =>
+            !node.closest('[hidden],[inert]');
+        const button = (label: string) => {
+            const action = [...form.querySelectorAll('button')].find(
+                (candidate) =>
+                    candidate.textContent.trim() === label && visible(candidate)
+            );
+            assert.ok(action);
+            return action;
+        };
+        const enter = (input: typeof h.input, value: string) => {
+            input.focus();
+            edit(h.window, input, value);
+            input.blur();
+        };
+        const adjacent = inputIn(h.window, h.window.document, 'fld_adjacent');
+        const message = inputIn(h.window, h.window.document, 'fld_message');
+        button('Next').click();
+        await waitFor(() => visible(adjacent));
+        enter(adjacent, 'Brouillon adjacent');
+        button('Back').click();
+        await waitFor(() => visible(h.input));
+        enter(h.input, '0');
+        button('Next').click();
+        assert.equal(visible(h.input), true);
+        assert.equal(visible(adjacent), false);
+        enter(h.input, '12.50');
+        assert.equal(h.input.getAttribute('aria-invalid'), 'true');
+        button('Next').click();
+        assert.equal(visible(adjacent), false);
+        const requiredAlert = () =>
+            form.querySelector('[aria-label="Form pages"] [role="alert"]');
+        if (required) {
+            assert.ok(requiredAlert()?.closest('[hidden]'));
+            enter(h.input, '');
+            const next = button('Next');
+            next.focus();
+            next.click();
+            const alert = requiredAlert();
+            assert.ok(alert && visible(alert));
+            assert.equal(
+                alert.querySelector('h3')?.textContent,
+                'Veuillez corriger les champs suivants:'
+            );
+            const links = [...alert.querySelectorAll('li a[href]')];
+            assert.deepEqual(
+                links.map((link) => link.textContent),
+                ['Amount']
+            );
+            const [link] = links;
+            assert.ok(link);
+            assert.equal(link.getAttribute('href'), '#');
+            assert.equal(
+                link.closest('li')?.textContent,
+                'Amount (Le champ est obligatoire)'
+            );
+            const url = h.window.location.href;
+            const click = new h.window.MouseEvent('click', {
+                bubbles: true,
+                cancelable: true,
+            });
+            link.dispatchEvent(click);
+            assert.ok(click.defaultPrevented);
+            assert.ok(h.window.document.activeElement === h.input);
+            assert.equal(h.input.value, '');
+            assert.equal(h.input.getAttribute('aria-invalid'), 'false');
+            assert.equal(h.window.location.href, url);
+            assert.equal(visible(adjacent), false);
+            assert.deepEqual(h.routes, ['fetchExtensionForEndUser']);
+            assert.equal(h.saves.length, 0);
+        }
+        enter(h.input, entry);
+        assert.equal(h.input.getAttribute('aria-invalid'), 'false');
+        if (required) assert.ok(requiredAlert()?.closest('[hidden]'));
+        assert.equal(h.input.value, entry === '12' ? '12,00' : entry);
+        button('Next').click();
+        await waitFor(() => visible(adjacent));
+        assert.equal(adjacent.value, 'Brouillon adjacent');
+        assert.equal(message.value, 'Explication conservée');
+        assert.deepEqual(h.routes, ['fetchExtensionForEndUser']);
+        assert.equal(h.saves.length, 0);
+        button('Save').click();
+        await waitFor(
+            () =>
+                h.window.document.getElementById('status')?.textContent ===
+                'Saved record rec_numeric_validation.'
+        );
+        assert.equal(h.saves.length, 1);
+        assert.deepEqual(h.routes, ['fetchExtensionForEndUser', 'saveForm']);
+        assert.deepEqual(h.saves[0]?.formRecord, {
+            type: 'edit',
+            tableId: 'tbl_numeric_validation',
+            recordId: 'rec_numeric_validation',
+            data: {
+                fld_amount: canonical,
+                fld_message: 'Explication conservée',
+                fld_adjacent: 'Brouillon adjacent',
+            },
+        });
+        assert.deepEqual(h.saves[0]?.formFieldIdsWithUnsavedChanges, [
+            'fld_adjacent',
+            'fld_amount',
+        ]);
+    });
+}
+
+it('retires configured Number Review on an invalid edit and requires an input event to repair it', async (test) => {
+    const { form, schema } = numberForm('none', false, 7, 2);
+    schema.miniExtConfig = {
+        ...schema.miniExtConfig,
+        ...commaNumber,
+    } as RuntimeFieldSchema['miniExtConfig'];
+    form.language = 'fr';
+    form.payload.hasParentExtension = false;
+    form.payload.publicFields.state.promptUserBeforeSubmission = true;
+    const h = await mountMain(test, form, 'fld_title', true);
+    const card = h.input.closest('form');
+    assert.ok(card);
+    const { document } = h.window;
+    const submit = () =>
+        card.dispatchEvent(
+            new h.window.Event('submit', { bubbles: true, cancelable: true })
+        );
+    const openReview = async () => {
+        submit();
+        await waitFor(() => document.querySelector('dialog') !== null);
+        const dialog = document.querySelector('dialog');
+        const confirm = [...(dialog?.querySelectorAll('button') ?? [])].find(
+            (button) => button.textContent === 'Confirm'
+        );
+        assert.ok(dialog && confirm);
+        return { dialog, confirm };
+    };
+
+    assert.equal(h.input.value, '7,00');
+    const stale = await openReview();
+    assert.ok(h.input.closest('[inert]'));
+    edit(h.window, h.input, '-');
+    assert.equal(stale.dialog.isConnected, false);
+    assert.equal(h.input.value, '-');
+    assert.equal(h.input.getAttribute('aria-invalid'), 'true');
+    stale.confirm.click();
+    await waitFor(() => h.input.closest('[inert]') === null);
+    assert.deepEqual(h.routes, ['fetchExtensionForEndUser']);
+
+    h.input.value = '7,00';
+    submit();
+    await waitFor(() => h.input.closest('[inert]') === null);
+    assert.equal(document.querySelector('dialog'), null);
+    assert.equal(h.input.getAttribute('aria-invalid'), 'true');
+    assert.deepEqual(h.routes, ['fetchExtensionForEndUser']);
+    assert.equal(h.saves.length, 0);
+
+    edit(h.window, h.input, '7,00');
+    assert.equal(h.input.getAttribute('aria-invalid'), 'false');
+    const repaired = await openReview();
+    assert.deepEqual(h.routes, ['fetchExtensionForEndUser']);
+    repaired.confirm.click();
+    await waitFor(
+        () =>
+            document.getElementById('status')?.textContent ===
+            'Saved record record_number_synthetic.'
+    );
+    assert.deepEqual(h.routes, ['fetchExtensionForEndUser', 'saveForm']);
+    assert.equal(h.saves.length, 1);
+    assert.equal(h.saves[0].formRecord.data.fld_title, 7);
+    assert.deepEqual(h.saves[0].formFieldIdsWithUnsavedChanges, ['fld_title']);
+});
+
+it('records one configured Number write on same-value repair and refuses writes while inert', async (test) => {
+    const h = await mountBinding(test, 'none', false, 7, commaNumber, {
+        precision: 2,
+    });
+    const wrapper = h.window.document.createElement('div');
+    h.control.node.replaceWith(wrapper);
+    wrapper.append(h.control.node);
+    wrapper.inert = true;
+    edit(h.window, h.input, '8,25');
+    assert.deepEqual(h.writes, []);
+    assert.equal(h.binding.getSnapshot().value, 7);
+    assert.equal(h.input.value, '7,00');
+
+    edit(h.window, h.input, '-');
+    assert.equal(h.input.value, '-');
+    assert.equal(h.input.getAttribute('aria-invalid'), 'true');
+    assert.deepEqual(h.writes, []);
+    assert.equal(h.binding.getSnapshot().dirty, false);
+    wrapper.inert = false;
+
+    h.input.value = '7,00';
+    assert.throws(() => h.control.read(), /valid finite number/);
+    assert.deepEqual(h.writes, []);
+    edit(h.window, h.input, '7,00');
+    edit(h.window, h.input, '7,00');
+    assert.equal(h.control.read(), 7);
+    assert.equal(h.binding.getSnapshot().dirty, true);
+    assert.deepEqual(h.writes, [7]);
+    assert.equal(h.changes(), 1);
+    assert.deepEqual(h.saves, []);
+});
+
+it('keeps native grouping at rest and preserves raw Number text and caret through an accepted echo', async (test) => {
+    const h = await mountBinding(test, 'none', false, 1234.5, commaNumber, {
+        precision: 2,
+    });
+    assert.equal(h.input.value, '1.234,50');
+    h.input.focus();
+    assert.equal(h.input.value, '1234,50');
+    assert.deepEqual(h.writes, []);
+    h.input.value = '001234,567';
+    h.input.setSelectionRange(4, 4);
+    h.input.dispatchEvent(new h.window.Event('input', { bubbles: true }));
+    assert.deepEqual(h.writes, [1234.57]);
+    h.control.write(1234.57);
+    assert.equal(h.input.value, '001234,567');
+    assert.equal(h.input.selectionStart, 4);
+    assert.equal(h.control.read(), 1234.57);
+    h.input.blur();
+    h.input.dispatchEvent(new h.window.Event('change', { bubbles: true }));
+    assert.equal(h.input.value, '1.234,57');
+    assert.deepEqual(h.writes, [1234.57]);
+    assert.equal(h.changes(), 1);
+    assert.deepEqual(h.saves, []);
+});
+
+it('rejects whole invalid Number input, clears its blocker on repair and writes optional null once', async (test) => {
+    const h = await mountBinding(test, 'none', false, 10, commaNumber, {
+        precision: 2,
+    });
+    h.input.focus();
+    for (const value of [
+        '-',
+        '12.50',
+        '1.234,50',
+        '12,50 extra',
+        '9'.repeat(400),
+    ]) {
+        edit(h.window, h.input, value);
+        assert.equal(h.input.value, value);
+        assert.equal(h.control.invalidInput?.(), h.input);
+        assert.throws(() => h.control.read(), /valid finite number/);
+        assert.equal(h.binding.getSnapshot().value, 10);
+        assert.equal(h.binding.getSnapshot().dirty, false);
+    }
+    assert.deepEqual(h.writes, []);
+    edit(h.window, h.input, '12,50');
+    assert.equal(h.control.invalidInput?.(), null);
+    assert.equal(h.input.getAttribute('aria-invalid'), 'false');
+    assert.equal(h.control.read(), 12.5);
+    edit(h.window, h.input, '');
+    assert.equal(h.control.read(), null);
+    h.input.blur();
+    h.input.dispatchEvent(new h.window.Event('change', { bubbles: true }));
+    assert.deepEqual(h.writes, [12.5, null]);
+    assert.deepEqual(h.saves, []);
+});
+
+it('enforces negative Number policy and binds a required clear as null', async (test) => {
+    const h = await mountBinding(
+        test,
+        'none',
+        false,
+        10,
+        { ...commaNumber, allowNegativeNumbers: false, required: true },
+        { precision: 2 }
+    );
+    edit(h.window, h.input, '-1,25');
+    assert.equal(h.control.invalidInput?.(), h.input);
+    assert.equal(h.binding.getSnapshot().value, 10);
+    assert.deepEqual(h.writes, []);
+    edit(h.window, h.input, '');
+    assert.ok(
+        h.control.invalidInput?.() === null,
+        'A clear must not report invalid syntax.'
+    );
+    assert.equal(h.control.read(), null);
+    assert.deepEqual(h.writes, [null]);
+    edit(h.window, h.input, '12');
+    assert.equal(h.control.invalidInput?.(), null);
+    assert.equal(h.control.read(), 12);
+    assert.deepEqual(h.writes, [null, 12]);
+});
+
+it('rejects a stale root Number edit after replacement, permission loss, masking or retirement', async (test) => {
+    const h = await mountBinding(test, 'none', false, 10, commaNumber, {
+        precision: 2,
+    });
+    h.beforeChange(() =>
+        assert.deepEqual(h.binding.setValue(44), { accepted: true })
+    );
+    edit(h.window, h.input, '12,5');
+    assert.equal(h.input.value, '44,00');
+    assert.deepEqual(h.writes, []);
+    h.setFieldLease(false);
+    edit(h.window, h.input, '13,5');
+    h.setFieldLease(true);
+    h.setPolicy('obscurePassword');
+    edit(h.window, h.input, '14,5');
+    assert.equal(h.input.disabled, true);
+    h.retire();
+    edit(h.window, h.input, '15,5');
+    assert.deepEqual(h.writes, []);
+    assert.equal(h.changes(), 0);
+    assert.deepEqual(h.saves, []);
+});
+
+it('leaves read-only root Number on the previous scalar path', async (test) => {
+    const h = await mountBinding(test, 'none', true, 1234.5, commaNumber, {
+        precision: 2,
+    });
+    assert.equal(h.input.value, '1234.5');
+    assert.equal(h.input.disabled, true);
+    edit(h.window, h.input, '12,50');
+    assert.equal(h.binding.getSnapshot().value, 1234.5);
+    assert.equal(h.binding.getSnapshot().dirty, false);
+    assert.deepEqual(h.writes, []);
+});
+
+it('leaves writable non-root Number on the previous scalar grammar', async (test) => {
+    const h = await mountBinding(test, 'none', false, 10, commaNumber, {
+        precision: 2,
+        direct: false,
+    });
+    edit(h.window, h.input, '12,50');
+    assert.equal(h.binding.getSnapshot().value, 10);
+    assert.equal(h.control.invalidInput?.(), h.input);
+    edit(h.window, h.input, '12.5');
+    assert.equal(h.binding.getSnapshot().value, 12.5);
+    assert.equal(h.control.invalidInput?.(), null);
+});
 
 describe(
     'actual browser starter Number input masking',

@@ -83,6 +83,12 @@ label {
     clip-path: inset(50%);
     white-space: nowrap;
 }
+.starter-country-phone-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 8rem) minmax(0, 1fr);
+    gap: 8px;
+    margin-top: 6px;
+}
 .starter-single-select-list {
     display: grid;
     gap: 8px;
@@ -215,6 +221,19 @@ button.secondary {
 .starter-collaborator-picker {
     margin-block-start: 8px;
 }
+.starter-mobile-contact-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+.starter-mobile-contact-row > input {
+    flex: 1;
+    min-width: 0;
+}
+.starter-mobile-contact-row > button {
+    flex: none;
+    margin: 0;
+}
 .starter-collaborator-options > button {
     display: block;
     width: 100%;
@@ -346,6 +365,10 @@ button:disabled {
     font-size: 11px;
     color: #61718a;
     font-weight: 400;
+}
+.starter-multiline-count {
+    margin: 0;
+    text-align: end;
 }
 #status {
     border-left: 4px solid #86a4e7;

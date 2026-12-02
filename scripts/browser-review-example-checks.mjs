@@ -48,7 +48,7 @@ const writableEmptyId = 'fld_review_percent_writable_empty';
 const ordinaryNumberId = 'fld_review_ordinary_number';
 const editedPercent = 0.425;
 const quantityId = 'fld_review_number_quantity';
-const quantityInput = '1234.5';
+const quantityInput = '1234,50';
 const editedQuantity = 1234.5;
 const decimalComma = { numberSeparator: 'period-comma' };
 const configuredNumberAnswers = [
@@ -1694,9 +1694,21 @@ export async function checkBrowserReviewExample({
                 assert.equal(quantity.type, 'text');
                 assert.equal(quantity.disabled, false);
                 assert.equal(quantity.closest('[hidden]'), null);
-                assert.equal(quantity.value, String(initial[quantityId]));
+                assert.equal(quantity.value, '23,75');
+                quantity.focus();
+                assert.equal(document.activeElement, quantity);
+                assert.equal(quantity.value, '23,75');
+                edit(quantityId, '1234.5');
+                assert.equal(quantity.value, '1234.5');
+                assert.equal(quantity.getAttribute('aria-invalid'), 'true');
+                assert.equal(saves().length, 0);
                 edit(quantityId, quantityInput);
                 assert.equal(quantity.getAttribute('aria-invalid'), 'false');
+                assert.equal(document.activeElement, quantity);
+                assert.equal(quantity.value, quantityInput);
+                assert.equal(saves().length, 0);
+                quantity.blur();
+                assert.equal(quantity.value, expectedNumberRows[quantityId]);
                 let dialog = await open();
                 assert.deepEqual(
                     [...dialog.querySelectorAll('dt')].map(

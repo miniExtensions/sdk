@@ -56,6 +56,10 @@ import {
     completeCollaboratorBrowserSource,
 } from './complete-collaborator-browser-checks.mjs';
 import { createProcessGroupObserver } from './process-group-observer.mjs';
+import {
+    assertStarterConfirmationSDKInputs,
+    prepareStarterConfirmationProof,
+} from './browser-linked-child-confirmation-native.mjs';
 import './process-group-observer.test.mjs';
 import './attachment-phase-receipts.test.mjs';
 import './browser-rich-text-zoom.test.mjs';
@@ -2338,6 +2342,241 @@ test('browser input containment checks real paths rather than symlink names', as
             fixture.consumer
         ),
         /escapes the clean consumer/
+    );
+});
+
+async function starterConfirmationInputFixture(t) {
+    const vendor = 'vendor/phone-number-input';
+    const headless = `${vendor}/sdk-headless.js`;
+    const helpers = `${vendor}/packages/phone/helpers.js`;
+    const metadata = `${vendor}/packages/phone/metadata.json`;
+    const unrelated = `${vendor}/react-peer.js`;
+    const otherVendor = 'dist/vendor/other/helper.js';
+    const adaptation = `dist/${vendor}/ADAPTATIONS.json`;
+    const esm = 'dist/esm/ui/index.js';
+    const cjs = 'dist/cjs/ui/index.js';
+    const source = {
+        [headless]:
+            "module.exports = require('./packages/phone/helpers.js');\n",
+        [helpers]: "module.exports = require('./metadata.json');\n",
+        [metadata]: '{"country":"GB"}\n',
+        [unrelated]: 'module.exports = null;\n',
+    };
+    const digest = (value) => createHash('sha256').update(value).digest('hex');
+    const edge = (from, specifier, target) => ({
+        from,
+        specifier,
+        target,
+        external: false,
+        line: 1,
+    });
+    const manifest = {
+        schemaVersion: 2,
+        runtimeEdges: [
+            edge(headless, './packages/phone/helpers.js', helpers),
+            edge(helpers, './metadata.json', metadata),
+        ],
+    };
+    const entries = {
+        'package.json': JSON.stringify({
+            name: '@miniextensions/sdk',
+            exports: { './ui': `./${esm}` },
+        }),
+        [esm]: `import phone from '../../${headless}';\nexport const country = phone.country;\n`,
+        [cjs]: 'module.exports = {};\n',
+        [otherVendor]: 'module.exports = null;\n',
+        [adaptation]: JSON.stringify(manifest),
+        'examples/browser/index.html': '<!doctype html><main></main>\n',
+        'examples/browser/styles.css': '\n',
+        'examples/browser/src/main.ts': `
+import { country } from '@miniextensions/sdk/ui';
+import './portal.ts';
+import './linkedChildPanel.ts';
+import './confirmation.ts';
+console.log(country);
+`,
+        ...Object.fromEntries(
+            ['portal', 'linkedChildPanel', 'confirmation'].map((name) => [
+                `examples/browser/src/${name}.ts`,
+                `console.log('${name}');\n`,
+            ])
+        ),
+        ...Object.fromEntries(
+            Object.entries(source).map(([name, bytes]) => [
+                `dist/${name}`,
+                bytes,
+            ])
+        ),
+    };
+    const { root, archive: archivePath } = await archiveFixture(t, entries);
+    const consumer = join(root, 'consumer');
+    const app = join(consumer, 'confirmation-starter');
+    const sdk = 'node_modules/@miniextensions/sdk';
+    const installed = join(consumer, sdk);
+    const archiveSha256 = digest(await readFile(archivePath));
+    await mkdir(app, { recursive: true });
+    for (const [member, bytes] of Object.entries(entries))
+        await write(installed, member, bytes);
+    const input = (member) => `../${sdk}/${member}`;
+    const verify = (members, overrides = {}) =>
+        assertStarterConfirmationSDKInputs({
+            app,
+            installed,
+            inputs: members.map(input),
+            archivePath,
+            archiveSha256,
+            ...overrides,
+        });
+    const rejectInput = (member, reason, overrides) =>
+        assert.rejects(
+            async () => verify([esm, member], overrides),
+            (error) => {
+                assert(error.message.includes(input(member)), error.message);
+                assert.match(error.message, reason);
+                return true;
+            }
+        );
+    return {
+        root,
+        consumer,
+        installed,
+        archivePath,
+        archiveSha256,
+        esm,
+        cjs,
+        headless: `dist/${headless}`,
+        helpers: `dist/${helpers}`,
+        metadata: `dist/${metadata}`,
+        unrelated: `dist/${unrelated}`,
+        otherVendor,
+        adaptation,
+        entries,
+        verify,
+        rejectInput,
+        installedGraphWithUnrelated: {
+            ...manifest,
+            runtimeEdges: [
+                ...manifest.runtimeEdges,
+                edge(headless, './react-peer.js', unrelated),
+            ],
+        },
+    };
+}
+
+test('starter confirmation accepts installed ESM and archive-verified transitive Phone inputs', async (t) => {
+    const fixture = await starterConfirmationInputFixture(t);
+    await fixture.verify([fixture.esm]);
+    await fixture.verify([
+        fixture.metadata,
+        fixture.esm,
+        fixture.headless,
+        fixture.helpers,
+    ]);
+});
+
+test('starter confirmation refuses SDK inputs that resolve outside the installed root', async (t) => {
+    for (const kind of ['esm', 'metadata']) {
+        await t.test(kind, async (t) => {
+            const fixture = await starterConfirmationInputFixture(t);
+            const member = fixture[kind];
+            const outside = join(fixture.root, 'outside');
+            await writeFile(outside, fixture.entries[member]);
+            const installed = join(fixture.installed, member);
+            await rm(installed);
+            await symlink(outside, installed);
+            await fixture.rejectInput(
+                member,
+                /resolves outside installed SDK root/
+            );
+        });
+    }
+});
+
+test('starter confirmation retains the installed lexical path of a bundled Phone symlink', async (t) => {
+    const fixture = await starterConfirmationInputFixture(t);
+    const outside = join(fixture.root, 'outside.json');
+    await writeFile(outside, fixture.entries[fixture.metadata]);
+    const installed = join(fixture.installed, fixture.metadata);
+    await rm(installed);
+    await symlink(outside, installed);
+    await assert.rejects(
+        prepareStarterConfirmationProof({
+            consumer: fixture.consumer,
+            output: fixture.root,
+            root: join(fixture.root, 'package'),
+            archivePath: fixture.archivePath,
+            archiveSha256: fixture.archiveSha256,
+        }),
+        (error) => {
+            assert(
+                error.message.includes(
+                    `../node_modules/@miniextensions/sdk/${fixture.metadata}`
+                ),
+                error.message
+            );
+            assert.match(error.message, /resolves outside installed SDK root/);
+            return true;
+        }
+    );
+});
+
+test('starter confirmation refuses CommonJS and unreachable Phone members', async (t) => {
+    const fixture = await starterConfirmationInputFixture(t);
+    await fixture.rejectInput(
+        fixture.cjs,
+        /must resolve to dist\/esm or the private Phone closure/
+    );
+    await fixture.rejectInput(
+        fixture.otherVendor,
+        /must resolve to dist\/esm or the private Phone closure/
+    );
+    await fixture.rejectInput(
+        fixture.unrelated,
+        /not reachable from sdk-headless\.js/
+    );
+});
+
+test('starter confirmation refuses an installed alias for a reachable Phone input', async (t) => {
+    const fixture = await starterConfirmationInputFixture(t);
+    const alias = fixture.unrelated;
+    await rm(join(fixture.installed, alias));
+    await symlink(
+        join(fixture.installed, fixture.metadata),
+        join(fixture.installed, alias)
+    );
+    await fixture.rejectInput(alias, /symlink|alias|redirect|not reachable/i);
+});
+
+test('starter confirmation refuses a Phone member whose installed bytes differ from the archive', async (t) => {
+    const fixture = await starterConfirmationInputFixture(t);
+    await write(fixture.installed, fixture.metadata, '{"country":"US"}\n');
+    await fixture.rejectInput(
+        fixture.metadata,
+        /differs from admitted archive member/
+    );
+});
+
+test('starter confirmation reads the Phone dependency graph from the archive instead of the installation', async (t) => {
+    const fixture = await starterConfirmationInputFixture(t);
+    await write(
+        fixture.installed,
+        fixture.adaptation,
+        JSON.stringify(fixture.installedGraphWithUnrelated)
+    );
+    await fixture.rejectInput(
+        fixture.unrelated,
+        /not reachable from sdk-headless\.js/
+    );
+});
+
+test('starter confirmation refuses Phone inputs when the archive digest differs', async (t) => {
+    const fixture = await starterConfirmationInputFixture(t);
+    await fixture.rejectInput(
+        fixture.headless,
+        /Admitted archive bytes changed/,
+        {
+            archiveSha256: '0'.repeat(64),
+        }
     );
 });
 

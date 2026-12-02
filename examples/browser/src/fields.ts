@@ -11,6 +11,7 @@ import {
 } from '@miniextensions/sdk';
 import {
     createSelectControl,
+    createPhoneCountryEditor,
     mountSelectControl,
     type SelectControl,
     type SelectionModel,
@@ -23,6 +24,7 @@ import {
     isDateInputTimeZone,
     isNumberInputCompatible,
     parseNumberInputCompatibility,
+    isLocalizedNumericInputValid,
     projectLookupValues,
     removeCollaboratorSelection,
     type SelectFieldAvailability,
@@ -33,6 +35,7 @@ import {
 } from '@miniextensions/sdk/forms';
 import { getReadableStringFromAirtableValue } from '@miniextensions/sdk/formulas';
 import { find } from 'linkifyjs';
+import { UAParser } from 'ua-parser-js';
 import './dateLocales.js';
 import { describeControl, element, labeled } from './dom.js';
 import type {
@@ -117,6 +120,7 @@ export type FieldControl = {
     write(value: AirtableValue): void;
     editable: boolean;
     plainTextInput?: HTMLInputElement;
+    plainMultilineInput?: HTMLTextAreaElement;
     canPresentValidationDetails?(state: FormFieldSnapshot): boolean;
     validationTarget?(): HTMLElement | null;
     invalidInput?(): HTMLInputElement | null;
@@ -638,6 +642,7 @@ export const fieldControl = (
     let write: (next: AirtableValue) => void;
     let editable = !readOnly;
     let destroyed = false;
+    let plainMultilineInput: HTMLTextAreaElement | undefined;
     let refreshReadonlyPresentation: (() => void) | undefined;
     let clearReadonlyPresentation: (() => void) | undefined;
 
@@ -694,11 +699,14 @@ export const fieldControl = (
             input.value = next == null ? '' : String(next);
         };
     } else if (textTypes.has(field.config.type)) {
-        const input =
-            field.config.type === AirtableFieldType.MULTILINE_TEXT ||
-            field.config.type === AirtableFieldType.RICH_TEXT
+        const plainMultiline =
+            field.config.type === AirtableFieldType.MULTILINE_TEXT;
+        const textarea =
+            plainMultiline || field.config.type === AirtableFieldType.RICH_TEXT
                 ? element('textarea')
-                : element('input');
+                : undefined;
+        const input = textarea ?? element('input');
+        if (plainMultiline && !readOnly) plainMultilineInput = textarea;
         if (input instanceof HTMLInputElement) {
             input.type =
                 config !== undefined &&
@@ -780,6 +788,7 @@ export const fieldControl = (
             control.type === 'text'
                 ? control
                 : undefined,
+        plainMultilineInput,
         refreshReadonlyPresentation,
         write: (next) => {
             if (!destroyed) write(next);
@@ -1668,6 +1677,184 @@ function mountCollaboratorSelection(
     };
 }
 
+const physicalContactType = (schema: RuntimeFieldSchema) => {
+    const { fieldType, airtableField } = schema;
+    return (fieldType === AirtableFieldType.EMAIL ||
+        fieldType === AirtableFieldType.URL) &&
+        airtableField.config.type === fieldType &&
+        airtableField.isComputed === false
+        ? fieldType
+        : null;
+};
+
+const allowsContactEditing = ({ miniExtConfig }: RuntimeFieldSchema): boolean =>
+    !hasMaskedValuePolicy(miniExtConfig) &&
+    !(
+        miniExtConfig &&
+        'readOnly' in miniExtConfig &&
+        miniExtConfig.readOnly === true
+    );
+
+let nextMobileContactId = 0;
+
+const mobileContactClearLabels = {
+    en: 'Clear',
+    es: 'Borrar',
+    fr: 'Effacer',
+    vi: 'Xóa',
+    nl: 'Wissen',
+    de: 'Löschen',
+    ja: 'クリア',
+    ko: '지우기',
+    pt: 'Limpar',
+    cs: 'Vymazat',
+    he: 'נקה',
+    it: 'Cancella',
+    ka: 'გასუფთავება',
+    'zh-Hans': '清除',
+    ca: 'Esborra',
+} satisfies Record<NonNullable<FormLoadedResult['language']>, string>;
+
+function mountMobileContactClear(
+    binding: FormFieldBinding,
+    fieldId: string,
+    type: 'email' | 'url',
+    language: FormLoadedResult['language'] | undefined,
+    changed: () => void,
+    beforeChange?: () => void,
+    onError?: (error: unknown) => void
+): FieldControl {
+    const node = element('div');
+    const label = element('label');
+    const row = element('div', undefined, 'starter-mobile-contact-row');
+    const input = element('input');
+    input.type = type;
+    input.dataset.fieldId = fieldId;
+    input.id = 'mx-starter-mobile-contact-' + ++nextMobileContactId;
+    label.htmlFor = input.id;
+    const clear = element(
+        'button',
+        mobileContactClearLabels[language ?? 'en'],
+        'secondary'
+    );
+    clear.type = 'button';
+    const status = element('p', '', 'field-hint');
+    status.id = input.id + '-status';
+    status.setAttribute('role', 'status');
+    row.append(input);
+    node.append(label, row, element('span', fieldId, 'field-hint'), status);
+    let active = true;
+    let destroyed = false;
+
+    const visibleField = (state: FormFieldSnapshot) => {
+        const field = state.field;
+        return !destroyed &&
+            !state.retired &&
+            state.visibility.type === 'visible' &&
+            field?.fieldId === fieldId &&
+            field.fieldType === type &&
+            !field.isComputed &&
+            field.schema.airtableField.id === fieldId &&
+            physicalContactType(field.schema) === type
+            ? field
+            : null;
+    };
+    const canEdit = (state: FormFieldSnapshot, field = visibleField(state)) =>
+        active &&
+        field != null &&
+        state.canEdit &&
+        !state.readOnly &&
+        allowsContactEditing(field.schema) &&
+        (state.value == null || typeof state.value === 'string');
+
+    const render = (state: FormFieldSnapshot) => {
+        if (destroyed) return;
+        const field = visibleField(state);
+        const config = field?.schema.miniExtConfig;
+        const writable = canEdit(state, field);
+        node.hidden = field == null;
+        node.inert = !writable;
+        node.setAttribute('aria-busy', String(state.pending));
+        input.disabled = !writable;
+        const value =
+            field &&
+            !hasMaskedValuePolicy(config) &&
+            typeof state.value === 'string'
+                ? state.value
+                : '';
+        if (input.value !== value) input.value = value;
+        label.textContent = field?.title ?? '';
+        input.placeholder =
+            config && 'placeholderText' in config
+                ? (config.placeholderText ?? '')
+                : '';
+        if (writable && input.value !== '') {
+            if (clear.parentElement !== row) row.append(clear);
+        } else clear.remove();
+        const validation = active && field ? fieldValidationText(state) : '';
+        status.textContent = validation;
+        if (writable && validation) input.setAttribute('aria-invalid', 'true');
+        else input.removeAttribute('aria-invalid');
+        describeControl(input, status.id, writable && validation !== '');
+    };
+    const current = () => {
+        if (!input.isConnected || node.hidden || node.inert) return null;
+        const state = binding.getSnapshot();
+        return canEdit(state) ? state : null;
+    };
+    const commit = (value: string) => {
+        try {
+            const initial = current();
+            if (initial == null || initial.value === value) return;
+            beforeChange?.();
+            // The host may replace or retire the accepted answer before writing.
+            const latest = current();
+            if (
+                latest == null ||
+                latest.value !== initial.value ||
+                !binding.setValue(value).accepted
+            )
+                return;
+            changed();
+        } catch (error) {
+            onError?.(error);
+        } finally {
+            render(binding.getSnapshot());
+        }
+    };
+    const edit = () => commit(input.value);
+    const clearValue = () => {
+        if (clear.isConnected && clear.parentElement === row) commit('');
+    };
+    input.addEventListener('input', edit);
+    input.addEventListener('change', edit);
+    clear.addEventListener('click', clearValue);
+    const stop = binding.subscribe(render);
+    return {
+        node,
+        editable: true,
+        read: () => binding.getSnapshot().value ?? null,
+        write: () => render(binding.getSnapshot()),
+        setActive(next) {
+            if (destroyed || next === active) return;
+            active = next;
+            render(binding.getSnapshot());
+        },
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            input.removeEventListener('input', edit);
+            input.removeEventListener('change', edit);
+            clear.removeEventListener('click', clearValue);
+            input.value = '';
+            clear.remove();
+            node.hidden = true;
+            node.inert = true;
+        },
+    };
+}
+
 const isPhysicalBarcode = (schema: RuntimeFieldSchema): boolean =>
     schema.fieldType === AirtableFieldType.BARCODE &&
     schema.airtableField.config.type === AirtableFieldType.BARCODE &&
@@ -1973,6 +2160,207 @@ function mountCheckboxButton(
     };
 }
 
+const rootNumberOptions = (schema: RuntimeFieldSchema) => {
+    const { airtableField, fieldType, miniExtConfig } = schema;
+    if (
+        fieldType !== AirtableFieldType.NUMBER ||
+        airtableField.config.type !== AirtableFieldType.NUMBER ||
+        airtableField.isComputed !== false ||
+        hasMaskedValuePolicy(miniExtConfig) ||
+        (miniExtConfig != null &&
+            'readOnly' in miniExtConfig &&
+            miniExtConfig.readOnly === true)
+    )
+        return null;
+    const numberSeparator =
+        miniExtConfig != null && 'numberSeparator' in miniExtConfig
+            ? miniExtConfig.numberSeparator
+            : undefined;
+    const allowNegativeNumbers =
+        miniExtConfig != null && 'allowNegativeNumbers' in miniExtConfig
+            ? miniExtConfig.allowNegativeNumbers
+            : undefined;
+    const grouped =
+        miniExtConfig != null &&
+        'showThousandsSeparator' in miniExtConfig &&
+        miniExtConfig.showThousandsSeparator === true;
+    if (numberSeparator == null && !grouped && allowNegativeNumbers == null)
+        return null;
+    return {
+        airtableField: { id: airtableField.id, config: airtableField.config },
+        miniExtFieldConfig: { numberSeparator, allowNegativeNumbers },
+        grouped,
+    };
+};
+
+const boundRootNumberOptions = (state: FormFieldSnapshot, fieldId: string) => {
+    const field = state.field;
+    return !state.retired &&
+        !state.readOnly &&
+        state.revision !== null &&
+        field?.fieldId === fieldId &&
+        field.fieldType === AirtableFieldType.NUMBER &&
+        field.schema.airtableField.id === fieldId
+        ? rootNumberOptions(field.schema)
+        : null;
+};
+
+function mountRootNumber(
+    binding: FormFieldBinding,
+    fieldId: string,
+    changed: () => void,
+    beforeChange?: () => void
+): FieldControl {
+    const node = element('div');
+    const input = element('input');
+    const title = element('span');
+    const label = labeled('', input);
+    label.prepend(title);
+    const status = element('p', '', 'field-hint');
+    status.setAttribute('role', 'status');
+    input.type = 'text';
+    input.inputMode = 'decimal';
+    input.dataset.fieldId = fieldId;
+    node.append(label, status);
+
+    const invalidMessage = 'Enter a valid finite number.';
+    let destroyed = false;
+    let invalidDraft = false;
+    let lastInput = '';
+    let displayedValue: AirtableValue | undefined;
+    let displayedFormat: string | undefined;
+    const render = (formatDisplay = false) => {
+        if (destroyed) return;
+        const state = binding.getSnapshot();
+        const visible = !state.retired && state.visibility.type === 'visible';
+        const options = visible ? boundRootNumberOptions(state, fieldId) : null;
+        const format = options === null ? undefined : JSON.stringify(options);
+        input.disabled = options === null || !state.canEdit;
+        node.hidden = !visible;
+        node.inert = input.disabled;
+        node.setAttribute('aria-busy', String(state.pending));
+        title.textContent = state.field?.title ?? '';
+        if (
+            displayedFormat !== format ||
+            !Object.is(displayedValue, state.value)
+        ) {
+            displayedFormat = format;
+            displayedValue = state.value;
+            invalidDraft = false;
+            formatDisplay = true;
+        }
+        if (formatDisplay && !invalidDraft) {
+            const text =
+                options !== null &&
+                typeof state.value === 'number' &&
+                Number.isFinite(state.value)
+                    ? formatNumberInputCompatibility(
+                          state.value,
+                          options.airtableField.config,
+                          options.miniExtFieldConfig.numberSeparator,
+                          options.grouped &&
+                              input.ownerDocument.activeElement !== input
+                      )
+                    : '';
+            if (input.value !== text) input.value = text;
+            lastInput = text;
+        }
+        input.setAttribute(
+            'aria-invalid',
+            String(invalidDraft && !input.disabled)
+        );
+        status.textContent =
+            invalidDraft && !input.disabled
+                ? invalidMessage
+                : fieldValidationText(state);
+    };
+    const visibleInput = () =>
+        input.isConnected && input.closest('[hidden]') === null;
+    const edit = () => {
+        const draft = input.value;
+        if (destroyed || !visibleInput() || draft === lastInput) return;
+        const state = binding.getSnapshot();
+        const options = boundRootNumberOptions(state, fieldId);
+        if (
+            !state.canEdit ||
+            state.visibility.type !== 'visible' ||
+            options === null
+        ) {
+            render(true);
+            return;
+        }
+        // Review inerts the inputs. Invalidate its capture before deciding
+        // whether this edit is allowed to reach the binding.
+        beforeChange?.();
+        if (destroyed) return;
+        const current = binding.getSnapshot();
+        if (
+            !visibleInput() ||
+            !current.canEdit ||
+            current.visibility.type !== 'visible' ||
+            current.revision !== state.revision ||
+            !Object.is(current.value, state.value) ||
+            JSON.stringify(boundRootNumberOptions(current, fieldId)) !==
+                JSON.stringify(options)
+        ) {
+            render(true);
+            return;
+        }
+        const invalid =
+            draft === '-' || !isLocalizedNumericInputValid(draft, options);
+        if (!invalid && input.closest('[inert]') !== null) {
+            input.value = lastInput;
+            return;
+        }
+        const repaired = invalidDraft && !invalid;
+        invalidDraft = invalid;
+        lastInput = draft;
+        if (input.value !== draft) input.value = draft;
+        if (invalidDraft) {
+            render();
+            return;
+        }
+        const next = parseNumberInputCompatibility(
+            draft,
+            options.airtableField.config
+        );
+        if (!repaired && Object.is(state.value ?? null, next)) {
+            render();
+            return;
+        }
+        // The owner publishes synchronously. A canonical echo must retain the raw text and caret.
+        displayedValue = next;
+        const result = binding.setValue(next);
+        if (result.accepted) changed();
+        render(!result.accepted);
+    };
+    const formatForFocus = () => render(true);
+    input.addEventListener('input', edit);
+    input.addEventListener('focus', formatForFocus);
+    input.addEventListener('blur', formatForFocus);
+    const stop = binding.subscribe(() => render());
+    render(true);
+    return {
+        node,
+        editable: true,
+        invalidInput: () => (invalidDraft && !input.disabled ? input : null),
+        read() {
+            if (invalidDraft && !input.disabled)
+                throw new Error(invalidMessage);
+            return binding.getSnapshot().value ?? null;
+        },
+        write: () => render(),
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            input.removeEventListener('input', edit);
+            input.removeEventListener('focus', formatForFocus);
+            input.removeEventListener('blur', formatForFocus);
+        },
+    };
+}
+
 const rootPercentOptions = (schema: RuntimeFieldSchema) => {
     const { airtableField, fieldType, miniExtConfig } = schema;
     if (
@@ -2170,6 +2558,226 @@ function mountRootPercent(
     };
 }
 
+const countryPhoneOptions = (schema: RuntimeFieldSchema) => {
+    const { fieldType, airtableField, miniExtConfig: config } = schema;
+    if (
+        fieldType !== AirtableFieldType.PHONE_NUMBER ||
+        airtableField.config.type !== AirtableFieldType.PHONE_NUMBER ||
+        airtableField.isComputed !== false ||
+        config == null ||
+        !('showCountryCodes' in config) ||
+        config.showCountryCodes !== true ||
+        ('readOnly' in config && config.readOnly === true) ||
+        hasMaskedValuePolicy(config)
+    )
+        return null;
+    return {
+        country:
+            'defaultCountryCode' in config &&
+            typeof config.defaultCountryCode === 'string'
+                ? config.defaultCountryCode
+                : undefined,
+        placeholder:
+            'placeholderText' in config &&
+            typeof config.placeholderText === 'string'
+                ? config.placeholderText
+                : undefined,
+    };
+};
+
+let nextCountryPhoneId = 0;
+
+function mountCountryPhone(
+    binding: FormFieldBinding,
+    fieldId: string,
+    changed: () => void,
+    beforeChange?: () => void
+): FieldControl {
+    const node = element('div', '', 'starter-country-phone');
+    const title = element('label');
+    const controls = element('div', '', 'starter-country-phone-controls');
+    const country = element('select');
+    country.setAttribute('aria-label', 'Country');
+    const input = element('input');
+    input.type = 'tel';
+    input.autocomplete = 'tel';
+    input.dataset.fieldId = fieldId;
+    input.id = `mx-starter-country-phone-${++nextCountryPhoneId}`;
+    title.htmlFor = input.id;
+    const status = element('p', '', 'field-hint');
+    status.setAttribute('role', 'status');
+    controls.append(country, input);
+    node.append(title, controls, status);
+
+    type Editor = ReturnType<typeof createPhoneCountryEditor>;
+    let editor: Editor | undefined;
+    let displayedValue: AirtableValue | undefined;
+    let defaultCountry: string | undefined;
+    let populated = false;
+    let destroyed = false;
+    let active = false;
+    let activityRevision = 0;
+    const current = (snapshot: FormFieldSnapshot) => {
+        const field = snapshot.field;
+        return !destroyed &&
+            !snapshot.retired &&
+            !snapshot.readOnly &&
+            snapshot.visibility.type === 'visible' &&
+            field?.fieldId === fieldId &&
+            field.fieldType === AirtableFieldType.PHONE_NUMBER &&
+            field.schema.airtableField.id === fieldId
+            ? countryPhoneOptions(field.schema)
+            : null;
+    };
+    const render = (state: FormFieldSnapshot) => {
+        const options = current(state);
+        node.hidden = options === null;
+        const disabled = options === null || !active || !state.canEdit;
+        node.inert = country.disabled = input.disabled = disabled;
+        node.setAttribute('aria-busy', String(state.pending));
+        title.textContent = options ? (state.field?.title ?? '') : '';
+        status.textContent = options ? fieldValidationText(state) : '';
+        if (options?.placeholder === undefined)
+            input.removeAttribute('placeholder');
+        else input.placeholder = options.placeholder;
+        if (!options) {
+            editor = undefined;
+            input.value = country.value = '';
+            return;
+        }
+        if (
+            !editor ||
+            !Object.is(displayedValue, state.value) ||
+            defaultCountry !== options.country
+        ) {
+            displayedValue = state.value;
+            defaultCountry = options.country;
+            editor = createPhoneCountryEditor(
+                typeof state.value === 'string' ? state.value : null,
+                defaultCountry
+            );
+        }
+        if (!populated) {
+            country.replaceChildren(
+                ...editor.countries.map(({ label, value }) => {
+                    const option = element('option', label);
+                    option.value = value;
+                    return option;
+                })
+            );
+            populated = true;
+        }
+        const view = editor.getSnapshot();
+        if (country.value !== view.country) country.value = view.country;
+        if (input.value !== view.text) input.value = view.text;
+    };
+    const canWrite = (state: FormFieldSnapshot) =>
+        active &&
+        node.isConnected &&
+        node.closest('[hidden], [inert]') === null &&
+        state.canEdit &&
+        current(state) !== null;
+    const edit = (apply: (editor: Editor) => void) => {
+        const state = binding.getSnapshot();
+        if (!editor || !canWrite(state)) return;
+        const currentEditor = editor;
+        apply(currentEditor);
+        const next = currentEditor.getSnapshot().value;
+        if (!Object.is(state.value ?? null, next)) {
+            const revision = activityRevision;
+            beforeChange?.();
+            const latest = binding.getSnapshot();
+            if (
+                revision !== activityRevision ||
+                editor !== currentEditor ||
+                !canWrite(latest) ||
+                latest.revision !== state.revision ||
+                !Object.is(latest.value, state.value) ||
+                current(latest)?.country !== current(state)?.country
+            ) {
+                editor = undefined;
+                render(latest);
+                return;
+            }
+            displayedValue = next;
+            if (binding.setValue(next).accepted) changed();
+            else editor = undefined;
+        }
+        render(binding.getSnapshot());
+    };
+    const editInput = () => edit((currentEditor) => currentEditor.input(input));
+    const editKey = (event: KeyboardEvent) => {
+        if (event.key === 'Backspace' || event.key === 'Delete')
+            edit((currentEditor) => currentEditor.keyDown(input, event));
+    };
+    const selectCountry = () => {
+        edit((currentEditor) => currentEditor.selectCountry(country.value));
+        if (canWrite(binding.getSnapshot())) input.focus();
+    };
+    input.addEventListener('input', editInput);
+    input.addEventListener('keydown', editKey);
+    country.addEventListener('change', selectCountry);
+    const stop = binding.subscribe(render);
+    render(binding.getSnapshot());
+    return {
+        node,
+        editable: true,
+        read: () => binding.getSnapshot().value ?? null,
+        write: () => render(binding.getSnapshot()),
+        setActive(next) {
+            if (active === next) return;
+            active = next;
+            activityRevision++;
+            render(binding.getSnapshot());
+        },
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            input.removeEventListener('input', editInput);
+            input.removeEventListener('keydown', editKey);
+            country.removeEventListener('change', selectCountry);
+            render(binding.getSnapshot());
+        },
+    };
+}
+
+const textCharacterLimit = (config: RuntimeFieldSchema['miniExtConfig']) => {
+    const limit =
+        config && 'characterLimit' in config
+            ? config.characterLimit
+            : undefined;
+    return typeof limit === 'number' &&
+        Number.isSafeInteger(limit) &&
+        limit >= 0
+        ? limit
+        : undefined;
+};
+
+const currentMultilineLimit = (state: FormFieldSnapshot, fieldId: string) => {
+    const field = state.field;
+    if (
+        state.retired ||
+        !state.canEdit ||
+        state.visibility.type !== 'visible' ||
+        field?.fieldId !== fieldId ||
+        field.schema.airtableField.id !== fieldId ||
+        field.fieldType !== AirtableFieldType.MULTILINE_TEXT ||
+        field.schema.fieldType !== AirtableFieldType.MULTILINE_TEXT ||
+        field.schema.airtableField.config.type !==
+            AirtableFieldType.MULTILINE_TEXT ||
+        field.schema.airtableField.isComputed === true
+    )
+        return undefined;
+    const config = field.schema.miniExtConfig;
+    if (
+        (config != null && 'readOnly' in config && config.readOnly === true) ||
+        hasMaskedValuePolicy(config)
+    )
+        return undefined;
+    return textCharacterLimit(config);
+};
+
 /** Stock renderer for a caller-owned binding; unmount leaves draft/model ownership intact. */
 export function mountBoundFormField(
     binding: FormFieldBinding,
@@ -2185,6 +2793,26 @@ export function mountBoundFormField(
     richTextOwner?: BoundRichTextOwner
 ): FieldControl {
     const initial = binding.getSnapshot();
+    const contactType = physicalContactType(schema);
+    if (
+        directRootForm &&
+        existingRecord &&
+        contactType != null &&
+        !initial.readOnly &&
+        allowsContactEditing(schema) &&
+        new UAParser(
+            document.defaultView?.navigator.userAgent ?? ''
+        ).getDevice().type === 'mobile'
+    )
+        return mountMobileContactClear(
+            binding,
+            schema.airtableField.id,
+            contactType,
+            formLanguage,
+            changed,
+            beforeChange,
+            onError
+        );
     if (
         directRootForm &&
         existingRecord &&
@@ -2455,11 +3083,35 @@ export function mountBoundFormField(
     }
     if (
         directRootForm &&
+        !existingRecord &&
+        !initial.readOnly &&
+        countryPhoneOptions(schema) !== null
+    )
+        return mountCountryPhone(
+            binding,
+            schema.airtableField.id,
+            changed,
+            beforeChange
+        );
+    if (
+        directRootForm &&
         !initial.readOnly &&
         rootPercentOptions(schema) !== null &&
         boundRootPercentOptions(initial, schema.airtableField.id) !== null
     )
         return mountRootPercent(
+            binding,
+            schema.airtableField.id,
+            changed,
+            beforeChange
+        );
+    if (
+        directRootForm &&
+        initial.scalar?.kind === 'number' &&
+        rootNumberOptions(schema) !== null &&
+        boundRootNumberOptions(initial, schema.airtableField.id) !== null
+    )
+        return mountRootNumber(
             binding,
             schema.airtableField.id,
             changed,
@@ -2909,23 +3561,43 @@ export function mountBoundFormField(
     status.setAttribute('role', 'status');
     control.node.append(status);
     const plainTextInput = directRootForm ? control.plainTextInput : undefined;
-    const config = schema.miniExtConfig;
-    const configuredLimit =
-        config && 'characterLimit' in config
-            ? config.characterLimit
-            : undefined;
-    const characterLimit =
-        typeof configuredLimit === 'number' &&
-        Number.isSafeInteger(configuredLimit) &&
-        configuredLimit >= 0
-            ? configuredLimit
-            : undefined;
+    const characterLimit = textCharacterLimit(schema.miniExtConfig);
     if (plainTextInput && characterLimit !== undefined)
         plainTextInput.setAttribute('maxlength', String(characterLimit));
+    const multilineInput =
+        directRootForm &&
+        existingRecord &&
+        schema.fieldType === AirtableFieldType.MULTILINE_TEXT
+            ? control.plainMultilineInput
+            : undefined;
+    const multilineCount = multilineInput
+        ? element('p', '', 'field-hint starter-multiline-count')
+        : undefined;
+    if (multilineCount) multilineCount.title = 'Character Limit';
+    const clearMultilineLimit = () => {
+        multilineInput?.removeAttribute('maxlength');
+        if (multilineCount) {
+            multilineCount.textContent = '';
+            multilineCount.remove();
+        }
+    };
     const allowReadOnlyPresentation =
         directRootForm && isUnmaskedReadOnlyText(schema);
     let revision = initial.revision;
     const stop = binding.subscribe((state) => {
+        if (multilineInput && multilineCount) {
+            const limit = currentMultilineLimit(state, schema.airtableField.id);
+            if (limit === undefined) {
+                clearMultilineLimit();
+            } else {
+                multilineInput.setAttribute('maxlength', String(limit));
+                const length =
+                    typeof state.value === 'string' ? state.value.length : 0;
+                multilineCount.textContent = `${length}/${limit}`;
+                if (multilineCount.parentElement == null)
+                    control.node.insertBefore(multilineCount, status);
+            }
+        }
         control.node.setAttribute('aria-busy', String(state.pending));
         const validation = fieldValidationText(state);
         status.textContent = validation;
@@ -2969,6 +3641,7 @@ export function mountBoundFormField(
     const destroy = control.destroy;
     control.destroy = () => {
         stop();
+        clearMultilineLimit();
         destroy();
     };
     return control;

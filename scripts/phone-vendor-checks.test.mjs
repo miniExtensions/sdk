@@ -25,7 +25,7 @@ test('checks the complete frozen private Phone closure without importing it', ()
     assert.deepEqual(assertPhoneVendor(), {
         packages: 8,
         runtimeFiles: 111,
-        privateFiles: 146,
+        privateFiles: 148,
         rewrites: 34,
         external: ['react'],
     });

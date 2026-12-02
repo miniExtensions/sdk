@@ -34,6 +34,7 @@ import {
     createFormPageOwner,
     FormPageError,
     createFormSaveInput,
+    makeDefaultSuccessMessage,
     normalizeFormSaveResult,
     openLoadedFormDraft,
     type FormFieldVisibility,
@@ -206,6 +207,47 @@ let connection: {
 let request: AbortController | null = null;
 const pendingChildDeleteCancels = new WeakMap<AbortSignal, () => boolean>();
 let disposeFormControls = (): void => {};
+let stayConfirmation: { isCurrent(): boolean; dispose(): void } | null = null;
+const clearStayConfirmation = (): void => {
+    const previous = stayConfirmation;
+    stayConfirmation = null;
+    previous?.dispose();
+};
+
+const showStayConfirmation = (
+    text: string,
+    delayMs: number,
+    isCurrent: () => boolean
+): void => {
+    const ownerWindow = document.defaultView;
+    if (ownerWindow == null || !isCurrent()) return;
+    const alert = element('p', undefined, 'card');
+    alert.setAttribute('role', 'alert');
+    alert.style.whiteSpace = 'pre-wrap';
+    alert.hidden = true;
+    screenNode.append(alert);
+    const show = ownerWindow.setTimeout(() => {
+        if (stayConfirmation !== confirmation) return;
+        if (isCurrent()) {
+            alert.textContent = text;
+            alert.hidden = false;
+        } else clearStayConfirmation();
+    }, delayMs);
+    // The native Stay toast ends five seconds after its configured delay.
+    const hide = ownerWindow.setTimeout(() => {
+        if (stayConfirmation === confirmation) clearStayConfirmation();
+    }, delayMs + 5_000);
+    const confirmation = {
+        isCurrent,
+        dispose() {
+            ownerWindow.clearTimeout(show);
+            ownerWindow.clearTimeout(hide);
+            alert.textContent = '';
+            alert.remove();
+        },
+    };
+    stayConfirmation = confirmation;
+};
 const adjacentEditLabels = {
     en: ['Previous record', 'Next record'],
     es: ['Anterior', 'Siguiente'],
@@ -534,6 +576,7 @@ const acceptRootLoad = (
 };
 const load = (sessionNotice?: string): void => {
     cancelConfirmation();
+    clearStayConfirmation();
     void run(
         'Loading the published extension…',
         async ({ visitor, client, signal, current }) => {
@@ -1205,17 +1248,20 @@ const renderForm = (page: FormLoadedResult): void => {
         loadVersion === opening.loadVersion
             ? opening.duplicate
             : undefined;
-    const visibilityFor = (data: Readonly<Record<string, AirtableValue>>) =>
+    const visibilityFor = (
+        data: Readonly<Record<string, AirtableValue>>,
+        form = page
+    ) =>
         composeFormFieldVisibility({
-            fieldIds: page.payload.fieldIdsInForm.filter(
-                (id) => page.payload.fieldIdsToSchemas[id] != null
+            fieldIds: form.payload.fieldIdsInForm.filter(
+                (id) => form.payload.fieldIdsToSchemas[id] != null
             ),
-            fieldIdsToSchemas: page.payload.fieldIdsToSchemas,
-            airtableFields: Object.values(page.payload.fieldIdsToSchemas).map(
+            fieldIdsToSchemas: form.payload.fieldIdsToSchemas,
+            airtableFields: Object.values(form.payload.fieldIdsToSchemas).map(
                 (schema) => schema.airtableField
             ),
             data,
-            formRecordType: page.payload.formRecord.type,
+            formRecordType: form.payload.formRecord.type,
             evaluationMode: 'runtime',
             invalidConditionMode: 'strict',
         });
@@ -1971,6 +2017,13 @@ const renderForm = (page: FormLoadedResult): void => {
         if (snapshot == null) return;
         fieldVisibility = visibilityFor(snapshot.data);
         bindingOwner?.refresh();
+        const confirmation = stayConfirmation;
+        if (
+            confirmation &&
+            !confirmation.isCurrent() &&
+            stayConfirmation === confirmation
+        )
+            clearStayConfirmation();
         for (const [fieldId, control] of controls)
             control.node.hidden = fieldVisibility[fieldId]?.type !== 'visible';
         updateFormActivity();
@@ -3862,6 +3915,59 @@ const renderForm = (page: FormLoadedResult): void => {
     };
     updateRecovery();
     updatePageNavigation();
+    const canPresentStayField = (
+        fieldId: string,
+        data: Readonly<Record<string, AirtableValue>>,
+        form = page
+    ): boolean => {
+        if (
+            !form.payload.fieldIdsInForm.includes(fieldId) ||
+            !Object.hasOwn(form.payload.fieldIdsToSchemas, fieldId)
+        )
+            return false;
+        const schema = form.payload.fieldIdsToSchemas[fieldId];
+        return (
+            schema?.airtableField.id === fieldId &&
+            schema.airtableField.isComputed === false &&
+            schema.airtableField.config.type === schema.fieldType &&
+            (schema.fieldType === AirtableFieldType.SINGLE_LINE_TEXT ||
+                schema.fieldType === AirtableFieldType.MULTILINE_TEXT) &&
+            !hasMaskedValuePolicy(schema.miniExtConfig) &&
+            visibilityFor(data, form)[fieldId]?.type === 'visible'
+        );
+    };
+    const captureStaySubmission = (
+        input: Readonly<SaveFormInput>,
+        revision: number
+    ) => {
+        const config = settings(page.payload.publicFields);
+        const record = input.formRecord;
+        const fieldId = config.successMessageField;
+        const delay = config.successMessageDelay ?? 0;
+        if (
+            !directRootForm ||
+            input.context.type !== 'direct-url' ||
+            visitor.formContext !== context ||
+            record.type !== 'edit' ||
+            config.afterFormSubmission !== 'stay' ||
+            config.successAction === false ||
+            config.successMessageType !== 'airtableField' ||
+            config.autoSubmitAfterPrefill === true ||
+            config.enableLockingFormAfterSubmission === true ||
+            config.allowCopySubmittedToNewForm === true ||
+            config.successMessageCanCreateNewRecord === true ||
+            (config.accessingRecordsMethod === 'loginPage' &&
+                config.sessionExpiration !== 'keep') ||
+            typeof fieldId !== 'string' ||
+            typeof delay !== 'number' ||
+            !Number.isFinite(delay) ||
+            delay < 0 ||
+            delay * 1_000 + 5_000 > 2_147_483_647
+        )
+            return null;
+        if (!canPresentStayField(fieldId, record.data)) return null;
+        return { fieldId, delayMs: delay * 1_000, revision, record };
+    };
     const save = (prepared?: {
         snapshot: FormDraftSnapshot<AirtableValue>;
         current(forOwnSave?: boolean): boolean;
@@ -3921,6 +4027,7 @@ const renderForm = (page: FormLoadedResult): void => {
             submit.disabled = true;
             discard.disabled = true;
             let normalized: ReturnType<typeof normalizeFormSaveResult>;
+            let stay: ReturnType<typeof captureStaySubmission> = null;
             let dispatched = false;
             let knownNotDispatched = false;
             try {
@@ -3938,7 +4045,8 @@ const renderForm = (page: FormLoadedResult): void => {
                         ownsForm() &&
                         (prepared?.current(dispatched) ?? true),
                     lifecycle: {
-                        dispatch: () => {
+                        dispatch: (submitted, revision) => {
+                            stay = captureStaySubmission(submitted, revision);
                             const attempt = recovery.begin(
                                 scope,
                                 recordId,
@@ -4087,40 +4195,112 @@ const renderForm = (page: FormLoadedResult): void => {
             }
             const result = normalized.raw;
             formProgress?.retire();
-            drafts.discard(draft);
-            visitor.formParentScope = null;
-            visitor.formQueries = null;
-            const parentRefreshMismatch =
-                visitor.root != null &&
-                result.loggedInUserRecord != null &&
-                result.loggedInUserRecord.id !==
-                    visitor.root.payload.formRecord.recordId;
-            if (parentRefreshMismatch) {
-                // The child Save is acknowledged. Refuse the foreign parent
-                // without reviving cached Portal actions or replaying Save.
-                visitor.portal?.destroy();
-                visitor.portal = null;
-                visitor.root = null;
-            }
-            if (visitor.root != null && result.loggedInUserRecord != null) {
-                visitor.root.payload.formRecord.data = {
-                    ...result.loggedInUserRecord.fields,
+            const rearmStay = (
+                submission: ReturnType<typeof captureStaySubmission>
+            ) => {
+                if (
+                    submission === null ||
+                    !mayUseForm() ||
+                    result.context.type !== 'direct-url' ||
+                    result.record.id !== submission.record.recordId ||
+                    result.tableId !== submission.record.tableId
+                )
+                    return false;
+                const data = result.record.fields;
+                const next: FormLoadedResult = {
+                    ...page,
+                    payload: {
+                        ...page.payload,
+                        formRecord: { ...submission.record, data },
+                        formFieldIdsWithUnsavedChanges: [],
+                        urlPrefilledFieldIds: [],
+                        formErrors: {},
+                    },
                 };
-                visitor.portal?.refreshRequired();
-                visitor.screen = visitor.root;
-                render();
-            } else {
-                visitor.screen = null;
-                render();
-            }
-            if (parentRefreshMismatch)
-                screenNode.append(
-                    element(
-                        'p',
-                        'The parent Portal refresh did not match. Choose Reload to load the Portal before continuing.',
-                        'hint'
-                    )
+                const nextDraft = ordinary.reopenSavedEdit(
+                    draft,
+                    submission.revision,
+                    { extensionId: page.extensionId, recordId, parent: null },
+                    data,
+                    page.payload.fieldIdsInForm
                 );
+                if (nextDraft == null) return false;
+                const currentConnection = connection;
+                if (formQueries != null)
+                    visitor.formQueries = { ...formQueries, page: next };
+                visitor.screen = next;
+                render();
+                const text = Object.hasOwn(
+                    result.record.fields,
+                    submission.fieldId
+                )
+                    ? result.record.fields[submission.fieldId]
+                    : undefined;
+                if (
+                    typeof text === 'string' &&
+                    canPresentStayField(submission.fieldId, data, next)
+                ) {
+                    const message =
+                        text.trim() === ''
+                            ? makeDefaultSuccessMessage(next.language)
+                            : text;
+                    showStayConfirmation(message, submission.delayMs, () => {
+                        const latest = ordinary.snapshot(nextDraft);
+                        return (
+                            visitors[activeVisitor] === visitor &&
+                            visitor.screen === next &&
+                            visitor.formLoadVersion === loadVersion &&
+                            connection === currentConnection &&
+                            visitor.client === formClient &&
+                            visitor.revision === formRevision &&
+                            sessionKey(client) === formSession &&
+                            latest != null &&
+                            canPresentStayField(
+                                submission.fieldId,
+                                latest.data,
+                                next
+                            )
+                        );
+                    });
+                }
+                return true;
+            };
+            if (!rearmStay(stay)) {
+                drafts.discard(draft);
+                visitor.formParentScope = null;
+                visitor.formQueries = null;
+                const parentRefreshMismatch =
+                    visitor.root != null &&
+                    result.loggedInUserRecord != null &&
+                    result.loggedInUserRecord.id !==
+                        visitor.root.payload.formRecord.recordId;
+                if (parentRefreshMismatch) {
+                    // The child Save is acknowledged. Refuse the foreign parent
+                    // without reviving cached Portal actions or replaying Save.
+                    visitor.portal?.destroy();
+                    visitor.portal = null;
+                    visitor.root = null;
+                }
+                if (visitor.root != null && result.loggedInUserRecord != null) {
+                    visitor.root.payload.formRecord.data = {
+                        ...result.loggedInUserRecord.fields,
+                    };
+                    visitor.portal?.refreshRequired();
+                    visitor.screen = visitor.root;
+                    render();
+                } else {
+                    visitor.screen = null;
+                    render();
+                }
+                if (parentRefreshMismatch)
+                    screenNode.append(
+                        element(
+                            'p',
+                            'The parent Portal refresh did not match. Choose Reload to load the Portal before continuing.',
+                            'hint'
+                        )
+                    );
+            }
             const warnings = new Set<string>();
             let updateLinkEmailFailed = false;
             for (const warning of normalized.postSubmissionWarnings) {
@@ -4432,6 +4612,7 @@ const renderComments = (
 
 const render = (): void => {
     cancelConfirmation();
+    clearStayConfirmation();
     disposeFormControls();
     disposeFormControls = () => {};
     refreshOuterEditFrame = () => {};
@@ -4798,4 +4979,5 @@ nodeById('disconnect').addEventListener('click', () => {
     });
 });
 setBusy(false);
+document.defaultView?.addEventListener('pagehide', clearStayConfirmation);
 render();

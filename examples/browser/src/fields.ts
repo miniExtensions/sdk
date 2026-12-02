@@ -34,7 +34,7 @@ import {
 import { getReadableStringFromAirtableValue } from '@miniextensions/sdk/formulas';
 import { find } from 'linkifyjs';
 import './dateLocales.js';
-import { element, labeled } from './dom.js';
+import { describeControl, element, labeled } from './dom.js';
 import type {
     FormFieldBinding,
     FormFieldSnapshot,
@@ -2915,10 +2915,11 @@ export function mountBoundFormField(
             ) {
                 status.id ||= `mx-starter-text-validation-${++nextTextValidationId}`;
                 plainTextInput.setAttribute('aria-invalid', 'true');
-                plainTextInput.setAttribute('aria-describedby', status.id);
+                describeControl(plainTextInput, status.id, true);
             } else {
                 plainTextInput.removeAttribute('aria-invalid');
-                plainTextInput.removeAttribute('aria-describedby');
+                if (status.id)
+                    describeControl(plainTextInput, status.id, false);
             }
         }
         control.node.hidden = state.visibility.type !== 'visible';

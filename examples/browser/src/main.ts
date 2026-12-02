@@ -55,6 +55,7 @@ import {
 } from '@miniextensions/sdk/ui';
 import {
     button,
+    describeControl,
     element,
     inputById,
     labeled,
@@ -297,6 +298,8 @@ const pageValidationControl = (node: HTMLElement, fieldId: string) =>
             'input[data-field-id]:not([type="hidden"]),textarea[data-field-id],select[data-field-id],button[data-form-checkbox-button][data-field-id]'
         )
     ).find((control) => control.dataset.fieldId === fieldId);
+
+let nextConditionalErrorId = 0;
 
 let outerEditNavigation: {
     language: RuntimeLanguage;
@@ -3679,6 +3682,54 @@ const renderForm = (page: FormLoadedResult): void => {
                 .getState()
                 .fields.map(({ fieldId, title }) => [fieldId, title])
         );
+        const conditionalErrors = new Map<
+            string,
+            { notice: HTMLParagraphElement; input?: HTMLInputElement }
+        >();
+        const showConditionalError = (fieldId: string): boolean => {
+            const wrapper = pageFields.get(fieldId);
+            const control = controls.get(fieldId);
+            const state = bindingOwner.field(fieldId).getSnapshot();
+            if (
+                wrapper == null ||
+                wrapper.hidden ||
+                wrapper.inert ||
+                !control?.editable ||
+                !state.canEdit ||
+                state.field?.fieldId !== fieldId ||
+                !canPresentFieldValidation(state) ||
+                control.canPresentValidationDetails?.(state) === false
+            )
+                return false;
+            const config = state.field.schema.miniExtConfig;
+            const message =
+                config && 'customErrorMessageForFieldValidation' in config
+                    ? config.customErrorMessageForFieldValidation
+                    : null;
+            if (typeof message !== 'string' || message === '') return false;
+            let entry = conditionalErrors.get(fieldId);
+            if (!entry) {
+                const notice = element('p', undefined, 'error-list');
+                notice.setAttribute('role', 'alert');
+                notice.id = `mx-starter-conditional-error-${++nextConditionalErrorId}`;
+                entry = { notice, input: control.plainTextInput };
+                conditionalErrors.set(fieldId, entry);
+                wrapper.append(notice);
+                if (entry.input) describeControl(entry.input, notice.id, true);
+            }
+            if (entry.notice.textContent !== message)
+                entry.notice.textContent = message;
+            return true;
+        };
+        const clearConditionalErrors = (active: ReadonlySet<string>) => {
+            for (const [fieldId, { notice, input }] of conditionalErrors) {
+                if (active.has(fieldId)) continue;
+                if (input) describeControl(input, notice.id, false);
+                notice.textContent = '';
+                notice.remove();
+                conditionalErrors.delete(fieldId);
+            }
+        };
         formPages = createFormPageOwner({
             fields: bindingOwner,
             isCurrent: () => ownsLinkedRender() && !formRetired,
@@ -3861,10 +3912,9 @@ const renderForm = (page: FormLoadedResult): void => {
             submit.disabled =
                 busy ||
                 !(reviewRequired ? snapshot.canReview : snapshot.canSubmit);
-            const onNextPage =
-                useNextValidationSummary &&
-                !next.hidden &&
-                snapshot.status === 'ready';
+            const currentPageReady =
+                useNextValidationSummary && snapshot.status === 'ready';
+            const onNextPage = currentPageReady && !next.hidden;
             type Problem = FormPageSnapshot['problems'][number];
             const isCurrentRequired = (
                 problem: Problem
@@ -3887,8 +3937,20 @@ const renderForm = (page: FormLoadedResult): void => {
             if (!busy && requiredFields.length === 0) refusedNextPage = null;
             if (useNextValidationSummary) renderRequiredFields(requiredFields);
             pageProblems.replaceChildren();
+            const currentConditionalErrors = new Set<string>();
             for (const problem of snapshot.problems) {
                 if (isCurrentRequired(problem)) continue;
+                if (
+                    currentPageReady &&
+                    !busy &&
+                    problem.code === 'conditional-validation' &&
+                    problem.fieldId != null &&
+                    currentPageFields.has(problem.fieldId) &&
+                    showConditionalError(problem.fieldId)
+                ) {
+                    currentConditionalErrors.add(problem.fieldId);
+                    continue;
+                }
                 const title =
                     problem.fieldId == null
                         ? 'Form'
@@ -3903,12 +3965,16 @@ const renderForm = (page: FormLoadedResult): void => {
                     )
                 );
             }
+            clearConditionalErrors(currentConditionalErrors);
             if (snapshot.status === 'retired')
                 pageProblems.append(
                     element('li', 'Reload this Form before continuing.')
                 );
         };
-        formControlDisposers.push(formPages.subscribe(updatePageNavigation));
+        formControlDisposers.push(
+            formPages.subscribe(updatePageNavigation),
+            () => clearConditionalErrors(new Set())
+        );
     }
     updateChildParentActivity = () => {
         if (ownsLinkedRender()) updateRecovery();

@@ -2159,6 +2159,17 @@ const renderForm = (page: FormLoadedResult): void => {
                                   ]),
                                   isCurrent: () =>
                                       ownsLinkedRender() && !formRetired,
+                                  validationTargetChanged:
+                                      useNextValidationSummary
+                                          ? () => {
+                                                if (
+                                                    refusedNextPage != null &&
+                                                    ownsLinkedRender() &&
+                                                    !formRetired
+                                                )
+                                                    updatePageNavigation();
+                                            }
+                                          : undefined,
                               }
                             : undefined
                     );
@@ -3593,11 +3604,14 @@ const renderForm = (page: FormLoadedResult): void => {
             '[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]';
         const controlFor = (fieldId: string) => {
             const owner = controls.get(fieldId);
-            const target = owner && pageValidationControl(owner.node, fieldId);
+            if (!owner) return null;
+            const target = owner.validationTarget
+                ? owner.validationTarget()
+                : pageValidationControl(owner.node, fieldId);
             if (
                 target?.isConnected &&
                 card.contains(target) &&
-                !target.disabled &&
+                !('disabled' in target && target.disabled) &&
                 !('readOnly' in target && target.readOnly) &&
                 !target.closest(undisclosedControl)
             )
@@ -3653,35 +3667,56 @@ const renderForm = (page: FormLoadedResult): void => {
             )
                 target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         };
-        let lastRequiredFields = '';
-        const renderRequiredFields = (
-            requiredFields: Array<{ id: string; title: string; link: boolean }>
-        ) => {
+        type RequiredField = { id: string; title: string; link: boolean };
+        const renderRequiredField = (item: Element, field: RequiredField) => {
+            const { id, title, link } = field;
+            if (link) {
+                const anchor = element('a', title);
+                anchor.href = '#';
+                anchor.addEventListener('click', (event) => {
+                    if (event.defaultPrevented) return;
+                    event.preventDefault();
+                    followRequiredField(anchor, id);
+                });
+                anchor.addEventListener('auxclick', (event) =>
+                    event.preventDefault()
+                );
+                item.replaceChildren(anchor, ` (${requiredReason})`);
+            } else
+                item.textContent = title
+                    ? `${title} (${requiredReason})`
+                    : requiredReason;
+            return item;
+        };
+        let lastRequiredFields: RequiredField[] = [];
+        const renderRequiredFields = (requiredFields: RequiredField[]) => {
             nextValidationSummary.hidden = requiredFields.length === 0;
-            const key = JSON.stringify(requiredFields);
-            if (key === lastRequiredFields) return;
-            lastRequiredFields = key;
-            requiredFieldList.replaceChildren(
-                ...requiredFields.map(({ id, title, link }) => {
-                    const item = element('li');
-                    if (link) {
-                        const anchor = element('a', title);
-                        anchor.href = '#';
-                        anchor.addEventListener('click', (event) => {
-                            if (event.defaultPrevented) return;
-                            event.preventDefault();
-                            followRequiredField(anchor, id);
-                        });
-                        anchor.addEventListener('auxclick', (event) =>
-                            event.preventDefault()
+            const previous = lastRequiredFields;
+            lastRequiredFields = requiredFields;
+            if (
+                previous.length === requiredFields.length &&
+                requiredFields.every(
+                    (field, index) => field.id === previous[index].id
+                )
+            ) {
+                // When the lazy editor becomes ready, keep other links mounted and focused.
+                requiredFields.forEach((field, index) => {
+                    const prior = previous[index];
+                    if (
+                        prior.title !== field.title ||
+                        prior.link !== field.link
+                    )
+                        renderRequiredField(
+                            requiredFieldList.children[index],
+                            field
                         );
-                        item.append(anchor, ` (${requiredReason})`);
-                    } else
-                        item.textContent = title
-                            ? `${title} (${requiredReason})`
-                            : requiredReason;
-                    return item;
-                })
+                });
+                return;
+            }
+            requiredFieldList.replaceChildren(
+                ...requiredFields.map((field) =>
+                    renderRequiredField(element('li'), field)
+                )
             );
         };
         const fieldTitles = new Map(

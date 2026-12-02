@@ -13,6 +13,7 @@ import { hasMaskedValuePolicy } from './privacy.js';
 export type BoundRichTextOwner = {
     identity: string;
     isCurrent(): boolean;
+    validationTargetChanged?(): void;
 };
 
 type RichTextEditorProps = {
@@ -124,6 +125,8 @@ type EditorLease = {
     editor?: MountedRichTextEditor;
     failed?: true;
     rendered?: string;
+    targetObserver?: MutationObserver;
+    reportedTarget?: true;
 };
 
 let nextEditorId = 0;
@@ -163,9 +166,24 @@ export function mountBoundRichText(
         state.canEdit &&
         isBoundRichText(state, fieldId);
 
+    const validationTarget = (current: EditorLease | null) => {
+        if (
+            current == null ||
+            current !== lease ||
+            current.failed ||
+            !canEdit(binding.getSnapshot())
+        )
+            return null;
+        const target = current.host.querySelector<HTMLElement>(
+            `#${id}[role="textbox"][contenteditable="true"]`
+        );
+        return target?.isConnected ? target : null;
+    };
+
     const retire = () => {
         const previous = lease;
         lease = null;
+        previous?.targetObserver?.disconnect();
         previous?.host.remove();
         previous?.editor?.destroy();
     };
@@ -272,7 +290,9 @@ export function mountBoundRichText(
             if (lease !== current) return;
             current.authority = undefined;
             current.failed = true;
+            current.targetObserver?.disconnect();
             refresh();
+            if (current.reportedTarget) owner.validationTargetChanged?.();
         };
         void load(node.ownerDocument)
             .then((module) => {
@@ -284,6 +304,25 @@ export function mountBoundRichText(
                 }
                 node.insertBefore(current.host, status);
                 current.editor = module.mountRichTextEditor(current.host, fail);
+                const Observer =
+                    node.ownerDocument.defaultView?.MutationObserver;
+                if (Observer && owner.validationTargetChanged) {
+                    // The public editor assigns its ID after mounting the editable DOM.
+                    const observer = new Observer(() => {
+                        if (!validationTarget(current)) return;
+                        observer.disconnect();
+                        current.targetObserver = undefined;
+                        current.reportedTarget = true;
+                        owner.validationTargetChanged?.();
+                    });
+                    current.targetObserver = observer;
+                    observer.observe(current.host, {
+                        subtree: true,
+                        childList: true,
+                        attributes: true,
+                        attributeFilter: ['id', 'role', 'contenteditable'],
+                    });
+                }
                 render(current, latest);
             })
             .catch(fail);
@@ -295,6 +334,7 @@ export function mountBoundRichText(
         editable: true,
         read: () => binding.getSnapshot().value ?? null,
         write: refresh,
+        validationTarget: () => validationTarget(lease),
         setActive(value) {
             if (active === value) return;
             active = value;

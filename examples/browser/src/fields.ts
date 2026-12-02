@@ -118,6 +118,7 @@ export type FieldControl = {
     editable: boolean;
     plainTextInput?: HTMLInputElement;
     canPresentValidationDetails?(state: FormFieldSnapshot): boolean;
+    validationTarget?(): HTMLElement | null;
     invalidInput?(): HTMLInputElement | null;
     updateSelectChoices?(choices: readonly SelectFieldChoice[]): void;
     updateSelectAvailability?(availability: SelectFieldAvailability): void;

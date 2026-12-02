@@ -18,12 +18,17 @@ import {
 import { formSaveOptions, loadedForm } from './formsFixtures.js';
 import { createOwnedCompiler } from './ownedCompiler.js';
 
-type RichTextOwner = { identity: string; isCurrent(): boolean };
+type RichTextOwner = {
+    identity: string;
+    isCurrent(): boolean;
+    validationTargetChanged?(): void;
+};
 type Control = {
     node: InstanceType<Window['HTMLDivElement']>;
     read(): AirtableValue;
     write(value: AirtableValue): void;
     setActive?(active: boolean): void;
+    validationTarget?(): HTMLElement | null;
     destroy(): void;
 };
 type EditorProps = {
@@ -225,7 +230,12 @@ const fixture = (
     });
     let isCurrent = true;
     const identity = 'record_rich_text_synthetic:fld_notes';
-    const richTextOwner = { identity, isCurrent: () => isCurrent };
+    let validationTargetChanges = 0;
+    const richTextOwner = {
+        identity,
+        isCurrent: () => isCurrent,
+        validationTargetChanged: () => validationTargetChanges++,
+    };
     const controls: Control[] = [];
     const errors: unknown[] = [];
     test.after(async () => {
@@ -312,6 +322,7 @@ const fixture = (
                         const textbox = host.ownerDocument.createElement('div');
                         textbox.tabIndex = 0;
                         textbox.setAttribute('role', 'textbox');
+                        textbox.setAttribute('contenteditable', 'true');
                         host.append(textbox);
                         const state = {
                             textbox,
@@ -348,6 +359,7 @@ const fixture = (
         identity,
         writes,
         errors,
+        validationTargetChanges: () => validationTargetChanges,
         mountEditor,
         mountFallback,
         retire() {
@@ -407,6 +419,37 @@ it('passes saved Markdown and its accessible title to the editor without dirtyin
     assert.deepEqual(h.draft().dirtyFieldIds, []);
 });
 
+it('exposes only the current mounted editor as the validation target', async (test) => {
+    const h = fixture(test);
+    const editor = h.mountEditor();
+    const decoy = h.window.document.createElement('div');
+    decoy.setAttribute('role', 'textbox');
+    decoy.setAttribute('contenteditable', 'true');
+    editor.control.node.prepend(decoy);
+    assert.equal(editor.control.validationTarget?.(), null);
+    assert.equal(h.validationTargetChanges(), 0);
+
+    await editor.resolve();
+    await h.window.happyDOM.waitUntilComplete();
+    const [{ textbox }] = editor.mounts;
+    assert.equal(textbox.isConnected, true);
+    assert.equal(editor.control.validationTarget?.(), textbox);
+    assert.equal(h.validationTargetChanges(), 1);
+    editor.control.write(savedMarkdown);
+    await settle();
+    assert.equal(h.validationTargetChanges(), 1);
+    assert.equal(h.window.document.activeElement, h.window.document.body);
+
+    h.retire();
+    assert.equal(textbox.isConnected, true);
+    assert.equal(editor.control.validationTarget?.(), null);
+    editor.control.destroy();
+    assert.equal(textbox.isConnected, false);
+    assert.equal(editor.control.validationTarget?.(), null);
+    assert.deepEqual(h.draft().dirtyFieldIds, []);
+    assert.deepEqual(h.writes, []);
+});
+
 it('keeps editor failures local and rejects further writes from the failed editor', async (test) => {
     const h = fixture(test);
     const editor = h.mountEditor();
@@ -415,6 +458,7 @@ it('keeps editor failures local and rejects further writes from the failed edito
     const props = mount.renders.at(-1);
     assert.ok(props);
     mount.fail(new Error('Synthetic editor failure'));
+    assert.equal(editor.control.validationTarget?.(), null);
     assert.equal(
         editor.control.node.querySelector('[role="status"]')?.textContent,
         'The Rich Text editor is unavailable.'

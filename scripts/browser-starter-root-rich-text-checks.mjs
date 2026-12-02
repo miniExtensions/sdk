@@ -15,7 +15,7 @@ const formattedNotes = '**Saved** details';
 const adjacentValue = 'Edited adjacent draft';
 const editorAssets = ['/rich-text-editor.js', '/rich-text-editor.css'];
 
-function formResponse(data, creating) {
+function formResponse(data, creating, requiredNotes, nativeRequired) {
     const page = portalRecipeFixtures.makeForm({
         childExtensionInfo: {
             accessType: creating
@@ -24,9 +24,29 @@ function formResponse(data, creating) {
         },
     });
     const fields = [
-        ['fld_notes', 'Request notes', 'richText'],
-        ['fld_adjacent', 'Adjacent', 'singleLineText'],
-    ].map(([id, name, type]) => ({
+        [
+            'fld_notes',
+            'Request notes',
+            'richText',
+            requiredNotes ? { required: true } : {},
+        ],
+        ...(nativeRequired
+            ? [
+                  [
+                      'fld_validation_name',
+                      'Request name',
+                      'singleLineText',
+                      { required: true },
+                  ],
+              ]
+            : []),
+        [
+            'fld_adjacent',
+            'Adjacent',
+            'singleLineText',
+            requiredNotes ? { headerSectionTitle: 'Second page' } : {},
+        ],
+    ].map(([id, name, type, miniExtConfig]) => ({
         fieldType: type,
         airtableField: {
             id,
@@ -36,8 +56,10 @@ function formResponse(data, creating) {
             isComputed: false,
             config: { type, options: null },
         },
-        miniExtConfig: {},
+        miniExtConfig,
     }));
+    if (requiredNotes)
+        page.payload.publicFields.state.multiPageFormMode = 'multi-page';
     Object.assign(page, {
         language: 'en',
         extensionId: 'ext_rich_text_persistence',
@@ -89,6 +111,9 @@ function observeFormController() {
                 dirtyIds: [...draft.dirtyFieldIds],
                 notes: draft.data.fld_notes,
                 adjacent: draft.data.fld_adjacent,
+                ...(Object.hasOwn(draft.data, 'fld_validation_name')
+                    ? { requiredName: draft.data.fld_validation_name }
+                    : {}),
             };
             if (JSON.stringify(sample) !== JSON.stringify(trace.drafts.at(-1)))
                 trace.drafts.push(sample);
@@ -155,9 +180,219 @@ function assertClean(trace, data) {
             dirtyIds: [],
             notes: data.fld_notes,
             adjacent: data.fld_adjacent,
+            ...(Object.hasOwn(data, 'fld_validation_name')
+                ? { requiredName: data.fld_validation_name }
+                : {}),
         });
     }
     assert.deepEqual(trace.submits, []);
+}
+
+async function pressValidationControl(page, control, name) {
+    await control.evaluate((node, action) => {
+        const trace = window.starterRichTextTrace;
+        trace.validationClicks ??= [];
+        node.addEventListener(
+            'click',
+            (event) =>
+                trace.validationClicks.push({
+                    action,
+                    trusted: event.isTrusted,
+                }),
+            { once: true }
+        );
+    }, name);
+    await control.focus();
+    await page.keyboard.press('Enter');
+}
+
+async function assertRequiredNotes({
+    page,
+    form,
+    origin,
+    evidence,
+    delayEditor,
+    retire,
+    nativeRequired,
+}) {
+    const navigation = form.getByRole('region', { name: 'Form pages' });
+    const firstPage = navigation.getByText('Page 1 of 2', { exact: true });
+    await firstPage.waitFor();
+    const next = form.getByRole('button', { name: 'Next', exact: true });
+    const editor = form
+        .getByRole('textbox', { name: 'Request notes', exact: true })
+        .and(form.locator('[contenteditable="true"]'));
+    const summary = navigation
+        .getByRole('alert')
+        .filter({ hasText: 'Please correct the following fields:' });
+    const link = summary.getByRole('link', {
+        name: 'Request notes',
+        exact: true,
+    });
+    const rows = summary.getByRole('listitem');
+    const problem = rows.filter({ hasText: 'Request notes' });
+    const expectedRows = nativeRequired ? 2 : 1;
+    if (delayEditor) {
+        await page.waitForFunction(
+            () =>
+                document
+                    .querySelector('[data-field-id="fld_notes"]')
+                    ?.textContent.includes('Loading rich text editor') === true
+        );
+    } else {
+        await editor.waitFor();
+        assert(await editor.isEditable());
+    }
+    await pressValidationControl(page, next, 'Next');
+    await summary.waitFor();
+    evidence.afterRejectedNext = await page.evaluate(
+        () => window.starterRichTextTrace
+    );
+    evidence.requiredProblem = await problem.textContent();
+    assert.equal(evidence.requiredProblem, 'Request notes (Field is required)');
+    assert.equal(await rows.count(), expectedRows);
+    assert.equal(await problem.count(), 1);
+    assert(await firstPage.isVisible());
+    assert(
+        await form
+            .locator('[data-form-page-field-id="fld_adjacent"]')
+            .isHidden()
+    );
+
+    if (delayEditor) {
+        evidence.beforeAssetRelease = {
+            summaryRows: await rows.count(),
+            notesRows: await problem.count(),
+            links: await link.count(),
+            editors: await editor.count(),
+        };
+        assert.deepEqual(evidence.beforeAssetRelease, {
+            summaryRows: expectedRows,
+            notesRows: 1,
+            links: 0,
+            editors: 0,
+        });
+        assert(
+            evidence.editorRequests.includes(`${origin}/rich-text-editor.js`),
+            'Expected the actual starter to request the delayed editor asset'
+        );
+        const waitingFocus = retire
+            ? page.getByRole('button', { name: 'Disconnect', exact: true })
+            : summary.getByRole('link', { name: 'Request name', exact: true });
+        const pendingRow = await problem.elementHandle();
+        if (retire) {
+            await pressValidationControl(page, waitingFocus, 'Disconnect');
+            await form.waitFor({ state: 'detached' });
+        } else {
+            assert(
+                await next.evaluate((node) => node === document.activeElement)
+            );
+            await waitingFocus.focus();
+        }
+        const originalFocus = await waitingFocus.elementHandle();
+        const received = page.waitForResponse(`${origin}/rich-text-editor.js`);
+        delayEditor.resolve();
+        const response = await received;
+        assert.equal(response.status(), 200);
+        assert.equal(await response.finished(), null);
+
+        if (retire) {
+            // Wait for the already requested module to evaluate. The exact
+            // one-request assertion below ensures this used the pending import.
+            assert.equal(
+                await page.evaluate(async (url) => {
+                    const module = await import(url);
+                    await new Promise((resolve) =>
+                        requestAnimationFrame(resolve)
+                    );
+                    return typeof module.mountRichTextEditor;
+                }, `${origin}/rich-text-editor.js`),
+                'function'
+            );
+            assert.equal(
+                evidence.editorRequests.filter((url) =>
+                    url.endsWith('/rich-text-editor.js')
+                ).length,
+                1
+            );
+            evidence.retiredAfterAsset = {
+                links: await link.count(),
+                editors: await page.locator('.ProseMirror').count(),
+                oldRowConnected: await pendingRow.evaluate(
+                    (node) => node.isConnected
+                ),
+                focusRetained: await waitingFocus.evaluate(
+                    (node, original) =>
+                        node === original && document.activeElement === node,
+                    originalFocus
+                ),
+            };
+            assert.deepEqual(evidence.retiredAfterAsset, {
+                links: 0,
+                editors: 0,
+                oldRowConnected: false,
+                focusRetained: true,
+            });
+            await pendingRow.dispose();
+            await originalFocus.dispose();
+            return;
+        }
+        await editor.waitFor();
+        await link.waitFor();
+        evidence.lazyUpgrade = {
+            originalRequiredRow: await problem.evaluate(
+                (node, original) => node === original,
+                pendingRow
+            ),
+            originalNativeLinkFocused: await waitingFocus.evaluate(
+                (node, original) =>
+                    node === original && document.activeElement === node,
+                originalFocus
+            ),
+            summaryRows: await rows.count(),
+        };
+        assert.deepEqual(evidence.lazyUpgrade, {
+            originalRequiredRow: true,
+            originalNativeLinkFocused: true,
+            summaryRows: expectedRows,
+        });
+        await pendingRow.dispose();
+        await originalFocus.dispose();
+    }
+
+    evidence.readyLinkCount = await link.count();
+    assert.equal(
+        evidence.readyLinkCount,
+        1,
+        'Required notes must link to its editor'
+    );
+    assert.equal(await problem.count(), 1);
+    const editorId = await editor.evaluate((node) => {
+        const trace = window.starterRichTextTrace;
+        trace.validationEditorFocuses = 0;
+        node.addEventListener('focus', () => trace.validationEditorFocuses++);
+        return node.id;
+    });
+    assert(editorId, 'Expected a stable ID on the actual editor textbox');
+    await pressValidationControl(page, link, 'Request notes');
+    evidence.focusedEditor = await editor.evaluate((node) => ({
+        id: node.id,
+        fieldId: node.closest('[data-field-id]')?.dataset.fieldId,
+        active: document.activeElement === node,
+        connected: node.isConnected,
+        isEditable: node.isContentEditable,
+        focusCount: window.starterRichTextTrace.validationEditorFocuses,
+    }));
+    assert.deepEqual(evidence.focusedEditor, {
+        id: editorId,
+        fieldId: 'fld_notes',
+        active: true,
+        connected: true,
+        isEditable: true,
+        focusCount: 1,
+    });
+    assert.equal(await page.evaluate(() => location.hash), '');
+    assert(await firstPage.isVisible());
 }
 
 async function exercise({
@@ -171,7 +406,12 @@ async function exercise({
     const creating = name === 'create-excluded';
     const writing = name === 'edit-and-save';
     const formatted = name === 'saved-bold' || name === 'reopen-accepted';
-    const loaded = formResponse(data, creating);
+    const requiredNotes = name.startsWith('required-');
+    const retiring = name === 'required-retired';
+    const nativeRequired = name === 'required-delayed';
+    const delayEditor =
+        retiring || nativeRequired ? Promise.withResolvers() : null;
+    const loaded = formResponse(data, creating, requiredNotes, nativeRequired);
     const caseEvidence = {
         name,
         loadedDirtyIds: loaded.payload.formFieldIdsWithUnsavedChanges,
@@ -193,8 +433,11 @@ async function exercise({
         await context.route('**/*', async (route) => {
             const request = route.request();
             const url = new URL(request.url());
-            if (url.origin === origin && request.method() === 'GET')
+            if (url.origin === origin && request.method() === 'GET') {
+                if (delayEditor && url.pathname === '/rich-text-editor.js')
+                    await delayEditor.promise;
                 return route.continue();
+            }
             const operation = url.searchParams.get('route');
             if (
                 url.origin !== origin ||
@@ -276,21 +519,46 @@ async function exercise({
         await page.locator('#api-origin').fill(origin);
         await page.locator('#share-id').fill(shareId);
         if (!creating) await page.locator('#record-id').fill(recordId);
-        await page.getByRole('button', { name: 'Connect and load' }).click();
+        await Promise.all([
+            delayEditor && page.waitForRequest(`${origin}/rich-text-editor.js`),
+            page.getByRole('button', { name: 'Connect and load' }).click(),
+        ]);
         const form = page.locator('#screen form');
         const adjacent = form.getByRole('textbox', {
             name: 'Adjacent',
             exact: true,
         });
-        await adjacent.waitFor();
-        assert.equal(await adjacent.inputValue(), adjacentValue);
-        assert(await adjacent.isEditable());
+        if (!requiredNotes) {
+            await adjacent.waitFor();
+            assert.equal(await adjacent.inputValue(), adjacentValue);
+            assert(await adjacent.isEditable());
+        }
         const notes = form.getByRole('textbox', {
             name: 'Request notes',
             exact: true,
         });
 
-        if (creating) {
+        if (requiredNotes) {
+            await assertRequiredNotes({
+                page,
+                form,
+                evidence: caseEvidence,
+                origin,
+                delayEditor,
+                retire: retiring,
+                nativeRequired,
+            });
+            assertClean(caseEvidence.afterRejectedNext, data);
+            caseEvidence.afterValidation = await snapshot();
+            assertClean(caseEvidence.afterValidation, data);
+            assert.deepEqual(caseEvidence.afterValidation.validationClicks, [
+                { action: 'Next', trusted: true },
+                {
+                    action: retiring ? 'Disconnect' : 'Request notes',
+                    trusted: true,
+                },
+            ]);
+        } else if (creating) {
             await notes.waitFor();
             assert.equal(
                 await notes.evaluate((node) => node.tagName),
@@ -430,9 +698,10 @@ async function exercise({
                 ? ['fetchExtensionForEndUser', 'saveForm']
                 : ['fetchExtensionForEndUser']
         );
-        await page
-            .getByRole('button', { name: 'Disconnect', exact: true })
-            .click();
+        if (!retiring)
+            await page
+                .getByRole('button', { name: 'Disconnect', exact: true })
+                .click();
         await form.waitFor({ state: 'detached' });
         assert.equal(await page.locator('.ProseMirror').count(), 0);
         caseEvidence.cleanup.formRetired = true;
@@ -447,6 +716,7 @@ async function exercise({
         assert.deepEqual(caseEvidence.pageErrors, []);
         return accepted;
     } finally {
+        delayEditor?.resolve();
         await context.close();
         caseEvidence.cleanup.contextClosed = true;
     }
@@ -545,6 +815,13 @@ export async function checkStarterRootRichTextBrowser({
             fld_notes: plainNotes,
             fld_adjacent: adjacentValue,
         };
+        const requiredData = { ...plainData, fld_notes: null };
+        await run('required-mounted', requiredData);
+        await run('required-delayed', {
+            ...requiredData,
+            fld_validation_name: null,
+        });
+        await run('required-retired', requiredData);
         await run('saved-bold', { ...plainData, fld_notes: formattedNotes });
         const saved = await run('edit-and-save', plainData);
         assert(saved, 'Expected one accepted synthetic Save');

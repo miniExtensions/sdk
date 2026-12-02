@@ -42,6 +42,7 @@ const literal = '+44 (20) 7946-0958';
 const canonical = '+442079460958';
 const formatted = '+44 20 7946 0958';
 const sibling = 'Keep sibling value';
+const phonePlaceholder = 'Include country code';
 
 function makeForm(test) {
     const editing = test === 'edit';
@@ -59,7 +60,9 @@ function makeForm(test) {
             type: 'phoneNumber',
             config: {
                 showCountryCodes: test !== 'disabled',
-                defaultCountryCode: 'US',
+                ...(test === 'blank-placeholder'
+                    ? { placeholderText: phonePlaceholder }
+                    : { defaultCountryCode: 'US' }),
                 ...(test === 'masked' ? { obscurePassword: true } : {}),
                 ...(test === 'read-only' ? { readOnly: true } : {}),
             },
@@ -143,6 +146,7 @@ const receipt = {
 };
 try {
     for (const scenario of [
+        'blank-placeholder',
         'enabled',
         'disabled',
         'masked',
@@ -229,8 +233,10 @@ try {
             );
             const country = form.locator('select');
             const conditional = scenario === 'conditional';
+            const blankPlaceholder = scenario === 'blank-placeholder';
             const enabled =
-                (scenario === 'enabled' || conditional) && mode === 'candidate';
+                (scenario === 'enabled' || conditional || blankPlaceholder) &&
+                mode === 'candidate';
             assert.equal(await adjacent.inputValue(), '', scenario);
             if (conditional) {
                 await phone.waitFor({ state: 'hidden' });
@@ -254,7 +260,11 @@ try {
 
             if (enabled) {
                 checked.countryBefore = await country.inputValue();
-                assert.equal(checked.countryBefore, 'US', scenario);
+                assert.equal(
+                    checked.countryBefore,
+                    blankPlaceholder ? '' : 'US',
+                    scenario
+                );
                 await country.focus();
                 await page.keyboard.press('Tab');
                 checked.tabToPhone = await phone.evaluate(
@@ -268,7 +278,23 @@ try {
                 assert.equal(checked.tabBackToCountry, true);
             }
 
-            if (scenario === 'masked') {
+            if (blankPlaceholder) {
+                checked.placeholder = await phone.getAttribute('placeholder');
+                checked.placeholderShown = await phone.evaluate((input) =>
+                    input.matches(':placeholder-shown')
+                );
+                assert.equal(checked.inputType, enabled ? 'tel' : 'text');
+                assert.equal(checked.inputTextBefore, '');
+                assert.equal(checked.placeholder, phonePlaceholder);
+                assert.equal(checked.placeholderShown, true);
+                assert.equal(await phone.isVisible(), true);
+                if (enabled) {
+                    checked.countryLabel = await country
+                        .locator('option:checked')
+                        .textContent();
+                    assert.equal(checked.countryLabel, 'International');
+                }
+            } else if (scenario === 'masked') {
                 assert.equal(checked.inputType, 'password');
             } else if (scenario === 'read-only') {
                 assert.equal(

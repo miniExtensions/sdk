@@ -2184,6 +2184,11 @@ const countryPhoneOptions = (schema: RuntimeFieldSchema) => {
             typeof config.defaultCountryCode === 'string'
                 ? config.defaultCountryCode
                 : undefined,
+        placeholder:
+            'placeholderText' in config &&
+            typeof config.placeholderText === 'string'
+                ? config.placeholderText
+                : undefined,
     };
 };
 
@@ -2239,6 +2244,9 @@ function mountCountryPhone(
         node.setAttribute('aria-busy', String(state.pending));
         title.textContent = options ? (state.field?.title ?? '') : '';
         status.textContent = options ? fieldValidationText(state) : '';
+        if (options?.placeholder === undefined)
+            input.removeAttribute('placeholder');
+        else input.placeholder = options.placeholder;
         if (!options) {
             editor = undefined;
             input.value = country.value = '';

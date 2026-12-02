@@ -183,7 +183,11 @@ export const prepareFormReviewRows = (
     data: Readonly<Record<string, AirtableValue>>,
     linked?: LinkedReviewSnapshot,
     dateContext?: PreparedDateContext,
-    options?: { formatReadOnlyPercent?: boolean; formatCurrency?: boolean }
+    options?: {
+        formatReadOnlyPercent?: boolean;
+        formatCurrency?: boolean;
+        allowManualCompute?: boolean;
+    }
 ): ConfirmationRow[] => {
     if (linked != null && !linked.forPage(page)) unavailable();
     const configuration = settings(page.payload.publicFields);
@@ -191,7 +195,12 @@ export const prepareFormReviewRows = (
         (configuration.multiPageFormMode != null &&
             configuration.multiPageFormMode !== 'one-page' &&
             configuration.multiPageFormMode !== 'multi-page') ||
-        configuration.enableFormComputeMode === true ||
+        (configuration.enableFormComputeMode === true &&
+            (options?.allowManualCompute !== true ||
+                configuration.computeMode !== 'manual' ||
+                configuration.multiPageFormMode === 'multi-page' ||
+                page.payload.hasParentExtension !== false ||
+                page.payload.formRecord.type !== 'edit')) ||
         configuration.autoSubmitAfterPrefill === true ||
         page.payload.fieldIdsInForm.some(
             (id) => page.payload.fieldIdsToSchemas[id] == null

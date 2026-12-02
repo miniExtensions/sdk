@@ -35,7 +35,7 @@ import {
 import { getReadableStringFromAirtableValue } from '@miniextensions/sdk/formulas';
 import { find } from 'linkifyjs';
 import './dateLocales.js';
-import { element, labeled } from './dom.js';
+import { describeControl, element, labeled } from './dom.js';
 import type {
     FormFieldBinding,
     FormFieldSnapshot,
@@ -46,6 +46,11 @@ import {
     numericInputType,
 } from './privacy.js';
 import { ratingColors, ratingPaths } from './ratingPresentation.js';
+import {
+    canMountBoundRichText,
+    mountBoundRichText,
+    type BoundRichTextOwner,
+} from './boundRichText.js';
 
 /** Raw backend text is presentation data only for a current, public field. */
 export const canPresentFieldValidation = (
@@ -114,6 +119,7 @@ export type FieldControl = {
     editable: boolean;
     plainTextInput?: HTMLInputElement;
     canPresentValidationDetails?(state: FormFieldSnapshot): boolean;
+    validationTarget?(): HTMLElement | null;
     invalidInput?(): HTMLInputElement | null;
     updateSelectChoices?(choices: readonly SelectFieldChoice[]): void;
     updateSelectAvailability?(availability: SelectFieldAvailability): void;
@@ -2377,9 +2383,25 @@ export function mountBoundFormField(
     directRootForm = false,
     retainExpiredInput?: () => boolean,
     formLanguage?: FormLoadedResult['language'],
-    existingRecord = false
+    existingRecord = false,
+    richTextOwner?: BoundRichTextOwner
 ): FieldControl {
     const initial = binding.getSnapshot();
+    if (
+        directRootForm &&
+        existingRecord &&
+        richTextOwner != null &&
+        canMountBoundRichText(initial, schema)
+    )
+        return mountBoundRichText({
+            binding,
+            fieldId: schema.airtableField.id,
+            owner: richTextOwner,
+            changed,
+            beforeChange,
+            onError,
+            validationText: fieldValidationText,
+        });
     if (
         directRootForm &&
         existingRecord &&
@@ -3129,10 +3151,11 @@ export function mountBoundFormField(
             ) {
                 status.id ||= `mx-starter-text-validation-${++nextTextValidationId}`;
                 plainTextInput.setAttribute('aria-invalid', 'true');
-                plainTextInput.setAttribute('aria-describedby', status.id);
+                describeControl(plainTextInput, status.id, true);
             } else {
                 plainTextInput.removeAttribute('aria-invalid');
-                plainTextInput.removeAttribute('aria-describedby');
+                if (status.id)
+                    describeControl(plainTextInput, status.id, false);
             }
         }
         control.node.hidden = state.visibility.type !== 'visible';

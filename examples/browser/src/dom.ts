@@ -43,6 +43,20 @@ export const labeled = <Control extends HTMLElement>(
     return label;
 };
 
+export function describeControl(
+    control: HTMLElement,
+    id: string,
+    include: boolean
+): void {
+    const ids = (control.getAttribute('aria-describedby') ?? '')
+        .split(/\s+/)
+        .filter(Boolean);
+    if (ids.includes(id) === include) return;
+    const next = include ? [...ids, id] : ids.filter((item) => item !== id);
+    if (next.length) control.setAttribute('aria-describedby', next.join(' '));
+    else control.removeAttribute('aria-describedby');
+}
+
 export const settings = (
     publicFields: import('@miniextensions/sdk').JsonObject
 ): import('@miniextensions/sdk').JsonObject => {

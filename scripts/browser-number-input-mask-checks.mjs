@@ -179,6 +179,7 @@ export async function checkNumberInputMaskBrowser({
         directory = mkdtempSync(join(root, '.number-input-mask-'));
         evidence.starterSources = [
             'fields.ts',
+            'boundRichText.ts',
             'dateLocales.ts',
             'dom.ts',
             'privacy.ts',

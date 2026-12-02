@@ -1,0 +1,435 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { chromium } from 'playwright';
+import { checkedKit } from './check-portal-view-loss-ci.mjs';
+import { portalRecipeFixtures } from './portal-recipe-checks.mjs';
+
+const env = process.env;
+const [proofPath, outputPath] = process.argv.slice(2);
+const proof = resolve(proofPath ?? env.SDK_NATIVE_PROOF_DIR);
+const output = resolve(outputPath ?? env.SDK_NATIVE_RESULT_DIR);
+assert(env.SDK_NATIVE_CHROMIUM);
+const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const manifestBytes = readFileSync(join(proof, 'manifest.json'));
+const manifest = JSON.parse(manifestBytes);
+assert.equal(manifest.schemaVersion, 1);
+assert.equal(manifest.provenance.actualPackedStarterBuildReused, true);
+if (env.GITHUB_ACTIONS === 'true') {
+    assert.equal(proofPath, undefined);
+    const kit = checkedKit(env, env.SDK_NATIVE_PACKAGE_DIR);
+    const { node, ...ci } = kit.ci;
+    assert.deepEqual(manifest.ci, ci);
+    assert.deepEqual(manifest.source, kit.source);
+    for (const key of ['name', 'filename', 'version', 'bytes', 'sha256'])
+        assert.equal(manifest.package[key], kit.package[key]);
+}
+const origin = 'http://127.0.0.1:4173';
+const api = 'https://synthetic-sdk.invalid';
+const assets = new Map([
+    ['/favicon.ico', { body: Buffer.alloc(0), contentType: 'image/x-icon' }],
+]);
+for (const [path, contentType] of [
+    ['starter/index.html', 'text/html'],
+    ['starter/main.js', 'text/javascript'],
+    ['starter/styles.css', 'text/css'],
+    ['proof.css', 'text/css'],
+]) {
+    const bytes = readFileSync(join(proof, path));
+    const receipt = manifest.outputs.find((asset) => asset.path === path);
+    assert.equal(receipt?.sha256, hash(bytes), path);
+    assert.equal(receipt?.bytes, bytes.length, path);
+    let body = bytes;
+    if (path.endsWith('/index.html')) {
+        const html = bytes.toString('utf8');
+        assert.equal(html.split('src="./bootstrap.js"').length, 2);
+        body = Buffer.from(
+            html.replace('src="./bootstrap.js"', 'src="./main.js"')
+        );
+    }
+    assets.set('/' + path, { body, contentType });
+}
+
+const approvalId = 'fld_approval';
+const siblingId = 'fld_visible';
+const adjacentId = 'fld_adjacent';
+const recordId = 'rec_checkbox_A';
+const tableId = 'tbl_checkbox_intent';
+const adjacentText = 'Keep adjacent draft';
+function fixture(mode) {
+    const { makeForm } = portalRecipeFixtures;
+    const page = makeForm({
+        childExtensionInfo: {
+            accessType: { type: 'edit', childExtensionRecordId: recordId },
+        },
+    });
+    const field = (id, name, type, miniExtConfig) => ({
+        fieldType: type,
+        airtableField: {
+            id,
+            name,
+            description: '',
+            isComputed: false,
+            isPrimaryField: false,
+            config: {
+                type,
+                options:
+                    type === 'checkbox'
+                        ? { color: 'blueBright', icon: 'check' }
+                        : null,
+            },
+        },
+        miniExtConfig,
+    });
+    const fields = [
+        field(approvalId, 'Approved', 'checkbox', {
+            checkboxStyle: mode === 'box' ? 'checkbox' : 'button',
+            checkedStateLabel: mode === 'fallback-caption' ? '  ' : 'Enabled',
+            uncheckedStateLabel: mode === 'fallback-caption' ? '' : 'Disabled',
+            required: false,
+            readOnly: mode === 'readonly',
+        }),
+        field(siblingId, 'Show approval', 'checkbox', {}),
+        field(adjacentId, 'Adjacent', 'singleLineText', {}),
+    ];
+    Object.assign(page, { language: 'en', extensionId: 'ext_checkbox_intent' });
+    Object.assign(page.payload.publicFields.state, {
+        tableId,
+        enableFormComputeMode: mode === 'compute',
+        enableCaptcha: false,
+        autoSubmitAfterPrefill: false,
+    });
+    const data = {
+        [approvalId]: null,
+        [siblingId]: true,
+        [adjacentId]: adjacentText,
+    };
+    Object.assign(page.payload, {
+        extensionName: 'Checkbox intent Form',
+        extensionAccessToken: 'c'.repeat(30),
+        hasParentExtension: false,
+        formRecord:
+            mode === 'create'
+                ? { type: 'create', tableId, data }
+                : { type: 'edit', tableId, recordId, data },
+        fieldIdsInForm: fields.map(({ airtableField }) => airtableField.id),
+        fieldIdsToSchemas: Object.fromEntries(
+            fields.map((f) => [f.airtableField.id, f])
+        ),
+        fieldNamesToSchemas: Object.fromEntries(
+            fields.map((f) => [f.airtableField.name, f])
+        ),
+        formFieldIdsWithUnsavedChanges: [],
+        urlPrefilledFieldIds: [],
+    });
+    return page;
+}
+
+async function exercise(browser, mode) {
+    const width = mode === 'fallback-caption' ? 375 : 1280;
+    const context = await browser.newContext({
+        viewport: { width, height: 720 },
+        serviceWorkers: 'block',
+    });
+    const refused = [];
+    const errors = [];
+    try {
+        await context.route('**/*', (route) => {
+            const request = route.request();
+            const url = new URL(request.url());
+            const asset = url.origin === origin && assets.get(url.pathname);
+            if (asset && request.method() === 'GET')
+                return route.fulfill(asset);
+            refused.push({ url: request.url(), method: request.method() });
+            return route.abort();
+        });
+        const page = await context.newPage();
+        page.setDefaultTimeout(10000);
+        page.on('pageerror', (error) => errors.push(error.message));
+        await page.addInitScript(
+            ({ api, loaded, mode, recordId, tableId }) => {
+                const trace = {
+                    routes: [],
+                    saves: [],
+                    formSubmits: [],
+                    checkboxClicks: [],
+                };
+                window.checkboxProof = trace;
+                window.fetch = async (input, options) => {
+                    const url = new URL(
+                        typeof input === 'string' || input instanceof URL
+                            ? input
+                            : input.url,
+                        location.href
+                    );
+                    const route = url.searchParams.get('route') ?? url.pathname;
+                    trace.routes.push(route);
+                    if (url.origin === api && options?.method === 'POST') {
+                        if (route === 'fetchExtensionForEndUser')
+                            return Response.json(loaded);
+                        if (route === 'saveForm' && mode === 'button') {
+                            const body = JSON.parse(options.body);
+                            trace.saves.push({
+                                record: body.formRecord,
+                                dirty: body.formFieldIdsWithUnsavedChanges,
+                            });
+                            return Response.json({
+                                type: 'saved',
+                                tableId,
+                                record: {
+                                    id: recordId,
+                                    fields: body.formRecord.data,
+                                },
+                                loggedInUserRecord: null,
+                                context: { type: 'direct-url' },
+                            });
+                        }
+                    }
+                    throw Error('Unexpected Checkbox fixture route ' + route);
+                };
+                document.addEventListener(
+                    'submit',
+                    (event) => {
+                        if (event.target.closest('#screen'))
+                            trace.formSubmits.push(event.isTrusted);
+                    },
+                    true
+                );
+                document.addEventListener(
+                    'click',
+                    (event) => {
+                        const field = event.target.closest(
+                            '[data-field-id="fld_approval"]'
+                        );
+                        if (field)
+                            trace.checkboxClicks.push({
+                                trusted: event.isTrusted,
+                                detail: event.detail,
+                                tag: field.tagName,
+                                type: field.type,
+                            });
+                    },
+                    true
+                );
+            },
+            { api, loaded: fixture(mode), mode, recordId, tableId }
+        );
+        const url = origin + '/starter/index.html';
+        await page.goto(url);
+        await page.locator('#api-origin').fill(api);
+        await page.locator('#share-id').fill('shr_checkbox_intent');
+        await page
+            .getByRole('button', { name: 'Connect and load', exact: true })
+            .click();
+        const screen = page.locator('#screen');
+        const approval = screen.locator(`[data-field-id="${approvalId}"]`);
+        const adjacent = screen.getByRole('textbox', {
+            name: 'Adjacent',
+            exact: true,
+        });
+        const sibling = screen.getByRole('checkbox', {
+            name: 'Show approval',
+            exact: true,
+        });
+        await approval.waitFor();
+        const activeButton = mode === 'button' || mode === 'fallback-caption';
+        const observations = [];
+        if (activeButton) {
+            const group = screen.getByRole('group', {
+                name: 'Approved',
+                exact: true,
+            });
+            const title = group.getByText('Approved', { exact: true });
+            const state = group.locator('button[data-field-id="fld_approval"]');
+            assert.equal(await group.locator('label').count(), 0);
+            assert.equal(
+                await group.getAttribute('aria-labelledby'),
+                await title.getAttribute('id')
+            );
+            assert.equal(await group.getByRole('checkbox').count(), 0);
+            assert.equal(await state.getAttribute('type'), 'button');
+            const read = async (pressed) => {
+                const name =
+                    mode === 'fallback-caption'
+                        ? String(pressed)
+                        : pressed
+                          ? 'Enabled'
+                          : 'Disabled';
+                assert.equal(
+                    await group
+                        .getByRole('button', { name, exact: true })
+                        .count(),
+                    1
+                );
+                assert.equal(await state.textContent(), name);
+                assert.equal(
+                    await state.getAttribute('aria-pressed'),
+                    String(pressed)
+                );
+                observations.push({ name, pressed });
+            };
+            await read(false);
+            if (mode === 'button') {
+                await state.click();
+                await read(true);
+                await title.click();
+                await read(true);
+                await state.click();
+                await read(false);
+            } else {
+                await state.focus();
+                await page.keyboard.press('Space');
+                await read(true);
+                await page.keyboard.press('Enter');
+                await read(false);
+            }
+        } else {
+            const box = screen.getByRole('checkbox', {
+                name: 'Approved',
+                exact: true,
+            });
+            assert.equal(
+                await screen
+                    .getByRole('group', { name: 'Approved', exact: true })
+                    .count(),
+                0
+            );
+            assert.equal(await box.isChecked(), false);
+            observations.push({
+                name: 'Approved',
+                checked: false,
+                disabled: await box.isDisabled(),
+            });
+            if (mode === 'box') {
+                await screen.locator('label').filter({ has: box }).click();
+                assert.equal(await box.isChecked(), true);
+                observations.push({ name: 'Approved', checked: true });
+            }
+            if (mode === 'readonly') assert.equal(await box.isDisabled(), true);
+        }
+        assert.equal(await sibling.isChecked(), true);
+        assert.equal(await adjacent.inputValue(), adjacentText);
+        const before = await page.evaluate(() => window.checkboxProof);
+        assert.deepEqual(before.routes, ['fetchExtensionForEndUser']);
+        assert.deepEqual(before.saves, []);
+        assert.deepEqual(before.formSubmits, []);
+        if (mode === 'button') {
+            assert.deepEqual(
+                before.checkboxClicks,
+                Array(2).fill({
+                    trusted: true,
+                    detail: 1,
+                    tag: 'BUTTON',
+                    type: 'button',
+                })
+            );
+            await screen
+                .getByRole('button', { name: 'Save', exact: true })
+                .click();
+            await page.waitForFunction(
+                () => window.checkboxProof.saves.length === 1
+            );
+        }
+        const trace = await page.evaluate(() => window.checkboxProof);
+        assert.deepEqual(
+            trace.routes,
+            mode === 'button'
+                ? ['fetchExtensionForEndUser', 'saveForm']
+                : ['fetchExtensionForEndUser']
+        );
+        assert.deepEqual(trace.formSubmits, mode === 'button' ? [true] : []);
+        assert.deepEqual(
+            trace.saves,
+            mode === 'button'
+                ? [
+                      {
+                          record: {
+                              type: 'edit',
+                              tableId,
+                              recordId,
+                              data: {
+                                  [approvalId]: false,
+                                  [siblingId]: true,
+                                  [adjacentId]: adjacentText,
+                              },
+                          },
+                          dirty: [approvalId],
+                      },
+                  ]
+                : []
+        );
+        if (mode === 'fallback-caption')
+            assert.deepEqual(
+                trace.checkboxClicks,
+                Array(2).fill({
+                    trusted: true,
+                    detail: 0,
+                    tag: 'BUTTON',
+                    type: 'button',
+                })
+            );
+        assert.equal(page.url(), url);
+        await page.locator('#disconnect').click();
+        assert.equal(await approval.count(), 0);
+        assert.deepEqual(
+            await page.evaluate(() => window.checkboxProof.routes),
+            trace.routes
+        );
+        assert.deepEqual(refused, []);
+        assert.deepEqual(errors, []);
+        return {
+            mode,
+            width,
+            observations,
+            routesBeforeSave: before.routes,
+            sibling: true,
+            adjacent: adjacentText,
+            ...trace,
+            refused,
+            errors,
+            disconnected: true,
+        };
+    } finally {
+        await context.close();
+    }
+}
+
+mkdirSync(output, { recursive: true });
+const report = {
+    source: manifest.source,
+    ci: manifest.ci,
+    package: manifest.package,
+    manifestSha256: hash(manifestBytes),
+    starterSha256: hash(assets.get('/starter/main.js').body),
+    cases: [],
+};
+const browser = await chromium.launch({
+    executablePath: env.SDK_NATIVE_CHROMIUM,
+    headless: true,
+    chromiumSandbox: true,
+    args: ['--disable-background-networking'],
+});
+try {
+    report.chromium = browser.version();
+    for (const mode of [
+        'button',
+        'fallback-caption',
+        'box',
+        'readonly',
+        'create',
+        'compute',
+    ])
+        report.cases.push(await exercise(browser, mode));
+} finally {
+    await browser.close();
+    report.browserClosed = !browser.isConnected();
+    writeFileSync(
+        join(output, 'result.json'),
+        JSON.stringify(report, null, 2) + '\n',
+        { flag: 'wx' }
+    );
+}
+console.log(
+    `Installed root Checkbox Button: ${report.cases.length} Chromium cases passed.`
+);

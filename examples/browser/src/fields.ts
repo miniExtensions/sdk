@@ -1802,6 +1802,125 @@ function mountBarcodeEditor(
 
 let nextBarcodeHelpId = 0;
 
+let nextCheckboxButtonId = 0;
+
+const checkboxButtonConfig = (schema: RuntimeFieldSchema) => {
+    const config = schema.miniExtConfig;
+    return schema.fieldType === AirtableFieldType.CHECKBOX &&
+        schema.airtableField.config.type === AirtableFieldType.CHECKBOX &&
+        schema.airtableField.isComputed === false &&
+        config != null &&
+        'checkboxStyle' in config &&
+        config.checkboxStyle === 'button' &&
+        !('readOnly' in config && config.readOnly === true) &&
+        !(
+            'enableCalendlyIntegration' in config &&
+            config.enableCalendlyIntegration === true
+        ) &&
+        !hasMaskedValuePolicy(config)
+        ? config
+        : null;
+};
+
+function mountCheckboxButton(
+    binding: FormFieldBinding,
+    fieldId: string,
+    changed: () => void,
+    beforeChange?: () => void,
+    onError?: (error: unknown) => void
+): FieldControl {
+    const node = element('div');
+    const title = element('div');
+    title.id = `mx-starter-checkbox-title-${++nextCheckboxButtonId}`;
+    node.setAttribute('role', 'group');
+    node.setAttribute('aria-labelledby', title.id);
+    const control = element('button', '', 'secondary');
+    control.type = 'button';
+    control.dataset.fieldId = fieldId;
+    const status = element('p', '', 'field-hint');
+    status.setAttribute('role', 'status');
+    node.append(title, control, status);
+    let active = true;
+    let destroyed = false;
+
+    const presentation = (state: FormFieldSnapshot) => {
+        const field = state.field;
+        if (
+            !destroyed &&
+            !state.retired &&
+            !state.readOnly &&
+            state.visibility.type === 'visible' &&
+            field?.fieldId === fieldId &&
+            field.schema.airtableField.id === fieldId &&
+            state.scalar?.kind === 'checkbox'
+        ) {
+            const config = checkboxButtonConfig(field.schema);
+            if (config != null) return { field, config, scalar: state.scalar };
+        }
+        return null;
+    };
+    const render = (state: FormFieldSnapshot) => {
+        const current = presentation(state);
+        const enabled = active && state.canEdit && current != null;
+        const checked = current?.scalar.checked ?? false;
+        const config = current?.config;
+        const caption = checked
+            ? config?.checkedStateLabel
+            : config?.uncheckedStateLabel;
+        node.hidden = current == null;
+        node.inert = !enabled;
+        node.setAttribute('aria-busy', String(!destroyed && state.pending));
+        title.textContent = current?.field.title ?? '';
+        control.disabled = !enabled;
+        control.setAttribute('aria-pressed', String(checked));
+        const stateLabel = typeof caption === 'string' ? caption.trim() : '';
+        control.textContent =
+            current == null ? '' : stateLabel || String(checked);
+        control.setAttribute(
+            'aria-invalid',
+            String(current?.scalar.valid === false)
+        );
+        status.textContent = current == null ? '' : fieldValidationText(state);
+    };
+    const readCurrent = () => {
+        if (!active || node.hidden || !control.isConnected) return null;
+        const state = binding.getSnapshot();
+        return state.canEdit ? (presentation(state)?.scalar ?? null) : null;
+    };
+    const activate = () => {
+        if (readCurrent() == null) return;
+        try {
+            beforeChange?.();
+            // A host callback can change the current owner or value.
+            const current = readCurrent();
+            if (current && binding.scalar?.setChecked(!current.checked))
+                changed();
+        } catch (error) {
+            onError?.(error);
+        }
+    };
+    control.addEventListener('click', activate);
+    const stop = binding.subscribe(render);
+    return {
+        node,
+        editable: true,
+        read: () => binding.getSnapshot().value ?? null,
+        write: () => render(binding.getSnapshot()),
+        setActive(next) {
+            if (destroyed || active === next) return;
+            active = next;
+            render(binding.getSnapshot());
+        },
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            control.removeEventListener('click', activate);
+            render(binding.getSnapshot());
+        },
+    };
+}
+
 /** Stock renderer for a caller-owned binding; unmount leaves draft/model ownership intact. */
 export function mountBoundFormField(
     binding: FormFieldBinding,
@@ -1813,9 +1932,23 @@ export function mountBoundFormField(
     directRootForm = false,
     retainExpiredInput?: () => boolean,
     formLanguage?: FormLoadedResult['language'],
-    existingRecord = false
+    existingRecord = false,
+    manualRootEdit = false
 ): FieldControl {
     const initial = binding.getSnapshot();
+    if (
+        manualRootEdit &&
+        !initial.readOnly &&
+        initial.scalar?.kind === 'checkbox' &&
+        checkboxButtonConfig(schema) != null
+    )
+        return mountCheckboxButton(
+            binding,
+            schema.airtableField.id,
+            changed,
+            beforeChange,
+            onError
+        );
     if (
         directRootForm &&
         existingRecord &&

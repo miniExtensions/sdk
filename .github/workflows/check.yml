@@ -114,6 +114,15 @@ jobs:
                   SDK_NATIVE_RESULT_DIR: ${{ runner.temp }}/sdk-native-browser-results/starter-collaborator-removal
                   SDK_NATIVE_CHROMIUM: /usr/bin/google-chrome
                   SDK_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+            - name: Qualify installed root Form Checkbox Button in Chromium
+              timeout-minutes: 3
+              run: node scripts/check-starter-checkbox-button-browser.mjs
+              env:
+                  SDK_NATIVE_PACKAGE_DIR: ${{ runner.temp }}/sdk-tested-customer-kit
+                  SDK_NATIVE_PROOF_DIR: ${{ runner.temp }}/sdk-synthetic-browser-proof
+                  SDK_NATIVE_RESULT_DIR: ${{ runner.temp }}/sdk-native-browser-results/starter-checkbox-button
+                  SDK_NATIVE_CHROMIUM: /usr/bin/google-chrome
+                  SDK_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
             - name: Qualify installed root Form External Sync Source in Chromium
               timeout-minutes: 3
               run: node scripts/check-starter-sync-source-browser.mjs

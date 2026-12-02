@@ -1,5 +1,6 @@
 import {
     AirtableFieldType,
+    type AirtableBarcodeValue,
     type AirtableCollaborator,
     type AirtableValue,
     type FormLoadedResult,
@@ -20,6 +21,8 @@ import {
     formatDateInputValue,
     formatNumberInputCompatibility,
     isDateInputTimeZone,
+    isNumberInputCompatible,
+    parseNumberInputCompatibility,
     projectLookupValues,
     removeCollaboratorSelection,
     type SelectFieldAvailability,
@@ -1098,6 +1101,12 @@ const isPhysicalMultipleCollaborators = (schema: RuntimeFieldSchema): boolean =>
         AirtableFieldType.MULTIPLE_COLLABORATORS &&
     schema.airtableField.isComputed !== true;
 
+const isPhysicalSingleCollaborator = (schema: RuntimeFieldSchema): boolean =>
+    schema.fieldType === AirtableFieldType.SINGLE_COLLABORATOR &&
+    schema.airtableField.config.type ===
+        AirtableFieldType.SINGLE_COLLABORATOR &&
+    schema.airtableField.isComputed === false;
+
 const isStoredCollaborator = (
     value: unknown
 ): value is AirtableCollaborator => {
@@ -1302,14 +1311,32 @@ function mountCollaboratorSelection(
     onError?: (error: unknown) => void
 ): FieldControl {
     const fieldId = schema.airtableField.id;
+    const fieldType = schema.fieldType;
+    const multiple = fieldType === AirtableFieldType.MULTIPLE_COLLABORATORS;
+    const isPhysicalCollaborator = multiple
+        ? isPhysicalMultipleCollaborators
+        : isPhysicalSingleCollaborator;
+    const selectedPeople = (value: AirtableValue | undefined) =>
+        multiple
+            ? selectedCollaborators(value)
+            : value == null
+              ? []
+              : isStoredCollaborator(value)
+                ? [value]
+                : null;
     const node = element('div');
+    if (!multiple) node.setAttribute('role', 'group');
     const title = element('div', schema.airtableField.name);
     const list = element('ul');
     list.dataset.fieldId = fieldId;
     const message = element('p');
     const status = element('p', '', 'field-hint');
     status.setAttribute('role', 'status');
-    const add = element('button', 'Add collaborator', 'secondary');
+    const add = element(
+        'button',
+        multiple ? 'Add collaborator' : 'Choose collaborator',
+        'secondary'
+    );
     add.type = 'button';
     add.hidden = true;
     add.setAttribute('aria-expanded', 'false');
@@ -1335,9 +1362,9 @@ function mountCollaboratorSelection(
         return !state.retired &&
             state.visibility.type === 'visible' &&
             field?.fieldId === fieldId &&
-            field.fieldType === AirtableFieldType.MULTIPLE_COLLABORATORS &&
+            field.fieldType === fieldType &&
             field.schema.airtableField.id === fieldId &&
-            isPhysicalMultipleCollaborators(field.schema)
+            isPhysicalCollaborator(field.schema)
             ? field
             : null;
     };
@@ -1355,7 +1382,7 @@ function mountCollaboratorSelection(
         const state = binding.getSnapshot();
         const field = currentField(state);
         return field && canChange(state, field.schema.miniExtConfig)
-            ? selectedCollaborators(state.value)
+            ? selectedPeople(state.value)
             : null;
     };
     const available = (
@@ -1365,7 +1392,9 @@ function mountCollaboratorSelection(
         const { config, isComputed } = schema.airtableField;
         if (
             isComputed !== false ||
-            config.type !== AirtableFieldType.MULTIPLE_COLLABORATORS ||
+            (config.type !== AirtableFieldType.MULTIPLE_COLLABORATORS &&
+                config.type !== AirtableFieldType.SINGLE_COLLABORATOR) ||
+            (!multiple && selected.length !== 0) ||
             !Array.isArray(config.options?.choices)
         )
             return [];
@@ -1407,7 +1436,7 @@ function mountCollaboratorSelection(
             const field = currentField(state);
             const selected =
                 field && canChange(state, field.schema.miniExtConfig)
-                    ? selectedCollaborators(state.value)
+                    ? selectedPeople(state.value)
                     : null;
             if (field && selected !== null) {
                 const actor = available(field.schema, selected).find(
@@ -1427,7 +1456,11 @@ function mountCollaboratorSelection(
             const current = readCurrentOffer();
             if (
                 current === null ||
-                !binding.setValue([...current.selected, current.actor]).accepted
+                !binding.setValue(
+                    multiple
+                        ? [...current.selected, current.actor]
+                        : current.actor
+                ).accepted
             )
                 return;
             closePicker();
@@ -1482,14 +1515,14 @@ function mountCollaboratorSelection(
         const field = currentField(state);
         const config = field?.schema.miniExtConfig;
         const masked = hasMaskedValuePolicy(config);
-        const selected =
-            field && !masked ? selectedCollaborators(state.value) : [];
+        const selected = field && !masked ? selectedPeople(state.value) : [];
         node.hidden = field === null;
         node.inert = !active || field === null;
         node.setAttribute('aria-busy', String(state.pending));
         if (field) {
             title.textContent = field.title;
             list.setAttribute('aria-label', field.title);
+            if (!multiple) node.setAttribute('aria-label', field.title);
         }
         status.textContent = field
             ? fieldValidationText(state, selected !== null)
@@ -1546,9 +1579,19 @@ function mountCollaboratorSelection(
                             );
                             if (
                                 next.length !== current.length &&
-                                binding.setValue(next).accepted
-                            )
+                                binding.setValue(multiple ? next : null)
+                                    .accepted
+                            ) {
                                 changed();
+                                if (
+                                    !multiple &&
+                                    !add.hidden &&
+                                    add.isConnected &&
+                                    !node.hidden &&
+                                    !node.inert
+                                )
+                                    add.focus();
+                            }
                         } catch (error) {
                             onError?.(error);
                         }
@@ -1619,6 +1662,388 @@ function mountCollaboratorSelection(
     };
 }
 
+const isPhysicalBarcode = (schema: RuntimeFieldSchema): boolean =>
+    schema.fieldType === AirtableFieldType.BARCODE &&
+    schema.airtableField.config.type === AirtableFieldType.BARCODE &&
+    schema.airtableField.isComputed === false;
+
+const allowsBarcodeEditing = (schema: RuntimeFieldSchema): boolean => {
+    const config = schema.miniExtConfig;
+    return (
+        !hasMaskedValuePolicy(config) &&
+        !(config && 'readOnly' in config && config.readOnly === true)
+    );
+};
+
+function mountBarcodeEditor(
+    binding: FormFieldBinding,
+    schema: RuntimeFieldSchema,
+    changed: () => void,
+    beforeChange?: () => void,
+    onError?: (error: unknown) => void
+): FieldControl {
+    const fieldId = schema.airtableField.id;
+    const node = element('div');
+    const input = element('input');
+    input.type = 'text';
+    input.autocomplete = 'off';
+    input.dataset.fieldId = fieldId;
+    const caption = element('span');
+    const label = labeled('', input);
+    label.prepend(caption);
+    const help = element('div', '', 'field-hint');
+    help.id = `mx-starter-barcode-help-${++nextBarcodeHelpId}`;
+    const clear = element('button', 'Clear', 'secondary');
+    clear.type = 'button';
+    const editor = element('div');
+    editor.append(label, help, clear);
+    const presentation = element('div');
+    const status = element('p', '', 'field-hint');
+    status.setAttribute('role', 'status');
+    node.append(presentation, status);
+    const fallback = formFieldControl(
+        schema,
+        null,
+        () => {},
+        false,
+        undefined,
+        binding,
+        true
+    );
+    let active = true;
+    let destroyed = false;
+    let renderedHelp = '';
+
+    const currentField = (state: FormFieldSnapshot) => {
+        const field = state.field;
+        return !destroyed &&
+            !state.retired &&
+            state.visibility.type === 'visible' &&
+            field?.fieldId === fieldId &&
+            field.fieldType === AirtableFieldType.BARCODE &&
+            !field.isComputed &&
+            field.schema.airtableField.id === fieldId &&
+            isPhysicalBarcode(field.schema)
+            ? field
+            : null;
+    };
+    const editableValue = (
+        state: FormFieldSnapshot,
+        field: FormFieldSnapshot['field']
+    ): AirtableBarcodeValue | null => {
+        if (
+            !active ||
+            field == null ||
+            state.readOnly ||
+            !state.canEdit ||
+            !allowsBarcodeEditing(field.schema)
+        )
+            return null;
+        const value = state.value;
+        if (value == null) return {};
+        if (
+            typeof value !== 'object' ||
+            Object.getPrototypeOf(value) !== Object.prototype
+        )
+            return null;
+        const barcode = value as AirtableBarcodeValue;
+        return (barcode.text === undefined ||
+            typeof barcode.text === 'string') &&
+            (barcode.type === undefined || typeof barcode.type === 'string')
+            ? barcode
+            : null;
+    };
+    const render = (state: FormFieldSnapshot) => {
+        if (destroyed) return;
+        const field = currentField(state);
+        const value = editableValue(state, field);
+        const config = field?.schema.miniExtConfig;
+        node.hidden = field == null;
+        node.inert = !active || value == null;
+        node.setAttribute('aria-busy', String(state.pending));
+        const text = value?.text ?? '';
+        if (input.value !== text) input.value = text;
+        input.disabled = value == null;
+        clear.disabled = value == null;
+        const subtitle =
+            value != null && config && 'subtitle' in config
+                ? (config.subtitle ?? '')
+                : '';
+        if (renderedHelp !== subtitle) {
+            help.innerHTML = subtitle ? sanitizeQuillHTML(subtitle) : '';
+            renderedHelp = subtitle;
+        }
+        help.hidden = !help.hasChildNodes();
+        if (help.hidden) input.removeAttribute('aria-describedby');
+        else input.setAttribute('aria-describedby', help.id);
+        caption.textContent = field?.title ?? '';
+        input.placeholder =
+            config && 'placeholderText' in config
+                ? (config.placeholderText ?? '')
+                : '';
+        fallback.write(
+            value == null && active && field ? (state.value ?? null) : null
+        );
+        const content = value == null ? fallback.node : editor;
+        if (presentation.firstChild !== content)
+            presentation.replaceChildren(content);
+        status.textContent = active && field ? fieldValidationText(state) : '';
+    };
+    const readCurrent = () => {
+        if (!editor.isConnected || node.hidden || node.inert) return null;
+        const state = binding.getSnapshot();
+        return editableValue(state, currentField(state));
+    };
+    const commit = (text: string) => {
+        try {
+            const initial = readCurrent();
+            if (initial == null || (initial.text ?? '') === text) return;
+            beforeChange?.();
+            // The host can change the field's authority or value during the callback.
+            const current = readCurrent();
+            if (
+                current &&
+                (current.text ?? '') !== text &&
+                binding.setValue({ ...current, text }).accepted
+            )
+                changed();
+        } catch (error) {
+            onError?.(error);
+        } finally {
+            render(binding.getSnapshot());
+        }
+    };
+    const edit = () => commit(input.value);
+    const clearText = () => commit('');
+    input.addEventListener('input', edit);
+    clear.addEventListener('click', clearText);
+    const stop = binding.subscribe(render);
+    return {
+        node,
+        // Writes go directly to the binding. Do not journal the structured value as text.
+        editable: false,
+        read: () => binding.getSnapshot().value ?? null,
+        write: () => render(binding.getSnapshot()),
+        setActive(next) {
+            if (destroyed || active === next) return;
+            active = next;
+            render(binding.getSnapshot());
+        },
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            input.removeEventListener('input', edit);
+            clear.removeEventListener('click', clearText);
+            input.value = '';
+            fallback.destroy();
+            presentation.replaceChildren();
+            status.textContent = '';
+            node.hidden = true;
+            node.inert = true;
+        },
+    };
+}
+
+let nextBarcodeHelpId = 0;
+
+const rootPercentOptions = (schema: RuntimeFieldSchema) => {
+    const { airtableField, fieldType, miniExtConfig } = schema;
+    if (
+        fieldType !== AirtableFieldType.PERCENT ||
+        airtableField.config.type !== AirtableFieldType.PERCENT ||
+        airtableField.isComputed !== false ||
+        hasMaskedValuePolicy(miniExtConfig) ||
+        (miniExtConfig != null &&
+            'readOnly' in miniExtConfig &&
+            miniExtConfig.readOnly === true)
+    )
+        return null;
+    return {
+        config: airtableField.config,
+        policy: {
+            numberSeparator:
+                miniExtConfig != null && 'numberSeparator' in miniExtConfig
+                    ? miniExtConfig.numberSeparator
+                    : undefined,
+            allowNegativeNumbers:
+                miniExtConfig != null && 'allowNegativeNumbers' in miniExtConfig
+                    ? miniExtConfig.allowNegativeNumbers
+                    : undefined,
+        },
+        showThousandsSeparator:
+            miniExtConfig != null &&
+            'showThousandsSeparator' in miniExtConfig &&
+            miniExtConfig.showThousandsSeparator === true,
+    };
+};
+
+const boundRootPercentOptions = (state: FormFieldSnapshot, fieldId: string) => {
+    const { field } = state;
+    return !state.retired &&
+        field?.fieldId === fieldId &&
+        field.schema.airtableField.id === fieldId
+        ? rootPercentOptions(field.schema)
+        : null;
+};
+
+let nextPercentUnitId = 0;
+
+function mountRootPercent(
+    binding: FormFieldBinding,
+    fieldId: string,
+    changed: () => void,
+    beforeChange?: () => void
+): FieldControl {
+    const node = element('div');
+    const input = element('input');
+    const title = element('span');
+    const label = labeled('', input);
+    label.prepend(title);
+    const unit = element('span', '%', 'field-hint');
+    unit.id = `mx-starter-percent-unit-${++nextPercentUnitId}`;
+    const status = element('p', '', 'field-hint');
+    status.setAttribute('role', 'status');
+    input.type = 'text';
+    input.inputMode = 'decimal';
+    input.dataset.fieldId = fieldId;
+    input.setAttribute('aria-describedby', unit.id);
+    node.append(label, unit, status);
+
+    const invalidMessage = 'Enter a valid percentage.';
+    let invalidDraft = false;
+    let destroyed = false;
+    let lastInput = '';
+    let displayedValue: AirtableValue | undefined;
+    let displayedFormat: string | undefined;
+    const show = (
+        state: FormFieldSnapshot,
+        options: ReturnType<typeof rootPercentOptions>
+    ) => {
+        const scaled =
+            typeof state.value === 'number' ? state.value * 100 : NaN;
+        const text =
+            options !== null && Number.isFinite(scaled)
+                ? formatNumberInputCompatibility(
+                      scaled,
+                      options.config,
+                      options.policy.numberSeparator,
+                      options.showThousandsSeparator &&
+                          input.ownerDocument.activeElement !== input
+                  )
+                : '';
+        if (input.value !== text) input.value = text;
+        lastInput = text;
+    };
+    const render = (refreshDisplay = false) => {
+        if (destroyed) return;
+        const state = binding.getSnapshot();
+        const options = boundRootPercentOptions(state, fieldId);
+        const visible = !state.retired && state.visibility.type === 'visible';
+        const format =
+            options === null || !visible ? undefined : JSON.stringify(options);
+        input.disabled = options === null || !visible || !state.canEdit;
+        node.hidden = !visible;
+        node.inert = input.disabled;
+        node.setAttribute('aria-busy', String(state.pending));
+        const nextTitle = state.field?.title ?? '';
+        if (title.textContent !== nextTitle) title.textContent = nextTitle;
+        if (
+            !Object.is(displayedValue, state.value) ||
+            displayedFormat !== format
+        ) {
+            displayedValue = state.value;
+            displayedFormat = format;
+            invalidDraft = false;
+            refreshDisplay = true;
+        }
+        if (refreshDisplay && !invalidDraft)
+            show(state, visible ? options : null);
+        input.setAttribute(
+            'aria-invalid',
+            String(invalidDraft && !input.disabled)
+        );
+        status.textContent =
+            invalidDraft && !input.disabled
+                ? invalidMessage
+                : fieldValidationText(state);
+    };
+    const edit = () => {
+        if (destroyed || input.value === lastInput) return;
+        const state = binding.getSnapshot();
+        const options = boundRootPercentOptions(state, fieldId);
+        if (
+            !state.canEdit ||
+            state.visibility.type !== 'visible' ||
+            options === null
+        )
+            return;
+        const draft = input.value;
+        lastInput = draft;
+        const compatible =
+            draft !== '-' &&
+            isNumberInputCompatible(draft, 'percent', options.policy);
+        const next = compatible
+            ? parseNumberInputCompatibility(draft, options.config)
+            : null;
+        invalidDraft =
+            !compatible ||
+            (draft !== '' && (next === null || !Number.isFinite(next))) ||
+            (next !== null &&
+                next < 0 &&
+                options.policy.allowNegativeNumbers !== true);
+        if (invalidDraft || Object.is(state.value ?? null, next)) {
+            render();
+            return;
+        }
+
+        beforeChange?.();
+        if (destroyed) return;
+        const current = binding.getSnapshot();
+        if (
+            !current.canEdit ||
+            current.visibility.type !== 'visible' ||
+            !Object.is(current.value, state.value) ||
+            current.revision !== state.revision ||
+            JSON.stringify(boundRootPercentOptions(current, fieldId)) !==
+                displayedFormat
+        ) {
+            render(true);
+            return;
+        }
+
+        // A synchronous binding echo of this value must not replace the draft.
+        displayedValue = next;
+        if (binding.setValue(next).accepted) changed();
+        render();
+    };
+    const formatForFocus = () => render(true);
+    input.addEventListener('input', edit);
+    input.addEventListener('focus', formatForFocus);
+    input.addEventListener('blur', formatForFocus);
+    const stop = binding.subscribe(() => render());
+    render();
+    return {
+        node,
+        editable: true,
+        invalidInput: () => (invalidDraft && !input.disabled ? input : null),
+        read: () => {
+            if (invalidDraft && !input.disabled)
+                throw new Error(invalidMessage);
+            return binding.getSnapshot().value ?? null;
+        },
+        write: () => render(),
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            input.removeEventListener('input', edit);
+            input.removeEventListener('focus', formatForFocus);
+            input.removeEventListener('blur', formatForFocus);
+        },
+    };
+}
+
 /** Stock renderer for a caller-owned binding; unmount leaves draft/model ownership intact. */
 export function mountBoundFormField(
     binding: FormFieldBinding,
@@ -1633,13 +2058,29 @@ export function mountBoundFormField(
     existingRecord = false
 ): FieldControl {
     const initial = binding.getSnapshot();
+    if (
+        directRootForm &&
+        existingRecord &&
+        !initial.readOnly &&
+        isPhysicalBarcode(schema) &&
+        allowsBarcodeEditing(schema)
+    )
+        return mountBarcodeEditor(
+            binding,
+            schema,
+            changed,
+            beforeChange,
+            onError
+        );
     if (directRootForm && existingRecord && isComputedSyncSource(schema))
         return mountSyncSource(binding, schema);
     if (
         directRootForm &&
         existingRecord &&
         !initial.readOnly &&
-        isPhysicalMultipleCollaborators(schema)
+        (isPhysicalMultipleCollaborators(schema) ||
+            (isPhysicalSingleCollaborator(schema) &&
+                !hasMaskedValuePolicy(schema.miniExtConfig)))
     )
         return mountCollaboratorSelection(
             binding,
@@ -1856,6 +2297,18 @@ export function mountBoundFormField(
             },
         };
     }
+    if (
+        directRootForm &&
+        !initial.readOnly &&
+        rootPercentOptions(schema) !== null &&
+        boundRootPercentOptions(initial, schema.airtableField.id) !== null
+    )
+        return mountRootPercent(
+            binding,
+            schema.airtableField.id,
+            changed,
+            beforeChange
+        );
     if (binding.scalar || binding.date) {
         const rating =
             directRootForm &&

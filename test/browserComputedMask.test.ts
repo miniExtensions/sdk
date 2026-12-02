@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it, type TestContext } from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Window } from 'happy-dom';
@@ -24,7 +23,11 @@ const compiler = createOwnedCompiler();
 let directory: string;
 before(async () => {
     const root = resolve(process.cwd());
-    directory = await mkdtemp(join(tmpdir(), 'sdk-computed-mask-'));
+    // The compiled starter's Node sanitizer resolves its lazy jsdom dependency
+    // from the bundle's location.
+    const output = join(root, 'dist');
+    await mkdir(output, { recursive: true });
+    directory = await mkdtemp(join(output, 'sdk-computed-mask-'));
     await compiler.build({
         entryPoints: [join(root, 'examples/browser/src/fields.ts')],
         alias: {
@@ -1961,6 +1964,135 @@ it('removes one native collaborator through the current root Form binding', asyn
     control.destroy();
 });
 
+it('clears and chooses one native person through the current root Form binding', async (test) => {
+    const { window, mountBoundFormField } = await environment(test);
+    const id = 'fld_assigned';
+    const first = {
+        id: 'usr_a',
+        name: 'Allowed A',
+        email: 'a@example.invalid',
+    };
+    const second = {
+        id: 'usr_b',
+        name: 'Allowed B',
+        email: 'b@example.invalid',
+    };
+    const retired = {
+        id: 'usr_c',
+        name: 'Retired C',
+        email: 'c@example.invalid',
+    };
+    const schema = {
+        fieldType: 'singleCollaborator',
+        airtableField: {
+            id,
+            name: 'Assigned collaborator',
+            description: null,
+            isPrimaryField: false,
+            isComputed: false,
+            config: {
+                type: 'singleCollaborator',
+                options: { choices: [first, second] },
+            },
+        },
+        miniExtConfig: {},
+    } satisfies RuntimeFieldSchema;
+    const loaded = loadedForm();
+    loaded.payload.fieldIdsInForm = [id, 'fld_title'];
+    loaded.payload.fieldIdsToSchemas[id] = schema;
+    loaded.payload.fieldNamesToSchemas['Assigned collaborator'] = schema;
+    loaded.payload.formFieldIdsWithUnsavedChanges = [];
+    loaded.payload.urlPrefilledFieldIds = [];
+    loaded.payload.formRecord = {
+        type: 'edit',
+        recordId: 'rec_people',
+        tableId: 'table_projects',
+        data: { [id]: retired, fld_title: 'Keep draft' },
+    };
+    const owner = createFormFieldBindings({
+        client: createMiniExtensionsClient({
+            apiOrigin: 'https://sdk.example.test',
+            fetch: async () => assert.fail('Unexpected transport'),
+        }),
+        loaded,
+        saveOptions: formSaveOptions(),
+        getScope: () => ({ ownerId: 'rec_people', revision: 0 }),
+    });
+    test.after(() => owner.destroy());
+    const binding = owner.field(id);
+    let changes = 0;
+    const control = mountBoundFormField(
+        binding,
+        schema,
+        () => changes++,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        'en',
+        true
+    );
+    test.after(() => control.destroy());
+    const form = window.document.createElement('form');
+    form.addEventListener('submit', () => assert.fail('Unexpected submit'));
+    form.append(control.node);
+    window.document.body.append(form);
+    const actions = () => [...control.node.querySelectorAll('button')];
+    const add = actions().find(
+        (button) => button.textContent === 'Choose collaborator'
+    );
+    const remove = actions().find(
+        (button) =>
+            button.getAttribute('aria-label') ===
+            'Remove collaborator Retired C'
+    );
+    const search = control.node.querySelector(
+        'input[type="search"]'
+    ) as HTMLInputElement | null;
+    assert.ok(add && remove && search);
+    assert.equal(add.hidden, true);
+    assert.equal(control.node.querySelector('li')?.textContent, 'Retired C');
+    remove.click();
+    assert.equal(binding.getSnapshot().value, null);
+    assert.equal(window.document.activeElement, add);
+    assert.equal(add.hidden, false);
+    add.click();
+    const offered = () =>
+        actions().filter((button) =>
+            button.closest('.starter-collaborator-options')
+        );
+    assert.deepEqual(
+        offered().map((button) => button.textContent),
+        ['Allowed A · a@example.invalid', 'Allowed B · b@example.invalid']
+    );
+    search.dispatchEvent(
+        new window.KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+        })
+    );
+    assert.equal(binding.getSnapshot().value, null);
+    assert.equal(window.document.activeElement, add);
+    assert.equal(add.getAttribute('aria-expanded'), 'false');
+    add.click();
+    search.value = first.email;
+    search.dispatchEvent(new window.Event('input', { bubbles: true }));
+    const [choice] = offered();
+    assert.equal(offered().length, 1);
+    assert.ok(choice);
+    choice.click();
+    assert.equal(changes, 2);
+    assert.deepEqual(owner.controller.getState().draft, {
+        data: { [id]: first, fld_title: 'Keep draft' },
+        dirtyFieldIds: [id],
+    });
+    remove.click();
+    choice.click();
+    assert.equal(changes, 2);
+});
+
 it('adds only a current offered collaborator through the existing root Form binding', async (test) => {
     const { window, mountBoundFormField } = await environment(test);
     const id = 'fld_people';
@@ -2413,4 +2545,248 @@ it('shows only the current unmasked External Sync Source as literal text and saf
     assert.equal(finalLink.getAttribute('href'), null);
     assert.equal(answer.textContent, '');
     assert.equal(listeners.size, 0);
+});
+
+it('edits and clears only the current writable physical Barcode in a root Edit Form', async (test) => {
+    const { window, mountBoundFormField } = await environment(test);
+    const id = 'fld_barcode';
+    const barcode = {
+        text: '00042',
+        type: 'qr',
+        metadata: { source: 'synthetic' },
+    };
+    const schema = {
+        fieldType: 'barcode',
+        airtableField: {
+            id,
+            name: 'Physical source',
+            description: null,
+            isPrimaryField: false,
+            isComputed: false,
+            config: { type: 'barcode', options: null },
+        },
+        miniExtConfig: {
+            title: 'Barcode',
+            subtitle: 'Barcode help',
+            placeholderText: 'Scan or type',
+        },
+    } satisfies RuntimeFieldSchema;
+    const loaded = loadedForm();
+    loaded.payload.fieldIdsInForm = [id, 'fld_title'];
+    loaded.payload.fieldIdsToSchemas[id] = schema;
+    loaded.payload.formFieldIdsWithUnsavedChanges = [];
+    loaded.payload.urlPrefilledFieldIds = [];
+    loaded.payload.formRecord = {
+        type: 'edit',
+        recordId: 'synthetic_barcode',
+        tableId: 'table_projects',
+        data: { [id]: barcode, fld_title: 'Keep sibling value' },
+    };
+
+    const owner = createFormFieldBindings({
+        client: createMiniExtensionsClient({
+            apiOrigin: 'https://sdk.example.test',
+            fetch: async () => assert.fail('Unexpected Barcode transport'),
+        }),
+        loaded,
+        saveOptions: formSaveOptions(),
+        getScope: () => ({ ownerId: 'synthetic_barcode', revision: 0 }),
+    });
+    test.after(() => owner.destroy());
+    const binding = owner.field(id);
+    let present = (state: FormFieldSnapshot) => state;
+    let beforeChange = () => {};
+    let changes = 0;
+    const writes: AirtableValue[] = [];
+    const live: FormFieldBinding = {
+        ...binding,
+        getSnapshot: () => present(binding.getSnapshot()),
+        subscribe: (listener) =>
+            binding.subscribe((state) => listener(present(state))),
+        setValue(value) {
+            writes.push(value);
+            return binding.setValue(value);
+        },
+    };
+    const mount = (
+        field: RuntimeFieldSchema,
+        directRoot = true,
+        existing = true
+    ) =>
+        mountBoundFormField(
+            live,
+            field,
+            () => changes++,
+            undefined,
+            () => beforeChange(),
+            undefined,
+            directRoot,
+            undefined,
+            'en',
+            existing
+        );
+
+    const form = window.document.createElement('form');
+    form.addEventListener('submit', () => assert.fail('Unexpected submit'));
+    window.document.body.append(form);
+    const control = mount(schema);
+    test.after(() => control.destroy());
+    const node: HTMLDivElement = control.node;
+    form.append(node);
+    const input = () =>
+        Array.from(node.querySelectorAll('input')).find(
+            (candidate) => candidate.getAttribute('data-field-id') === id
+        );
+    const clear = () =>
+        Array.from(node.querySelectorAll('button')).find(
+            (button) =>
+                (
+                    button.getAttribute('aria-label') ?? button.textContent
+                ).trim() === 'Clear'
+        );
+    const edit = (input: HTMLInputElement, text: string) => {
+        input.value = text;
+        input.dispatchEvent(new window.Event('input', { bubbles: true }));
+        input.dispatchEvent(new window.Event('change', { bubbles: true }));
+    };
+
+    const editor = input();
+    const clearButton = clear();
+    assert.ok(editor && clearButton);
+    assert.equal(editor.type, 'text');
+    assert.equal(editor.value, barcode.text);
+    assert.equal(editor.placeholder, 'Scan or type');
+    assert.equal(editor.closest('label')?.textContent.trim(), 'Barcode');
+    assert.match(control.node.textContent, /Barcode help/);
+    assert.equal(clearButton.type, 'button');
+    assert.equal(control.node.querySelector('video, canvas'), null);
+
+    const afterEdit = {
+        text: '000429',
+        type: 'pdf417',
+        metadata: { source: 'current-edit', remaining: [0] },
+    };
+    beforeChange = () => {
+        assert.equal(
+            binding.setValue({ ...afterEdit, text: '00042' }).accepted,
+            true
+        );
+    };
+    edit(editor, '000429');
+    assert.deepEqual(writes, [afterEdit]);
+    assert.equal(editor.value, '000429');
+
+    const writable = binding.getSnapshot().field;
+    assert.ok(writable);
+    const masked = {
+        ...writable,
+        schema: {
+            ...schema,
+            miniExtConfig: { ...schema.miniExtConfig, obscurePassword: true },
+        },
+    };
+    const privateValue = { ...afterEdit, text: 'SYNTHETIC_MASKED' };
+    beforeChange = () => {
+        present = (state) => ({ ...state, field: masked, value: privateValue });
+    };
+    clearButton.click();
+    assert.deepEqual(writes, [afterEdit]);
+    assert.equal(changes, 1);
+    owner.refresh();
+    assert.equal(input(), undefined);
+    assert.equal(node.querySelector('textarea')?.value, '••••••••');
+    present = (state) => state;
+    owner.refresh();
+    const currentClear = clear();
+    assert.ok(currentClear);
+
+    const afterClear = {
+        text: '',
+        type: 'code128',
+        metadata: { source: 'current-clear', remaining: [false] },
+    };
+    beforeChange = () => {
+        assert.equal(
+            binding.setValue({ ...afterClear, text: '000429' }).accepted,
+            true
+        );
+    };
+    currentClear.click();
+    assert.equal(input()?.value, '');
+    assert.deepEqual(writes, [afterEdit, afterClear]);
+    assert.equal(changes, 2);
+    assert.deepEqual(owner.controller.getState().draft, {
+        data: { [id]: afterClear, fld_title: 'Keep sibling value' },
+        dirtyFieldIds: [id],
+    });
+
+    const original = binding.getSnapshot();
+    assert.ok(original.field);
+    const replacement = { ...original.field, fieldId: 'fld_replacement' };
+    const newlyReadOnly = {
+        ...original.field,
+        schema: {
+            ...schema,
+            miniExtConfig: { ...schema.miniExtConfig, readOnly: true },
+        },
+    };
+    const computed = {
+        ...original.field,
+        schema: {
+            ...schema,
+            airtableField: { ...schema.airtableField, isComputed: true },
+        },
+    };
+    const wouldChange = [
+        { retired: true },
+        { field: replacement },
+        { field: newlyReadOnly },
+        { readOnly: true, canEdit: false },
+        { field: computed },
+        { visibility: { type: 'hidden', diagnostics: [] } },
+    ] satisfies Partial<FormFieldSnapshot>[];
+    for (const blocked of wouldChange) {
+        const current = input();
+        assert.ok(current);
+        beforeChange = () => {
+            // Keep the DOM unchanged until the renderer reads the live
+            // snapshot again after the callback.
+            present = (state) => ({ ...state, ...blocked });
+        };
+        edit(current, 'stale attempt');
+        assert.deepEqual(writes, [afterEdit, afterClear]);
+        assert.equal(changes, 2);
+        owner.refresh();
+        assert.equal(input(), undefined);
+        present = (state) => state;
+        beforeChange = () => {};
+        owner.refresh();
+    }
+
+    const current = input();
+    assert.ok(current);
+    control.setActive(false);
+    edit(current, 'inactive attempt');
+    control.setActive(true);
+    const lastInput = input();
+    assert.ok(lastInput);
+    beforeChange = () => control.destroy();
+    edit(lastInput, 'destroyed during callback');
+    edit(lastInput, 'destroyed before event');
+    assert.deepEqual(writes, [afterEdit, afterClear]);
+    assert.equal(changes, 2);
+    assert.deepEqual(owner.controller.getState().draft, {
+        data: { [id]: afterClear, fld_title: 'Keep sibling value' },
+        dirtyFieldIds: [id],
+    });
+
+    for (const [root, existing] of [
+        [false, true],
+        [true, false],
+    ] as const) {
+        const other = mount(schema, root, existing);
+        assert.equal(other.node.querySelector('input, button'), null);
+        assert.ok(other.node.querySelector('textarea')?.readOnly);
+        other.destroy();
+    }
 });

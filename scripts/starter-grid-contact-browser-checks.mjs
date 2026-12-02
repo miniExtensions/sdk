@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { portalRecipeFixtures } from './portal-recipe-checks.mjs';
 
-const fieldId = 'fld_phone';
 const adjacent = 'fld_adjacent';
 const number = '+233 20 123 4567';
 const protectedDigits = '7788990';
@@ -10,7 +9,7 @@ const draft = 'Keep adjacent draft';
 const emptyLabel = 'Pas de Valeur';
 const markup = '<img src=x> & "text"';
 
-const cases = [
+const phoneCases = [
     {
         mode: 'populated',
         value: number,
@@ -32,7 +31,90 @@ const cases = [
     { mode: 'writable', value: number, text: number, editable: true },
 ];
 
-function fixture(example) {
+const address = 'Case.Tag@Example.COM';
+const protectedEmail = 'private-owner@Example.COM';
+const emailCases = [
+    {
+        mode: 'populated',
+        value: address,
+        text: address,
+        href: 'mailto:Case.Tag@Example.COM',
+        activate: true,
+    },
+    ...[
+        ['hash', 'order#42@example.com', 'order%2342@example.com'],
+        ['query', 'orders?west@example.com', 'orders%3Fwest@example.com'],
+        ['percent', 'sales%2Fdesk@example.com', 'sales%252Fdesk@example.com'],
+        ['plus', 'Tag+Next@Example.COM', 'Tag+Next@Example.COM'],
+    ].map(([mode, value, recipient]) => ({
+        mode,
+        value,
+        text: value,
+        href: 'mailto:' + recipient,
+        activate: true,
+    })),
+    { mode: 'null', value: null, text: '' },
+    { mode: 'empty', value: '', text: '' },
+    { mode: 'masked', value: protectedEmail, text: '••••••••', redacted: true },
+    {
+        mode: 'child-mask',
+        value: protectedEmail,
+        text: '••••••••',
+        redacted: true,
+    },
+    { mode: 'hidden', value: protectedEmail, redacted: true },
+    { mode: 'computed', value: address, text: address },
+    { mode: 'writable', value: address, text: address, editable: true },
+    {
+        mode: 'attachment-display',
+        value: address,
+        text: 'Value unavailable',
+        displayConfig: { displayAsAttachments: true },
+    },
+    {
+        mode: 'button-display',
+        value: address,
+        text: 'Value unavailable',
+        displayConfig: { displayAsButton: true },
+    },
+    {
+        mode: 'authored-uri',
+        value: 'mailto:' + address + '?subject=Hi',
+        text: 'mailto:' + address + '?subject=Hi',
+    },
+    {
+        mode: 'literal',
+        value: '<img src=x> ' + address,
+        text: '<img src=x> ' + address,
+    },
+    {
+        mode: 'mobile-list',
+        value: address,
+        text: address,
+        mobileList: true,
+    },
+];
+
+const phone = {
+    fieldId: 'fld_phone',
+    rowId: 'rec_phone',
+    name: 'Contact phone',
+    type: 'phoneNumber',
+    scheme: 'tel:',
+    protectedText: protectedDigits,
+    rel: 'noreferrer',
+};
+const email = {
+    fieldId: 'fld_email',
+    rowId: 'rec_email',
+    name: 'Contact email',
+    type: 'email',
+    scheme: 'mailto:',
+    protectedText: protectedEmail,
+    rel: null,
+};
+
+function fixture(example, { fieldId, rowId, name, type }) {
     const { makePortal, page } = portalRecipeFixtures;
     const loaded = makePortal();
     loaded.language = 'fr';
@@ -40,6 +122,10 @@ function fixture(example) {
     Object.assign(loaded.payload.fieldIdsToSchemas.fld_children.miniExtConfig, {
         layout: 'grid',
         disableInlineEdit: !editable,
+        ...(example.mobileList && {
+            allowCreatingRecords: false,
+            onMobileShowRecordsAs: 'list',
+        }),
         customViews: [
             {
                 id: 'view_example',
@@ -51,10 +137,13 @@ function fixture(example) {
             },
         ],
     });
-    const phoneConfig = {
+    const fieldConfig = {
         readOnly: !editable,
-        showCountryCodes: true,
-        defaultCountryCode: 'GH',
+        ...(type === 'phoneNumber' && {
+            showCountryCodes: true,
+            defaultCountryCode: 'GH',
+        }),
+        ...example.displayConfig,
     };
     const detail = (id, fieldName, miniExtConfig) => ({
         fieldId: id,
@@ -65,40 +154,40 @@ function fixture(example) {
         fieldIsInEditingChildForm: false,
         childFormField: null,
     });
-    const phone = detail(fieldId, 'Contact phone', phoneConfig);
-    if (example.mode === 'hidden') phone.isHidden = true;
-    if (example.mode === 'masked') phoneConfig.obscurePassword = true;
+    const contact = detail(fieldId, name, fieldConfig);
+    if (example.mode === 'hidden') contact.isHidden = true;
+    if (example.mode === 'masked') fieldConfig.obscurePassword = true;
     if (example.mode === 'child-mask') {
-        phone.fieldIsInEditingChildForm = true;
-        phone.childFormField = {
+        contact.fieldIsInEditingChildForm = true;
+        contact.childFormField = {
             idOrName: { type: 'id', id: fieldId },
             config: {
-                type: 'phoneNumber',
-                config: { ...phoneConfig, obscurePassword: true },
+                type,
+                config: { ...fieldConfig, obscurePassword: true },
             },
         };
     }
     const rows = page(
         [
             {
-                id: 'rec_phone',
+                id: rowId,
                 fields: { [fieldId]: example.value, [adjacent]: draft },
             },
         ],
         null,
         {
             customViewDetailFields: {
-                fld_children: [phone, detail(adjacent, 'Adjacent draft', {})],
+                fld_children: [contact, detail(adjacent, 'Adjacent draft', {})],
             },
         }
     );
     rows.tableIdsToLinkedTableStates.tbl_children.airtableFields = [
         {
             id: fieldId,
-            name: 'Contact phone',
-            isComputed: false,
+            name,
+            isComputed: example.mode === 'computed',
             isPrimaryField: false,
-            config: { type: 'phoneNumber', options: null },
+            config: { type, options: null },
         },
         {
             id: adjacent,
@@ -111,9 +200,15 @@ function fixture(example) {
     return { loaded, rows };
 }
 
-async function checkCase(browser, { origin, api, assets }, example) {
+async function checkCase(browser, { origin, api, assets }, example, profile) {
+    const { name, rowId, scheme } = profile;
+    const rowSelector = example.mobileList
+        ? `ul[data-portal-record-list] > li[data-record-id="${rowId}"]`
+        : `tr[data-record-id="${rowId}"]`;
+    const linkSelector = `a[href^="${scheme}"]`;
+    const href = example.href ?? (example.link ? scheme + example.value : null);
     const context = await browser.newContext({
-        viewport: { width: 1280, height: 800 },
+        viewport: { width: example.mobileList ? 375 : 1280, height: 800 },
         serviceWorkers: 'block',
     });
     const refused = [];
@@ -132,7 +227,7 @@ async function checkCase(browser, { origin, api, assets }, example) {
         page.setDefaultTimeout(10000);
         page.on('pageerror', (error) => errors.push(error.message));
         await page.addInitScript(
-            ({ api, loaded, rows }) => {
+            ({ api, loaded, rows, linkSelector }) => {
                 const trace = {
                     routes: [],
                     submits: 0,
@@ -140,7 +235,7 @@ async function checkCase(browser, { origin, api, assets }, example) {
                     activations: [],
                     rowClicks: 0,
                 };
-                window.gridPhoneProof = trace;
+                window.gridContactProof = trace;
                 window.fetch = async (input, options) => {
                     const url = new URL(
                         typeof input === 'string' || input instanceof URL
@@ -157,18 +252,16 @@ async function checkCase(browser, { origin, api, assets }, example) {
                             return Response.json(rows);
                     }
                     throw Error(
-                        'Unexpected installed Phone operation: ' + route
+                        'Unexpected installed contact operation: ' + route
                     );
                 };
-                const telephone = (target) =>
-                    target.closest?.('a[href^="tel:"]');
                 document.addEventListener(
                     'keydown',
                     (event) => {
                         if (
                             event.key === 'Enter' &&
                             event.isTrusted &&
-                            telephone(event.target)
+                            event.target.closest?.(linkSelector)
                         )
                             trace.entered++;
                     },
@@ -184,7 +277,7 @@ async function checkCase(browser, { origin, api, assets }, example) {
                     true
                 );
             },
-            { api, ...fixture(example) }
+            { api, linkSelector, ...fixture(example, profile) }
         );
         const url = origin + '/starter/index.html';
         await page.goto(url);
@@ -197,7 +290,7 @@ async function checkCase(browser, { origin, api, assets }, example) {
         });
         await load.click();
         const screen = page.locator('#screen');
-        const row = screen.locator('tr[data-record-id="rec_phone"]');
+        const row = screen.locator(rowSelector);
         await row.waitFor();
         await page.waitForFunction(
             () =>
@@ -208,18 +301,24 @@ async function checkCase(browser, { origin, api, assets }, example) {
         await original.evaluate((node) =>
             node.addEventListener(
                 'click',
-                () => window.gridPhoneProof.rowClicks++
+                () => window.gridContactProof.rowClicks++
             )
         );
-        const headers = await row
-            .locator('xpath=ancestor::table')
-            .locator('thead th')
-            .allTextContents();
-        const index = headers.indexOf('Contact phone');
-        assert.equal(index, example.mode === 'hidden' ? -1 : 0);
-        const neighbor = row
-            .locator('td')
-            .nth(headers.indexOf('Adjacent draft'));
+        let contact, neighbor;
+        if (example.mobileList) {
+            assert.equal(await screen.locator('table').count(), 0);
+            contact = row.locator(`[data-field-id="${profile.fieldId}"] dd`);
+            neighbor = row.locator(`[data-field-id="${adjacent}"] dd`);
+        } else {
+            const headers = await row
+                .locator('xpath=ancestor::table')
+                .locator('thead th')
+                .allTextContents();
+            const index = headers.indexOf(name);
+            assert.equal(index, example.mode === 'hidden' ? -1 : 0);
+            contact = index < 0 ? null : row.locator('td').nth(index);
+            neighbor = row.locator('td').nth(headers.indexOf('Adjacent draft'));
+        }
         const plainText = (cell) =>
             cell.evaluate((node) =>
                 [...node.childNodes]
@@ -230,28 +329,39 @@ async function checkCase(browser, { origin, api, assets }, example) {
         const adjacentText = await plainText(neighbor);
         assert.equal(adjacentText, draft);
 
-        const phone = index < 0 ? null : row.locator('td').nth(index);
-        const link = row.locator('a[href^="tel:"]');
-        assert.equal(await link.count(), example.link ? 1 : 0);
+        const link = row.locator(linkSelector);
+        assert.equal(await link.count(), href === null ? 0 : 1);
         let anchor, retired, retainedLink;
-        if (phone) {
+        if (contact) {
+            assert.equal(
+                await contact.locator('a').count(),
+                href === null ? 0 : 1
+            );
             const displayed = example.editable
-                ? await plainText(phone)
-                : await phone.textContent();
+                ? await plainText(contact)
+                : await contact.textContent();
             assert.equal(displayed, example.text);
             assert.equal(
-                await phone.locator('button, input, select, textarea').count(),
+                await contact
+                    .locator('button, input, select, textarea')
+                    .count(),
                 example.editable ? 1 : 0
             );
             if (example.editable)
                 assert.equal(
-                    await phone
+                    await contact
                         .getByRole('button', { name: 'Edit cell', exact: true })
                         .count(),
                     1
                 );
         }
-        if (example.link) {
+        if (href !== null) {
+            assert.equal(
+                await row
+                    .getByRole('link', { name: example.value, exact: true })
+                    .count(),
+                1
+            );
             anchor = {
                 text: await link.textContent(),
                 href: await link.getAttribute('href'),
@@ -260,10 +370,19 @@ async function checkCase(browser, { origin, api, assets }, example) {
             };
             assert.deepEqual(anchor, {
                 text: example.value,
-                href: 'tel:' + example.value,
+                href,
                 target: '_blank',
-                rel: 'noreferrer',
+                rel: profile.rel,
             });
+            if (scheme === 'mailto:') {
+                const parsed = new URL(anchor.href);
+                assert.equal(
+                    decodeURIComponent(parsed.pathname),
+                    example.value
+                );
+                assert.equal(parsed.search, '');
+                assert.equal(parsed.hash, '');
+            }
             retainedLink = await link.elementHandle();
         }
         assert.equal(await row.locator('img[src=x], script').count(), 0);
@@ -276,18 +395,18 @@ async function checkCase(browser, { origin, api, assets }, example) {
                             attribute.value.includes(digits)
                         )
                     ),
-                protectedDigits
+                profile.protectedText
             );
             assert.equal(leaked, false);
         }
         if (example.activate) {
             // The starter's mounted listener runs first on this target.
-            // Observe its default action decision before blocking the dialer.
+            // Observe whether the starter leaves the external action active.
             await link.evaluate((node) => {
                 node.addEventListener('click', (event) => {
                     const active = !event.defaultPrevented;
                     event.preventDefault();
-                    window.gridPhoneProof.activations.push({
+                    window.gridContactProof.activations.push({
                         href: node.getAttribute('href'),
                         trusted: event.isTrusted,
                         detail: event.detail,
@@ -318,9 +437,8 @@ async function checkCase(browser, { origin, api, assets }, example) {
         assert.equal(page.url(), url);
         assert(
             await original.evaluate(
-                (node) =>
-                    node ===
-                    document.querySelector('tr[data-record-id="rec_phone"]')
+                (node, selector) => node === document.querySelector(selector),
+                rowSelector
             )
         );
         assert.equal(await row.getAttribute('aria-selected'), null);
@@ -331,7 +449,7 @@ async function checkCase(browser, { origin, api, assets }, example) {
         assert.equal(await plainText(neighbor), draft);
         await page.locator('#disconnect').click();
         assert.equal(await row.count(), 0);
-        assert.equal(await screen.locator('a[href^="tel:"]').count(), 0);
+        assert.equal(await screen.locator(linkSelector).count(), 0);
         if (retainedLink) {
             retired = await retainedLink.evaluate((node) => ({
                 connected: node.isConnected,
@@ -341,7 +459,7 @@ async function checkCase(browser, { origin, api, assets }, example) {
             await retainedLink.dispose();
         }
         await original.dispose();
-        const trace = await page.evaluate(() => window.gridPhoneProof);
+        const trace = await page.evaluate(() => window.gridContactProof);
         assert.deepEqual(trace, {
             routes: [
                 'fetchExtensionForEndUser',
@@ -352,7 +470,7 @@ async function checkCase(browser, { origin, api, assets }, example) {
             activations: example.activate
                 ? [
                       {
-                          href: 'tel:' + number,
+                          href,
                           trusted: true,
                           detail: 0,
                           active: true,
@@ -384,6 +502,11 @@ async function checkCase(browser, { origin, api, assets }, example) {
 }
 
 export async function checkStarterGridPhone(browser, harness, results) {
-    for (const example of cases)
-        results.push(await checkCase(browser, harness, example));
+    for (const example of phoneCases)
+        results.push(await checkCase(browser, harness, example, phone));
+}
+
+export async function checkStarterGridEmail(browser, harness, results) {
+    for (const example of emailCases)
+        results.push(await checkCase(browser, harness, example, email));
 }

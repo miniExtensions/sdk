@@ -48,7 +48,34 @@ export default function FieldTooltipPopup(props: {
         if (!admitted) props.onOpenChange(false);
     }, [admitted, props.onOpenChange]);
     if (!admitted) return null;
-    const leaveTooltipHelp = (event: KeyboardEvent<HTMLDivElement>) => {
+    const restoreGridHelpFocus = (popup: HTMLElement | null | undefined) => {
+        const anchor = props.anchorRef.current;
+        if (
+            !props.gridHeaderKeyboard ||
+            !anchor?.isConnected ||
+            !popup?.contains(
+                props.portalContainer?.activeElement ??
+                    anchor.ownerDocument.activeElement
+            )
+        )
+            return false;
+        anchor.focus({ preventScroll: true });
+        return true;
+    };
+    const handleTooltipKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+        if (event.key === 'Escape') {
+            // The focused Grid help owns Escape even while the popover's
+            // document dismissal handler is not ready.
+            if (
+                event.defaultPrevented ||
+                !restoreGridHelpFocus(event.currentTarget)
+            )
+                return;
+            event.preventDefault();
+            event.stopPropagation();
+            props.onOpenChange(false);
+            return;
+        }
         if (
             event.key !== 'Tab' ||
             event.altKey ||
@@ -98,18 +125,13 @@ export default function FieldTooltipPopup(props: {
                 onMouseLeave: props.onMouseLeave,
                 onKeyDownCapture:
                     props.gridHeaderKeyboard || props.formHelpKeyboard
-                        ? leaveTooltipHelp
+                        ? handleTooltipKeyDown
                         : undefined,
                 onEscapeKeyDown: () => {
-                    const anchor = props.anchorRef.current;
-                    const document = anchor?.ownerDocument;
-                    if (
-                        props.gridHeaderKeyboard &&
-                        document
-                            ?.getElementById(props.id)
-                            ?.contains(document.activeElement)
-                    )
-                        anchor?.focus({ preventScroll: true });
+                    const root =
+                        props.portalContainer ??
+                        props.anchorRef.current?.ownerDocument;
+                    restoreGridHelpFocus(root?.getElementById(props.id));
                     props.onOpenChange(false);
                 },
                 onInteractOutside: props.keepOpenOnAnchorInteraction

@@ -1239,6 +1239,77 @@ const manualComputeLabels = {
     ca: 'Desa i continua',
 } satisfies Record<RuntimeLanguage, string>;
 
+const unconditionalManualComputeFields = ({
+    fieldIdsInForm,
+    fieldIdsToSchemas,
+}: FormLoadedResult['payload']): ReadonlySet<string> | null => {
+    const fieldIds = new Set<string>();
+    let sectionHasConditions = false;
+    for (const fieldId of fieldIdsInForm) {
+        const field = fieldIdsToSchemas[fieldId];
+        // Missing metadata could hide a section boundary.
+        if (!Object.hasOwn(fieldIdsToSchemas, fieldId) || field == null)
+            return null;
+        const config = field.miniExtConfig;
+        const hasConditions =
+            config != null &&
+            'conditionalFields' in config &&
+            config.conditionalFields != null;
+        // Native submission uses the raw title, even for a hidden heading.
+        if (
+            config != null &&
+            'headerSectionTitle' in config &&
+            typeof config.headerSectionTitle === 'string' &&
+            config.headerSectionTitle.trim() !== ''
+        )
+            sectionHasConditions =
+                hasConditions &&
+                'applyFieldConditionsToSection' in config &&
+                config.applyFieldConditionsToSection === true;
+        if (
+            !sectionHasConditions &&
+            !hasConditions &&
+            field.airtableField.isComputed === false &&
+            !(
+                config != null &&
+                ('filterLinkedRecordsConditionFields' in config ||
+                    'conditionalLinkedRecordFilterFields' in config)
+            )
+        )
+            fieldIds.add(fieldId);
+    }
+    return fieldIds;
+};
+
+const isManualComputeScalar = (
+    type: string,
+    value: AirtableValue | undefined
+): boolean => {
+    switch (type) {
+        case AirtableFieldType.SINGLE_LINE_TEXT:
+        case AirtableFieldType.MULTILINE_TEXT:
+        case AirtableFieldType.EMAIL:
+        case AirtableFieldType.URL:
+        case AirtableFieldType.PHONE_NUMBER:
+        case AirtableFieldType.DATE:
+        case AirtableFieldType.DATE_TIME:
+            return value === null || typeof value === 'string';
+        case AirtableFieldType.NUMBER:
+        case AirtableFieldType.PERCENT:
+        case AirtableFieldType.CURRENCY:
+        case AirtableFieldType.DURATION:
+        case AirtableFieldType.RATING:
+            return (
+                value === null ||
+                (typeof value === 'number' && Number.isFinite(value))
+            );
+        case AirtableFieldType.CHECKBOX:
+            return value === null || typeof value === 'boolean';
+        default:
+            return false;
+    }
+};
+
 const renderForm = (page: FormLoadedResult): void => {
     const visitor = visitors[activeVisitor];
     const context = visitor.formContext;
@@ -3203,16 +3274,29 @@ const renderForm = (page: FormLoadedResult): void => {
             recordId,
             invalidConditionMode: 'strict',
         });
-        if (projection.type === 'blocked') return [];
+        // Linked filtering cannot prune an unconditional, independent scalar.
+        const unconditional =
+            projection.type === 'blocked' &&
+            projection.code === 'unsupported-linked-filter'
+                ? unconditionalManualComputeFields(page.payload)
+                : null;
         return bindingOwner.controller
             .getState()
-            .fields.flatMap(({ fieldId, readOnly }) => {
+            .fields.flatMap(({ fieldId, fieldType, readOnly, schema }) => {
                 const value = snapshot.data[fieldId];
+                const eligible =
+                    projection.type === 'available'
+                        ? Object.hasOwn(projection.record.fields, fieldId)
+                        : unconditional?.has(fieldId) === true &&
+                          controls.get(fieldId)?.editable === true &&
+                          !hasMaskedValuePolicy(schema.miniExtConfig) &&
+                          isManualComputeScalar(fieldType, value);
                 return !readOnly &&
                     controls.has(fieldId) &&
                     snapshot.dirtyFieldIds.includes(fieldId) &&
-                    Object.hasOwn(projection.record.fields, fieldId) &&
-                    value !== undefined
+                    Object.hasOwn(snapshot.data, fieldId) &&
+                    value !== undefined &&
+                    eligible
                     ? [[fieldId, value] as const]
                     : [];
             });

@@ -12,6 +12,7 @@ import {
     type FormLoadedResult,
     type LoadExtensionInput,
     type PortalLoadedResult,
+    type RuntimeConditionsDefinition,
     type RuntimeFieldSchema,
     type SaveFormInput,
 } from '../src/runtime/index.js';
@@ -457,6 +458,7 @@ const navigationForm = (): FormLoadedResult => {
 describe('actual starter manual Compute', () => {
     const effort = 'fld_duration_assembly';
     const adjacent = 'fld_duration_adjacent';
+    const parent = 'fld_parent';
     const recordId = 'rec_duration_A';
     const tableId = 'tbl_duration_assembly';
     const edited = {
@@ -530,6 +532,47 @@ describe('actual starter manual Compute', () => {
         payload.formFieldIdsWithUnsavedChanges = [];
         payload.urlPrefilledFieldIds = [];
         return loaded;
+    };
+    const addUnrenderedLinkedFilter = (loaded: FormLoadedResult) => {
+        const schema: RuntimeFieldSchema = {
+            fieldType: AirtableFieldType.MULTIPLE_RECORD_LINKS,
+            airtableField: {
+                id: parent,
+                name: 'Parent',
+                description: null,
+                isComputed: false,
+                isPrimaryField: false,
+                config: {
+                    type: AirtableFieldType.MULTIPLE_RECORD_LINKS,
+                    options: {
+                        linkedTableId: 'tbl_users',
+                        inverseLinkFieldId: 'fld_children',
+                        isReversed: true,
+                        prefersSingleRecordLink: true,
+                    },
+                },
+            },
+            miniExtConfig: {
+                filterLinkedRecordsToggle: true,
+                filterLinkedRecordsConditionFields: {
+                    logicalOperator: 'and',
+                    conditions: [
+                        {
+                            id: 'filter-parent',
+                            type: 'singleCondition',
+                            setting: {
+                                type: 'is',
+                                fieldType: 'singleLineText',
+                                idOrName: { type: 'id', id: 'fld_parent_name' },
+                                value: 'Admitted parent',
+                            },
+                        },
+                    ],
+                },
+            },
+        };
+        loaded.payload.fieldIdsToSchemas[parent] = schema;
+        loaded.payload.fieldNamesToSchemas.Parent = schema;
     };
     const saved = (
         fields: Record<string, AirtableValue> = edited,
@@ -750,31 +793,106 @@ describe('actual starter manual Compute', () => {
         assert.equal(fixture.loads(), 1);
     });
 
-    it('keeps an unsatisfied conditional field dirty after Compute', async (test) => {
+    it('settles scalar edits despite an unrendered linked filter and permits ordinary Save', async (test) => {
         const loaded = form();
-        const { payload } = loaded;
-        const adjacentSchema = payload.fieldIdsToSchemas[adjacent];
-        assert.ok(
-            adjacentSchema?.fieldType === AirtableFieldType.SINGLE_LINE_TEXT
-        );
-        const gate = 'fld_visibility_gate';
-        const gateSchema = {
-            ...structuredClone(adjacentSchema),
-            airtableField: {
-                ...adjacentSchema.airtableField,
-                id: gate,
-                name: 'Visibility gate',
+        addUnrenderedLinkedFilter(loaded);
+        const unexpectedRoutes: Array<string | null> = [];
+        const fixture = await mount(test, loaded, {
+            mountFieldId: effort,
+            save: async () => saved(),
+            read: async (url) => {
+                unexpectedRoutes.push(url.searchParams.get('route'));
+                throw new Error('Unexpected linked Form transport.');
             },
-            miniExtConfig: { readOnly: true },
-        };
-        payload.fieldIdsToSchemas[gate] = gateSchema;
-        payload.fieldNamesToSchemas['Visibility gate'] = gateSchema;
-        payload.fieldIdsInForm.push(gate);
-        payload.formRecord.data[gate] = 'hide';
-        payload.formFieldIdsWithUnsavedChanges = [adjacent];
-        adjacentSchema.miniExtConfig = {
-            ...adjacentSchema.miniExtConfig,
-            conditionalFields: {
+        });
+        const { document } = fixture.window;
+        assert.equal(
+            document.querySelector(`[data-field-id="${parent}"]`),
+            null
+        );
+        edit(fixture);
+        await settled();
+        assert.equal(fixture.saves.length, 0);
+
+        fixture.button('Save and Continue').click();
+        await waitFor(
+            () =>
+                fixture.saves.length === 1 &&
+                document.getElementById('screen')?.getAttribute('aria-busy') ===
+                    'false'
+        );
+        const first = fixture.saves[0];
+        assert.equal(first.isComputeMode, true);
+        assert.deepEqual(first.formRecord, {
+            type: 'edit',
+            recordId,
+            tableId,
+            data: edited,
+        });
+        assert.deepEqual(
+            [...first.formFieldIdsWithUnsavedChanges].sort(),
+            [adjacent, effort].sort()
+        );
+        assert.equal(fixture.field(effort).value, '2:03:04');
+        assert.equal(fixture.field(adjacent).value, edited[adjacent]);
+
+        const finalAction = fixture
+            .field(effort)
+            .closest('form')
+            ?.querySelector('button[type="submit"]');
+        assert.ok(finalAction instanceof fixture.window.HTMLButtonElement);
+        const finalLabel = finalAction.textContent?.trim();
+        finalAction.click();
+        await waitFor(() => fixture.saves.length === 2);
+        const final = fixture.saves[1];
+        assert.equal(final.isComputeMode, false);
+        assert.equal(finalLabel, 'Save');
+        assert.deepEqual(final.formRecord, first.formRecord);
+        assert.deepEqual(final.formFieldIdsWithUnsavedChanges, []);
+        assert.equal(fixture.loads(), 1);
+        assert.deepEqual(unexpectedRoutes, []);
+    });
+
+    for (const { title, unrenderedLinkedFilter, conditionAppliesToSection } of [
+        {
+            title: 'keeps an unsatisfied conditional field dirty after Compute',
+            unrenderedLinkedFilter: false,
+            conditionAppliesToSection: false,
+        },
+        {
+            title: 'keeps an unsatisfied conditional field dirty with an unrendered linked filter',
+            unrenderedLinkedFilter: true,
+            conditionAppliesToSection: false,
+        },
+        {
+            title: 'keeps a dirty field in an unsatisfied section with an unrendered linked filter',
+            unrenderedLinkedFilter: true,
+            conditionAppliesToSection: true,
+        },
+    ]) {
+        it(title, async (test) => {
+            const loaded = form();
+            if (unrenderedLinkedFilter) addUnrenderedLinkedFilter(loaded);
+            const { payload } = loaded;
+            const adjacentSchema = payload.fieldIdsToSchemas[adjacent];
+            assert.ok(
+                adjacentSchema?.fieldType === AirtableFieldType.SINGLE_LINE_TEXT
+            );
+            const gate = 'fld_visibility_gate';
+            const gateSchema: typeof adjacentSchema = {
+                ...structuredClone(adjacentSchema),
+                airtableField: {
+                    ...adjacentSchema.airtableField,
+                    id: gate,
+                    name: 'Visibility gate',
+                },
+                miniExtConfig: { readOnly: true },
+            };
+            payload.fieldIdsToSchemas[gate] = gateSchema;
+            payload.fieldNamesToSchemas['Visibility gate'] = gateSchema;
+            payload.formRecord.data[gate] = 'hide';
+            payload.formFieldIdsWithUnsavedChanges = [adjacent];
+            const conditionalFields: RuntimeConditionsDefinition = {
                 logicalOperator: 'and',
                 conditions: [
                     {
@@ -788,37 +906,57 @@ describe('actual starter manual Compute', () => {
                         },
                     },
                 ],
-            },
-        };
-        const fixture = await mount(test, loaded, {
-            mountFieldId: effort,
-            save: async () => saved({ [effort]: 60, [gate]: 'hide' }),
+            };
+            if (conditionAppliesToSection) {
+                payload.fieldIdsInForm.splice(
+                    payload.fieldIdsInForm.indexOf(adjacent),
+                    0,
+                    gate
+                );
+                gateSchema.miniExtConfig = {
+                    ...gateSchema.miniExtConfig,
+                    enableSectionHeader: true,
+                    headerSectionTitle: 'Conditional section',
+                    applyFieldConditionsToSection: true,
+                    conditionalFields,
+                };
+            } else {
+                payload.fieldIdsInForm.push(gate);
+                adjacentSchema.miniExtConfig = {
+                    ...adjacentSchema.miniExtConfig,
+                    conditionalFields,
+                };
+            }
+            const fixture = await mount(test, loaded, {
+                mountFieldId: effort,
+                save: async () => saved({ [effort]: 60, [gate]: 'hide' }),
+            });
+            assert.ok(fixture.field(adjacent).closest('[hidden]'));
+            assert.equal(fixture.saves.length, 0);
+
+            fixture.button('Save and Continue').click();
+            await waitFor(
+                () =>
+                    fixture.saves.length === 1 &&
+                    fixture.window.document
+                        .getElementById('screen')
+                        ?.getAttribute('aria-busy') === 'false'
+            );
+            assert.equal(fixture.saves[0].isComputeMode, true);
+            assert.deepEqual(fixture.saves[0].formFieldIdsWithUnsavedChanges, [
+                adjacent,
+            ]);
+            assert.ok(fixture.field(adjacent).closest('[hidden]'));
+
+            fixture.button('Save and Continue').click();
+            await waitFor(() => fixture.saves.length === 2);
+            assert.equal(fixture.saves[1].isComputeMode, true);
+            assert.deepEqual(fixture.saves[1].formFieldIdsWithUnsavedChanges, [
+                adjacent,
+            ]);
+            assert.equal(fixture.loads(), 1);
         });
-        assert.ok(fixture.field(adjacent).closest('[hidden]'));
-        assert.equal(fixture.saves.length, 0);
-
-        fixture.button('Save and Continue').click();
-        await waitFor(
-            () =>
-                fixture.saves.length === 1 &&
-                fixture.window.document
-                    .getElementById('screen')
-                    ?.getAttribute('aria-busy') === 'false'
-        );
-        assert.equal(fixture.saves[0].isComputeMode, true);
-        assert.deepEqual(fixture.saves[0].formFieldIdsWithUnsavedChanges, [
-            adjacent,
-        ]);
-        assert.ok(fixture.field(adjacent).closest('[hidden]'));
-
-        fixture.button('Save and Continue').click();
-        await waitFor(() => fixture.saves.length === 2);
-        assert.equal(fixture.saves[1].isComputeMode, true);
-        assert.deepEqual(fixture.saves[1].formFieldIdsWithUnsavedChanges, [
-            adjacent,
-        ]);
-        assert.equal(fixture.loads(), 1);
-    });
+    }
 
     it('keeps a read-only value erased by Compute absent from the subsequent ordinary Save', async (test) => {
         const loaded = form();

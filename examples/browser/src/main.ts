@@ -34,6 +34,7 @@ import {
     createFormPageOwner,
     FormPageError,
     createFormSaveInput,
+    makeDefaultSuccessMessage,
     normalizeFormSaveResult,
     openLoadedFormDraft,
     type FormFieldVisibility,
@@ -206,10 +207,11 @@ let connection: {
 let request: AbortController | null = null;
 const pendingChildDeleteCancels = new WeakMap<AbortSignal, () => boolean>();
 let disposeFormControls = (): void => {};
-let disposeStayConfirmation = (): void => {};
+let stayConfirmation: { isCurrent(): boolean; dispose(): void } | null = null;
 const clearStayConfirmation = (): void => {
-    disposeStayConfirmation();
-    disposeStayConfirmation = () => {};
+    const previous = stayConfirmation;
+    stayConfirmation = null;
+    previous?.dispose();
 };
 
 const showStayConfirmation = (
@@ -225,7 +227,7 @@ const showStayConfirmation = (
     alert.hidden = true;
     screenNode.append(alert);
     const show = ownerWindow.setTimeout(() => {
-        if (disposeStayConfirmation !== dispose) return;
+        if (stayConfirmation !== confirmation) return;
         if (isCurrent()) {
             alert.textContent = text;
             alert.hidden = false;
@@ -233,15 +235,18 @@ const showStayConfirmation = (
     }, delayMs);
     // The native Stay toast ends five seconds after its configured delay.
     const hide = ownerWindow.setTimeout(() => {
-        if (disposeStayConfirmation === dispose) clearStayConfirmation();
+        if (stayConfirmation === confirmation) clearStayConfirmation();
     }, delayMs + 5_000);
-    const dispose = () => {
-        ownerWindow.clearTimeout(show);
-        ownerWindow.clearTimeout(hide);
-        alert.textContent = '';
-        alert.remove();
+    const confirmation = {
+        isCurrent,
+        dispose() {
+            ownerWindow.clearTimeout(show);
+            ownerWindow.clearTimeout(hide);
+            alert.textContent = '';
+            alert.remove();
+        },
     };
-    disposeStayConfirmation = dispose;
+    stayConfirmation = confirmation;
 };
 const adjacentEditLabels = {
     en: ['Previous record', 'Next record'],
@@ -1210,17 +1215,20 @@ const renderForm = (page: FormLoadedResult): void => {
         loadVersion === opening.loadVersion
             ? opening.duplicate
             : undefined;
-    const visibilityFor = (data: Readonly<Record<string, AirtableValue>>) =>
+    const visibilityFor = (
+        data: Readonly<Record<string, AirtableValue>>,
+        form = page
+    ) =>
         composeFormFieldVisibility({
-            fieldIds: page.payload.fieldIdsInForm.filter(
-                (id) => page.payload.fieldIdsToSchemas[id] != null
+            fieldIds: form.payload.fieldIdsInForm.filter(
+                (id) => form.payload.fieldIdsToSchemas[id] != null
             ),
-            fieldIdsToSchemas: page.payload.fieldIdsToSchemas,
-            airtableFields: Object.values(page.payload.fieldIdsToSchemas).map(
+            fieldIdsToSchemas: form.payload.fieldIdsToSchemas,
+            airtableFields: Object.values(form.payload.fieldIdsToSchemas).map(
                 (schema) => schema.airtableField
             ),
             data,
-            formRecordType: page.payload.formRecord.type,
+            formRecordType: form.payload.formRecord.type,
             evaluationMode: 'runtime',
             invalidConditionMode: 'strict',
         });
@@ -1976,6 +1984,13 @@ const renderForm = (page: FormLoadedResult): void => {
         if (snapshot == null) return;
         fieldVisibility = visibilityFor(snapshot.data);
         bindingOwner?.refresh();
+        const confirmation = stayConfirmation;
+        if (
+            confirmation &&
+            !confirmation.isCurrent() &&
+            stayConfirmation === confirmation
+        )
+            clearStayConfirmation();
         for (const [fieldId, control] of controls)
             control.node.hidden = fieldVisibility[fieldId]?.type !== 'visible';
         updateFormActivity();
@@ -3702,14 +3717,15 @@ const renderForm = (page: FormLoadedResult): void => {
     updatePageNavigation();
     const canPresentStayField = (
         fieldId: string,
-        data: Readonly<Record<string, AirtableValue>>
+        data: Readonly<Record<string, AirtableValue>>,
+        form = page
     ): boolean => {
         if (
-            !page.payload.fieldIdsInForm.includes(fieldId) ||
-            !Object.hasOwn(page.payload.fieldIdsToSchemas, fieldId)
+            !form.payload.fieldIdsInForm.includes(fieldId) ||
+            !Object.hasOwn(form.payload.fieldIdsToSchemas, fieldId)
         )
             return false;
-        const schema = page.payload.fieldIdsToSchemas[fieldId];
+        const schema = form.payload.fieldIdsToSchemas[fieldId];
         return (
             schema?.airtableField.id === fieldId &&
             schema.airtableField.isComputed === false &&
@@ -3717,7 +3733,7 @@ const renderForm = (page: FormLoadedResult): void => {
             (schema.fieldType === AirtableFieldType.SINGLE_LINE_TEXT ||
                 schema.fieldType === AirtableFieldType.MULTILINE_TEXT) &&
             !hasMaskedValuePolicy(schema.miniExtConfig) &&
-            visibilityFor(data)[fieldId]?.type === 'visible'
+            visibilityFor(data, form)[fieldId]?.type === 'visible'
         );
     };
     const captureStaySubmission = (
@@ -4022,9 +4038,13 @@ const renderForm = (page: FormLoadedResult): void => {
                     : undefined;
                 if (
                     typeof text === 'string' &&
-                    canPresentStayField(submission.fieldId, data)
-                )
-                    showStayConfirmation(text, submission.delayMs, () => {
+                    canPresentStayField(submission.fieldId, data, next)
+                ) {
+                    const message =
+                        text.trim() === ''
+                            ? makeDefaultSuccessMessage(next.language)
+                            : text;
+                    showStayConfirmation(message, submission.delayMs, () => {
                         const latest = ordinary.snapshot(nextDraft);
                         return (
                             visitors[activeVisitor] === visitor &&
@@ -4035,9 +4055,14 @@ const renderForm = (page: FormLoadedResult): void => {
                             visitor.revision === formRevision &&
                             sessionKey(client) === formSession &&
                             latest != null &&
-                            canPresentStayField(submission.fieldId, latest.data)
+                            canPresentStayField(
+                                submission.fieldId,
+                                latest.data,
+                                next
+                            )
                         );
                     });
+                }
                 return true;
             };
             if (!rearmStay(stay)) {

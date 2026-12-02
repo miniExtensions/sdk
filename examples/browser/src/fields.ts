@@ -1690,10 +1690,29 @@ const allowsContactEditing = ({ miniExtConfig }: RuntimeFieldSchema): boolean =>
 
 let nextMobileContactId = 0;
 
+const mobileContactClearLabels = {
+    en: 'Clear',
+    es: 'Borrar',
+    fr: 'Effacer',
+    vi: 'Xóa',
+    nl: 'Wissen',
+    de: 'Löschen',
+    ja: 'クリア',
+    ko: '지우기',
+    pt: 'Limpar',
+    cs: 'Vymazat',
+    he: 'נקה',
+    it: 'Cancella',
+    ka: 'გასუფთავება',
+    'zh-Hans': '清除',
+    ca: 'Esborra',
+} satisfies Record<NonNullable<FormLoadedResult['language']>, string>;
+
 function mountMobileContactClear(
     binding: FormFieldBinding,
     fieldId: string,
     type: 'email' | 'url',
+    language: FormLoadedResult['language'] | undefined,
     changed: () => void,
     beforeChange?: () => void,
     onError?: (error: unknown) => void
@@ -1706,7 +1725,11 @@ function mountMobileContactClear(
     input.dataset.fieldId = fieldId;
     input.id = 'mx-starter-mobile-contact-' + ++nextMobileContactId;
     label.htmlFor = input.id;
-    const clear = element('button', 'Clear', 'secondary');
+    const clear = element(
+        'button',
+        mobileContactClearLabels[language ?? 'en'],
+        'secondary'
+    );
     clear.type = 'button';
     const status = element('p', '', 'field-hint');
     status.id = input.id + '-status';
@@ -2542,6 +2565,7 @@ export function mountBoundFormField(
             binding,
             schema.airtableField.id,
             contactType,
+            formLanguage,
             changed,
             beforeChange,
             onError

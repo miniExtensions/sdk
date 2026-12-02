@@ -2826,11 +2826,14 @@ it('clears only the current writable Email and Website on a mobile root Edit For
     const fields = [
         [emailId, 'Contact email', 'email', 'seed@example.test'],
         [websiteId, 'Website', 'url', 'example.test/path'],
+        ['fld_other_null', 'Other null', 'singleLineText', null],
+        ['fld_other_absent', 'Other absent', 'singleLineText', undefined],
     ] as const;
     const loaded = loadedForm();
     const initial = {
         [emailId]: fields[0][3],
         [websiteId]: fields[1][3],
+        fld_other_null: null,
         fld_title: 'Keep sibling value',
         fld_barcode: {
             text: '00042',
@@ -2844,7 +2847,7 @@ it('clears only the current writable Email and Website on a mobile root Edit For
         tableId: 'table_projects',
         data: initial,
     };
-    loaded.payload.fieldIdsInForm = [emailId, websiteId, 'fld_title'];
+    loaded.payload.fieldIdsInForm = [...fields.map(([id]) => id), 'fld_title'];
     loaded.payload.formFieldIdsWithUnsavedChanges = [];
     loaded.payload.urlPrefilledFieldIds = [];
     for (const [id, name, type] of fields) {
@@ -2891,7 +2894,12 @@ it('clears only the current writable Email and Website on a mobile root Edit For
     window.document.body.append(form);
     let presentEmail = (state: FormFieldSnapshot) => state;
     let beforeEmailChange = () => {};
-    const mount = (id: string, root = true, existing = true) => {
+    const mount = (
+        id: string,
+        root = true,
+        existing = true,
+        language: 'en' | 'es' | 'fr' = 'en'
+    ) => {
         const owned = owner.field(id);
         const present = (state: FormFieldSnapshot) =>
             id === emailId ? presentEmail(state) : state;
@@ -2910,7 +2918,7 @@ it('clears only the current writable Email and Website on a mobile root Edit For
             undefined,
             root,
             undefined,
-            'en',
+            language,
             existing
         );
         const node: HTMLDivElement = control.node;
@@ -2918,12 +2926,12 @@ it('clears only the current writable Email and Website on a mobile root Edit For
         test.after(() => control.destroy());
         const input = node.querySelector('input');
         assert.ok(input);
-        const clear = () =>
+        const clear = (name = 'Clear') =>
             Array.from(node.querySelectorAll('button')).find(
                 (button) =>
                     (
                         button.getAttribute('aria-label') ?? button.textContent
-                    ).trim() === 'Clear' &&
+                    ).trim() === name &&
                     button.closest('[hidden], [inert]') === null
             );
         return { control, node, input, clear, binding: owned };
@@ -2939,6 +2947,15 @@ it('clears only the current writable Email and Website on a mobile root Edit For
     const website = mount(websiteId);
     assert.ok(email.clear(), 'A populated mobile Email must have Clear');
     assert.ok(website.clear(), 'A populated mobile Website must have Clear');
+    for (const [id, language, name] of [
+        [emailId, 'es', 'Borrar'],
+        [websiteId, 'fr', 'Effacer'],
+    ] as const) {
+        const localized = mount(id, true, true, language);
+        assert.ok(localized.clear(name));
+        assert.equal(localized.clear(), undefined);
+        localized.control.destroy();
+    }
     const emailAfterEdit = initial[emailId] + 'x';
     edit(email.input, emailAfterEdit);
     const initialEmailField = email.binding.getSnapshot().field;

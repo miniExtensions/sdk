@@ -1000,6 +1000,7 @@ const mountGridColumnChooser = (
 export const createPortalView = (options: {
     page: PortalLoadedResult;
     client: MiniExtensionsClient;
+    portalRecordLink?: string;
     getScope(): PortalOwnerScope;
     run: Run;
     status(message: string, error?: boolean): void;
@@ -1160,6 +1161,7 @@ export const createPortalView = (options: {
     let childTitles: PortalChildTitles | null = null;
     let dataScope: PortalOwnerScope | null = null;
     let collection: PortalCollection | null = null;
+    let pendingRecordLink: string | undefined;
     let needsRefresh = false;
     let readRequired = false;
     let criteriaReadRequired = false;
@@ -1222,6 +1224,7 @@ export const createPortalView = (options: {
         // Retire eligibility before abort callbacks can reenter.
         const previous = collection;
         collection = null;
+        pendingRecordLink = undefined;
         childTitles = null;
         readRequired = true;
         emptyRecords.remove();
@@ -3589,7 +3592,7 @@ export const createPortalView = (options: {
         return resumeRating;
     };
 
-    const fetchRecords = (more: boolean): void => {
+    const fetchRecords = (more: boolean, recordLink?: string): void => {
         if (destroyed || !card.isConnected) return;
         if (!selectionAvailable()) {
             status(
@@ -3610,6 +3613,7 @@ export const createPortalView = (options: {
             status('Choose Reload before using this Portal token again.', true);
             return;
         }
+        let openRecordLink: (() => void) | undefined;
         void run(
             'Loading the permitted Portal records…',
             async ({ signal, current }) => {
@@ -3682,6 +3686,30 @@ export const createPortalView = (options: {
                             ? 'This view has no more pages.'
                             : `Loaded ${result.raw.recordIds.length} records. This read grants only the selected view's permitted actions.`
                     );
+                    if (recordLink && result?.type === 'loaded') {
+                        const opener = rowOpeners.get(recordLink);
+                        const snapshot = result.snapshot;
+                        if (opener)
+                            openRecordLink = () => {
+                                if (
+                                    !accepted() ||
+                                    data !== snapshot ||
+                                    rowOpeners.get(recordLink) !== opener ||
+                                    !opener.canRestoreFocus?.() ||
+                                    (layoutSetting('layout') ?? 'grid') !==
+                                        'grid'
+                                )
+                                    return;
+                                const view = selectedView()?.config;
+                                if (
+                                    config()?.hideViewButton === true ||
+                                    (view?.viewBehavior === 'custom' &&
+                                        view.hideViewButton === true)
+                                )
+                                    return;
+                                opener.button.click();
+                            };
+                    }
                 } catch (error) {
                     if (collection !== owner || !owner.isCurrent()) return;
                     // The helper owns failure/cancellation recovery. Keep any
@@ -3694,9 +3722,13 @@ export const createPortalView = (options: {
                     throw error;
                 }
             }
-        );
+        ).then(() => openRecordLink?.());
     };
-    const first = button('Load records', () => fetchRecords(false));
+    const first = button('Load records', () => {
+        const recordLink = pendingRecordLink;
+        pendingRecordLink = undefined;
+        fetchRecords(false, recordLink);
+    });
     const next = button('Next page', () => fetchRecords(true));
     const create = button('Create record', () => {
         if (needsRefresh) {
@@ -3754,6 +3786,7 @@ export const createPortalView = (options: {
             searchTerms.set(fieldSelect.value, criteria.searchTerm);
     }
     reset();
+    pendingRecordLink = options.portalRecordLink;
     if (fields.length === 0)
         status('This Portal has no configured linked-record tables.', true);
     return {

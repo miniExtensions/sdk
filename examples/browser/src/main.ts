@@ -211,6 +211,7 @@ let connection: {
     remember: boolean;
     input: Extract<LoadExtensionInput, { shareId: string }>;
 } | null = null;
+let firstConnection = true;
 let request: AbortController | null = null;
 const pendingChildDeleteCancels = new WeakMap<AbortSignal, () => boolean>();
 let disposeFormControls = (): void => {};
@@ -668,7 +669,7 @@ const acceptRootLoad = (
         };
     }
 };
-const load = (sessionNotice?: string): void => {
+const load = (sessionNotice?: string, portalRecordLink?: string): void => {
     cancelConfirmation();
     clearStayConfirmation();
     clearCloseCompletion();
@@ -731,7 +732,7 @@ const load = (sessionNotice?: string): void => {
             if (!current()) return;
             visitor.restorationError = null;
             acceptRootLoad(visitor, result, query);
-            render();
+            render(portalRecordLink);
             const loadedMessage =
                 result.extensionScreen == null
                     ? 'The extension requested a redirect.'
@@ -5296,7 +5297,7 @@ const renderComments = (
     return update;
 };
 
-const render = (): void => {
+const render = (portalRecordLink?: string): void => {
     cancelConfirmation();
     clearStayConfirmation();
     clearCloseCompletion();
@@ -5373,6 +5374,7 @@ const render = (): void => {
         visitor.portal ??= createPortalView({
             page,
             client: visitor.client,
+            portalRecordLink,
             getScope: () => ({ ownerId, revision: visitor.revision }),
             run,
             status,
@@ -5545,8 +5547,12 @@ connectionForm.addEventListener('submit', (event) => {
             visitor.remembered = next.remembered;
         }
         connection = nextConnection;
+        const recordLinks = firstConnection
+            ? new URLSearchParams(location.search).getAll('recordId')
+            : [];
+        firstConnection = false;
         render();
-        load();
+        load(undefined, recordLinks.length === 1 ? recordLinks[0] : undefined);
     } catch (error) {
         connection = null;
         for (const visitor of Object.values(visitors)) {

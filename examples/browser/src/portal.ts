@@ -60,6 +60,7 @@ import {
     type PortalSidePanelNavigationFrame,
     type PortalSidePanelNavigationRequest,
 } from '@miniextensions/sdk/ui';
+import { find } from 'linkifyjs';
 import { button, element, labeled } from './dom.js';
 import { createLinkedPickerPresentation } from './linkedPickerPresentation.js';
 import {
@@ -283,6 +284,21 @@ const emptyRecordsLabels = {
 const websiteLinkClass = 'portal-grid-website-link';
 const gridButtonLinkClass = 'portal-grid-physical-button-link';
 const gridPhoneLinkClass = 'portal-grid-readonly-phone-link';
+const gridEmailLinkClass = 'portal-grid-readonly-email-link';
+
+const hasSpecialEmailDisplay = (config: unknown): boolean =>
+    isObject(config) &&
+    [config.displayAsButton, config.displayAsAttachments].some(
+        (flag) => flag !== undefined && flag !== false
+    );
+
+const gridEmailHref = (value: string): string | null => {
+    const [mailbox] = find(value, 'email');
+    if (mailbox?.value !== value || mailbox.href !== `mailto:${value}`)
+        return null;
+    // Use the same generated-recipient encoding as the native SDK Email.
+    return `mailto:${value.replace(/[%/?#[\]&;=]/g, encodeURIComponent)}`;
+};
 
 // Native no_values_text('value') labels for the starter's read-only Phone cell.
 const emptyPhoneLabels = {
@@ -1185,7 +1201,7 @@ export const createPortalView = (options: {
     let rowOpeners = new Map<string, PortalFormOpener>();
     const revokeRecordLinks = (): void => {
         for (const link of results.querySelectorAll<HTMLAnchorElement>(
-            `a.${websiteLinkClass}[href], a.${gridButtonLinkClass}[href], a.${gridPhoneLinkClass}[href]`
+            `a.${websiteLinkClass}[href], a.${gridButtonLinkClass}[href], a.${gridPhoneLinkClass}[href], a.${gridEmailLinkClass}[href]`
         )) {
             link.removeAttribute('href');
             link.inert = true;
@@ -2644,42 +2660,61 @@ export const createPortalView = (options: {
                     isReadOnlyGrid &&
                     recordField.isComputed === false &&
                     recordField.config.type === AirtableFieldType.PHONE_NUMBER;
+                const readOnlyEmail =
+                    isReadOnlyGrid &&
+                    recordField.isComputed === false &&
+                    recordField.config.type === AirtableFieldType.EMAIL;
                 const { cell, selectRating } = portalSummaryCell(
                     portalCellSummary(
                         column.displayConfig,
                         (websiteCaption, isPresentationCurrent) => {
                             const config = recordField.config;
                             if (
-                                (writableRating || readOnlyPhone) &&
+                                (writableRating ||
+                                    readOnlyPhone ||
+                                    readOnlyEmail) &&
                                 hasMaskedValuePolicy(column.miniExtConfig)
                             )
                                 return '••••••••';
                             const value = record.fields[column.fieldId];
-                            if (readOnlyPhone) {
-                                if (value == null || value === '')
+                            if (readOnlyPhone || readOnlyEmail) {
+                                if (value == null || value === '') {
+                                    if (readOnlyEmail) return '';
                                     return Object.hasOwn(
                                         emptyPhoneLabels,
                                         page.language
                                     )
                                         ? emptyPhoneLabels[page.language]
                                         : emptyPhoneLabels.en;
+                                }
                                 if (typeof value !== 'string')
-                                    return 'Value unavailable';
+                                    return readOnlyEmail
+                                        ? displayValue(value)
+                                        : 'Value unavailable';
                                 if (
                                     renderedCollection === null ||
                                     readRequired ||
-                                    needsRefresh
+                                    needsRefresh ||
+                                    (readOnlyEmail &&
+                                        hasSpecialEmailDisplay(
+                                            column.miniExtConfig
+                                        ))
                                 )
                                     return value;
-                                const href = `tel:${value}`;
+                                const href = readOnlyPhone
+                                    ? `tel:${value}`
+                                    : gridEmailHref(value);
+                                if (href === null) return value;
                                 const link = element(
                                     'a',
                                     value,
-                                    gridPhoneLinkClass
+                                    readOnlyPhone
+                                        ? gridPhoneLinkClass
+                                        : gridEmailLinkClass
                                 );
                                 link.setAttribute('href', href);
                                 link.target = '_blank';
-                                link.rel = 'noreferrer';
+                                if (readOnlyPhone) link.rel = 'noreferrer';
                                 const activate = (event: Event) => {
                                     event.stopPropagation();
                                     try {
@@ -2694,6 +2729,10 @@ export const createPortalView = (options: {
                                             !hasMaskedValuePolicy(
                                                 column.miniExtConfig
                                             ) &&
+                                            (!readOnlyEmail ||
+                                                !hasSpecialEmailDisplay(
+                                                    column.miniExtConfig
+                                                )) &&
                                             record.fields[column.fieldId] ===
                                                 value
                                         )

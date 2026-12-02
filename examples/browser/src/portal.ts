@@ -526,7 +526,20 @@ function retainGridRatingFocus(range: HTMLInputElement) {
 type PortalCellSummary =
     | string
     | HTMLAnchorElement
+    | DocumentFragment
     | { opener: HTMLButtonElement; select(): void };
+
+const readOnlyGridCheckmark = (): DocumentFragment => {
+    const mark = element('span', undefined, 'starter-grid-checkmark');
+    mark.dataset.checkboxGridValue = 'true';
+    mark.setAttribute('aria-hidden', 'true');
+    const content = document.createDocumentFragment();
+    content.append(
+        element('span', 'true', 'starter-grid-checkmark-label sr-only'),
+        mark
+    );
+    return content;
+};
 
 // Row display uses returned Detail policy; child settings only govern editing.
 // Keep native value access lazy so a concealed value is never formatted first.
@@ -2761,14 +2774,35 @@ export const createPortalView = (options: {
                         column.displayConfig,
                         (websiteCaption, isPresentationCurrent) => {
                             const config = recordField.config;
+                            const displayConfig: unknown = column.displayConfig;
+                            const readOnlyCheckbox =
+                                isReadOnlyGrid &&
+                                recordList === null &&
+                                recordField.isComputed === false &&
+                                config.type === AirtableFieldType.CHECKBOX &&
+                                (!isObject(displayConfig) ||
+                                    ((displayConfig.checkboxStyle ===
+                                        undefined ||
+                                        displayConfig.checkboxStyle ===
+                                            'checkbox') &&
+                                        displayConfig.enableCalendlyIntegration !==
+                                            true));
                             if (
                                 (writableRating ||
                                     readOnlyPhone ||
-                                    readOnlyEmail) &&
+                                    readOnlyEmail ||
+                                    readOnlyCheckbox) &&
                                 hasMaskedValuePolicy(column.miniExtConfig)
                             )
                                 return '••••••••';
                             const value = record.fields[column.fieldId];
+                            if (
+                                readOnlyCheckbox &&
+                                (value == null || typeof value === 'boolean')
+                            )
+                                return value === true
+                                    ? readOnlyGridCheckmark()
+                                    : '';
                             if (
                                 (readOnlyPhone && recordList === null) ||
                                 readOnlyEmail
@@ -3124,7 +3158,6 @@ export const createPortalView = (options: {
                                         : undefined;
                                 return typeof name === 'string' ? name : '';
                             }
-                            const displayConfig: unknown = column.displayConfig;
                             if (
                                 config.type === AirtableFieldType.CHECKBOX &&
                                 canInlineEdit &&

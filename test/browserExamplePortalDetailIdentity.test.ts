@@ -887,6 +887,119 @@ describe('Portal Grid Checkbox Button captions', () => {
             cell.firstChild?.nodeType === 3 ? cell.firstChild.textContent : ''
         );
 
+    for (const [relationship, makePage] of [
+        ['direct', portalPage],
+        ['Lookup', lookupPortalPage],
+    ] as const) {
+        it(`shows one passive mark for a literal true in a read-only Grid Checkbox under a ${relationship} parent`, async (test) => {
+            const returned = checkboxList({ readOnly: true });
+            const table = returned.tableIdsToLinkedTableStates[tableId]!;
+            table.recordIdsToAirtableRecords.rec_null = {
+                id: 'rec_null',
+                fields: { [fieldId]: null },
+            };
+            returned.recordIds = [
+                'rec_checked',
+                'rec_unchecked',
+                'rec_null',
+                recordId,
+            ];
+            const original = structuredClone(returned);
+            const fixture = await mount(
+                test,
+                returned,
+                makePage({
+                    disableInlineEdit: true,
+                    allowEditingRecords: false,
+                }),
+                undefined,
+                4
+            );
+            const node: HTMLElement = fixture.view.node;
+            const checkboxes = cells(node);
+            assert.deepEqual(
+                checkboxes.map((cell) => cell.closest('tr')?.dataset.recordId),
+                returned.recordIds
+            );
+            const [checked, ...empty] = checkboxes;
+            assert.ok(checked);
+            assert.deepEqual(
+                Array.from(
+                    checked.querySelectorAll(
+                        '[data-checkbox-grid-value="true"]'
+                    ),
+                    (mark) => mark.getAttribute('aria-hidden')
+                ),
+                ['true']
+            );
+            assert.deepEqual(
+                Array.from(
+                    checked.querySelectorAll('.sr-only'),
+                    (label) => label.textContent
+                ),
+                ['true']
+            );
+            for (const cell of empty) assert.equal(cell.childNodes.length, 0);
+            let submits = 0;
+            node.addEventListener('submit', () => submits++);
+            for (const cell of checkboxes) {
+                assert.equal(
+                    cell.querySelector(
+                        'button, input, a, [role="checkbox"], [tabindex]'
+                    ),
+                    null
+                );
+                cell.click();
+            }
+            await fixture.settle();
+            assert.equal(submits, 0);
+            assert.deepEqual(fixture.routes, [list]);
+            assert.deepEqual(fixture.saves, []);
+            assert.deepEqual(fixture.failures, []);
+            assert.deepEqual(returned, original);
+        });
+    }
+
+    it('keeps a child-masked read-only Grid Checkbox concealed before reading it', async (test) => {
+        const returned = checkboxList({ readOnly: true });
+        const child = details(returned)[0]!.childFormField!;
+        assert.equal(child.config.type, AirtableFieldType.CHECKBOX);
+        assert.ok(child.config.config);
+        Object.assign(child.config.config, { obscurePassword: true });
+        let nativeReads = 0;
+        const fixture = await mount(
+            test,
+            returned,
+            portalPage({ disableInlineEdit: true }),
+            (snapshot, { view }) => {
+                const row =
+                    snapshot.tableIdsToLinkedTableStates[tableId]!
+                        .recordIdsToAirtableRecords.rec_checked!;
+                Object.defineProperty(row.fields, fieldId, {
+                    enumerable: true,
+                    get() {
+                        if (view.node.querySelector('tbody') === null)
+                            nativeReads++;
+                        return true;
+                    },
+                });
+            },
+            3
+        );
+        assert.equal(nativeReads, 0);
+        assert.deepEqual(
+            captions(fixture.view.node),
+            Array(3).fill('••••••••')
+        );
+        assert.equal(
+            fixture.view.node.querySelector(
+                '[data-checkbox-grid-value], .sr-only'
+            ),
+            null
+        );
+        assert.deepEqual(fixture.routes, [list]);
+    });
+
     it('shows available captions as text and writes exact booleans only on explicit cell Save', async (test) => {
         const unexpectedFetch = test.mock.method(globalThis, 'fetch', () =>
             assert.fail('Unexpected external request')

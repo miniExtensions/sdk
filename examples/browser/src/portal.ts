@@ -926,6 +926,271 @@ const saveGridColumns = (key: string, hidden: ReadonlySet<string>): void => {
     }
 };
 
+const mountGridColumnWidths = (
+    table: HTMLTableElement,
+    headers: readonly HTMLTableCellElement[],
+    columns: readonly DetailField[],
+    scope: readonly [portalId: string, fieldId: string, viewId: string],
+    isCurrent: () => boolean
+): (() => void) => {
+    const document = table.ownerDocument;
+    const view = document.defaultView;
+    const group = element('colgroup');
+    const sizes = headers.map(() => element('col'));
+    group.append(...sizes);
+    const minimums = headers.map((header) => {
+        const css = view?.getComputedStyle(header);
+        return [css?.paddingLeft, css?.paddingRight].reduce<number>(
+            (total, value) => total + (Number.parseFloat(value ?? '') || 0),
+            0
+        );
+    });
+    const readWidths = (): number[] =>
+        headers.map(
+            (header) =>
+                header.getBoundingClientRect().width ||
+                header.clientWidth ||
+                200
+        );
+    const keys = columns.map((column) =>
+        [
+            'portalGridPreference-v1',
+            'column-width',
+            ...scope,
+            column.fieldId,
+        ].join(':')
+    );
+    let widths: readonly number[] | null = null;
+    let gesture: {
+        index: number;
+        previous: readonly number[] | null;
+        measuring: readonly number[];
+        width: number;
+        cleanup(): void;
+    } | null = null;
+    let retired = false;
+
+    const handles = columns.map((column, index) => {
+        const header = headers[index]!;
+        const title =
+            gridColumnLabel(column).trim() ||
+            column.airtableField.name?.trim() ||
+            column.fieldId;
+        const caption = element(
+            'span',
+            header.textContent ?? '',
+            'portal-grid-column-caption'
+        );
+        const handle = element('span', undefined, 'portal-grid-column-resize');
+        handle.tabIndex = 0;
+        handle.setAttribute('role', 'separator');
+        handle.setAttribute('aria-label', `Resize ${title}`);
+        handle.setAttribute('aria-orientation', 'vertical');
+        header.classList.add('portal-grid-resizable-header');
+        header.replaceChildren(caption, handle);
+        return handle;
+    });
+    const updateValues = (values: readonly number[]): void => {
+        const total = values.reduce((sum, width) => sum + width, 0);
+        handles.forEach((handle, index) => {
+            const width = Math.round(values[index]!);
+            handle.setAttribute(
+                'aria-valuenow',
+                String(Math.round((100 * width) / total))
+            );
+            handle.setAttribute('aria-valuetext', `${width} px`);
+        });
+    };
+    const apply = (values: readonly number[] | null): void => {
+        widths = values;
+        if (values === null) {
+            group.remove();
+            table.classList.remove('portal-grid-fixed-widths');
+            table.style.removeProperty('width');
+            updateValues(readWidths());
+            return;
+        }
+        for (const [index, width] of values.entries())
+            sizes[index]!.style.width = `${width}px`;
+        table.style.width = `${values.reduce((sum, width) => sum + width, 0)}px`;
+        table.classList.add('portal-grid-fixed-widths');
+        if (!group.parentElement) table.prepend(group);
+        updateValues(values);
+    };
+    const admitted = (index: number): boolean =>
+        !retired &&
+        table.isConnected &&
+        handles[index]!.parentElement === headers[index] &&
+        table.contains(handles[index]!) &&
+        isCurrent();
+    const begin = (index: number, cleanup: () => void): void => {
+        gesture = {
+            index,
+            previous: widths,
+            measuring: widths ?? readWidths(),
+            width: headers[index]!.clientWidth,
+            cleanup,
+        };
+    };
+    const resize = (delta: number): void => {
+        if (!gesture) return;
+        const { index, measuring } = gesture;
+        gesture.width = Math.max(minimums[index]!, gesture.width + delta);
+        const next = [...measuring];
+        next[index] = gesture.width;
+        apply(next);
+    };
+    const end = (save: boolean): void => {
+        const completed = gesture;
+        if (completed === null) return;
+        gesture = null;
+        completed.cleanup();
+        const { index, previous, measuring } = completed;
+        if (!save || !admitted(index)) {
+            if (widths !== previous) apply(previous);
+            return;
+        }
+        // For this table the cell's horizontal padding is already included in
+        // clientWidth, and its border is vertical only. Persist the real width,
+        // which can be larger than the request at the layout's minimum.
+        const settled = headers[index]!.clientWidth;
+        if (!Number.isFinite(settled) || settled <= 0) {
+            if (widths !== previous) apply(previous);
+            return;
+        }
+        const next = [...measuring];
+        next[index] = settled;
+        apply(next);
+        try {
+            view?.localStorage.setItem(keys[index]!, String(settled));
+        } catch {
+            // The current table remains resized if storage is unavailable.
+        }
+    };
+    handles.forEach((handle, index) => {
+        const held = new Set<string>();
+        handle.addEventListener('pointerdown', (event) => {
+            if (event.button !== 0 || gesture !== null || !admitted(index))
+                return;
+            event.preventDefault();
+            event.stopPropagation();
+            handle.focus({ preventScroll: true });
+            const pointer = event.pointerId;
+            let last = event.clientX;
+            const direction =
+                view?.getComputedStyle(handle).direction === 'rtl' ? -1 : 1;
+            const move = (next: PointerEvent) => {
+                if (next.pointerId !== pointer) return;
+                if (!admitted(index)) {
+                    end(false);
+                    return;
+                }
+                next.preventDefault();
+                if (next.clientX !== last)
+                    resize((next.clientX - last) * direction);
+                last = next.clientX;
+            };
+            const release = (next: PointerEvent) => {
+                if (next.pointerId === pointer) end(true);
+            };
+            const cancel = (next: PointerEvent) => {
+                if (next.pointerId === pointer) end(false);
+            };
+            const blur = () => end(false);
+            begin(index, () => {
+                document.removeEventListener('pointermove', move);
+                document.removeEventListener('pointerup', release);
+                document.removeEventListener('pointercancel', cancel);
+                handle.removeEventListener('lostpointercapture', cancel);
+                view?.removeEventListener('blur', blur);
+                if (handle.hasPointerCapture?.(pointer))
+                    handle.releasePointerCapture(pointer);
+            });
+            document.addEventListener('pointermove', move, { passive: false });
+            document.addEventListener('pointerup', release);
+            document.addEventListener('pointercancel', cancel);
+            handle.addEventListener('lostpointercapture', cancel);
+            view?.addEventListener('blur', blur);
+            try {
+                handle.setPointerCapture?.(pointer);
+            } catch {
+                // Synthetic pointer events are not eligible for browser capture.
+            }
+        });
+        handle.addEventListener('keydown', (event) => {
+            if (event.altKey || event.metaKey || event.ctrlKey) {
+                if (held.has(event.code || event.key)) end(false);
+                return;
+            }
+            if (event.key === 'Escape' && gesture?.index === index) {
+                event.preventDefault();
+                event.stopPropagation();
+                end(false);
+                return;
+            }
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+            const key = event.code || event.key;
+            if (
+                !admitted(index) ||
+                (event.repeat && !held.has(key)) ||
+                (gesture !== null && !held.size)
+            )
+                return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (gesture === null) begin(index, () => held.clear());
+            held.add(key);
+            resize(
+                (event.key === 'ArrowRight' ? 1 : -1) *
+                    (event.shiftKey ? 10 : 1)
+            );
+        });
+        handle.addEventListener('keyup', (event) => {
+            if (!held.has(event.code || event.key)) return;
+            if (event.altKey || event.metaKey || event.ctrlKey) {
+                end(false);
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            end(true);
+        });
+        handle.addEventListener('blur', () => {
+            if (held.size) end(false);
+        });
+    });
+
+    const stored = keys.map((key) => {
+        try {
+            const raw = view?.localStorage.getItem(key);
+            if (raw == null) return null;
+            const value: unknown = JSON.parse(raw);
+            const width = typeof value === 'string' ? Number(value) : value;
+            return typeof width === 'number' &&
+                Number.isFinite(width) &&
+                width > 0
+                ? width
+                : null;
+        } catch {
+            return null;
+        }
+    });
+    if (stored.some((width) => width !== null)) {
+        apply(
+            readWidths().map((width, index) =>
+                Math.max(minimums[index]!, stored[index] ?? width)
+            )
+        );
+    } else {
+        updateValues(readWidths());
+    }
+    return () => {
+        retired = true;
+        end(false);
+        for (const handle of handles) handle.remove();
+    };
+};
+
 const mountGridColumnChooser = (
     actions: HTMLElement,
     columns: readonly DetailField[],
@@ -1209,6 +1474,11 @@ export const createPortalView = (options: {
         cleanupRequired = false;
         cleanupPanel.replaceChildren();
     };
+    let disposeGridWidths: (() => void) | undefined;
+    const retireGridWidths = (): void => {
+        disposeGridWidths?.();
+        disposeGridWidths = undefined;
+    };
     let rowOpeners = new Map<string, PortalFormOpener>();
     const revokeRecordLinks = (): void => {
         for (const link of results.querySelectorAll<HTMLAnchorElement>(
@@ -1222,6 +1492,7 @@ export const createPortalView = (options: {
         // Retire eligibility before abort callbacks can reenter.
         const previous = collection;
         collection = null;
+        retireGridWidths();
         childTitles = null;
         readRequired = true;
         emptyRecords.remove();
@@ -2546,6 +2817,7 @@ export const createPortalView = (options: {
             retireColumnChooser();
         rowOpeners = new Map();
         const openers = new Map<string, PortalFormOpener>();
+        retireGridWidths();
         revokeRecordLinks();
         results.replaceChildren();
         if (!selectionAvailable()) return;
@@ -2659,9 +2931,13 @@ export const createPortalView = (options: {
                   : [schemaOnlyPrimary, ...columns];
         const table = element('table');
         const head = element('tr');
-        for (const column of shownColumns)
-            head.append(element('th', gridColumnLabel(column)));
-        head.append(element('th', 'Actions'));
+        const headers = [
+            ...shownColumns.map((column) =>
+                element('th', gridColumnLabel(column))
+            ),
+            element('th', 'Actions'),
+        ];
+        head.append(...headers);
         const thead = element('thead');
         thead.append(head);
         table.append(thead);
@@ -3555,6 +3831,24 @@ export const createPortalView = (options: {
             ),
             recordList ?? table
         );
+        if (
+            isReadOnlyGrid &&
+            recordList === null &&
+            shownColumns.length > 0 &&
+            !readRequired &&
+            !needsRefresh
+        )
+            disposeGridWidths = mountGridColumnWidths(
+                table,
+                headers,
+                shownColumns,
+                [page.extensionId, renderedFieldId, renderedViewId],
+                () =>
+                    results.contains(table) &&
+                    summaryIsCurrent(false) &&
+                    !readRequired &&
+                    !needsRefresh
+            );
         if (data.recordIds.length === 0) {
             if (!isReadOnlyRecordLayout(layout, allowEditing)) {
                 results.append(element('p', 'No matching records.', 'hint'));
@@ -3623,6 +3917,8 @@ export const createPortalView = (options: {
                     closeEditor();
                     data = null;
                     dataScope = null;
+                } else {
+                    retireGridWidths();
                 }
                 const owner = getCollection();
                 criteriaReadRequired = true;

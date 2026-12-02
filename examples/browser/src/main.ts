@@ -70,6 +70,10 @@ import {
 import { flatChoiceConditionRecord } from './choiceAvailability.js';
 import { hasMaskedValuePolicy } from './privacy.js';
 import {
+    loginExistingValuesField,
+    loginExistingValuesPicker,
+} from './loginExistingValues.js';
+import {
     createPortalView,
     type PortalFormOpener,
     type PortalView,
@@ -755,7 +759,24 @@ const renderLogin = (page: LoginPageResult): void => {
             card.append(instructions);
         }
     }
-    const controls = new Map<string, HTMLInputElement>();
+    const controls = new Map<string, () => string>();
+    const pickers: ReturnType<typeof loginExistingValuesPicker>[] = [];
+    const lookupClient = visitor.client;
+    const lookupConnection = connection;
+    const lookupSession = lookupClient?.getSession();
+    const lookupSessionKey = JSON.stringify(lookupSession);
+    const rootLogin =
+        copy !== null &&
+        !page.payload.hasParentExtension &&
+        visitor.root === null &&
+        visitor.formParentScope === null &&
+        visitor.formContext.type === 'direct-url';
+    const cancelLookups = () => {
+        for (const picker of pickers) picker.cancel();
+    };
+    disposeFormControls = () => {
+        for (const picker of pickers) picker.destroy();
+    };
     const fields = element('div', undefined, 'fields');
     for (const name of page.payload.loginFieldNames) {
         const input = element('input');
@@ -770,8 +791,74 @@ const renderLogin = (page: LoginPageResult): void => {
             input.type === 'password' ? 'current-password' : 'off';
         input.value = page.payload.prefillFieldNamesToValues[name] ?? '';
         input.required = true;
-        fields.append(labeled(name, input));
-        controls.set(name, input);
+        const label = labeled(name, input);
+        const fieldId =
+            rootLogin && !masked ? loginExistingValuesField(page, name) : null;
+        let selection: { raw: string; display: string } | null = null;
+        controls.set(name, () =>
+            selection?.display === input.value ? selection.raw : input.value
+        );
+        if (
+            fieldId === null ||
+            lookupClient == null ||
+            lookupConnection == null ||
+            lookupSession === undefined
+        ) {
+            fields.append(label);
+            continue;
+        }
+        const emailValidation =
+            input.type === 'email' ? element('input') : null;
+        if (emailValidation) {
+            emailValidation.type = 'email';
+            emailValidation.required = input.required;
+        }
+        const picker = loginExistingValuesPicker(
+            {
+                apiOrigin: lookupConnection.apiOrigin,
+                extensionId: page.extensionId,
+                fieldId,
+                session: lookupSession,
+                isCurrent: () =>
+                    ownsLoginCard() &&
+                    request === null &&
+                    connection === lookupConnection &&
+                    visitor.client === lookupClient &&
+                    visitor.verification === null &&
+                    JSON.stringify(lookupClient.getSession()) ===
+                        lookupSessionKey,
+            },
+            name,
+            screenNode,
+            (raw) => {
+                if (emailValidation) {
+                    // Email inputs trim the selected string. Keep native
+                    // validity while showing the stored value verbatim.
+                    emailValidation.value = raw;
+                    const showLiteral = emailValidation.value !== raw;
+                    input.type = showLiteral ? 'text' : 'email';
+                    if (showLiteral) input.inputMode = 'email';
+                    else input.removeAttribute('inputmode');
+                    input.setCustomValidity(
+                        showLiteral ? emailValidation.validationMessage : ''
+                    );
+                }
+                input.value = raw;
+                selection = { raw, display: input.value };
+            }
+        );
+        input.addEventListener('input', () => {
+            if (emailValidation && input.type === 'text') {
+                input.type = 'email';
+                input.removeAttribute('inputmode');
+                input.setCustomValidity('');
+            }
+            selection = null;
+        });
+        pickers.push(picker);
+        const field = element('div');
+        field.append(label, picker.node);
+        fields.append(field);
     }
     card.append(fields);
     const actions = element('div', undefined, 'actions');
@@ -786,7 +873,7 @@ const renderLogin = (page: LoginPageResult): void => {
     actions.append(submit);
     const credentials = () =>
         Object.fromEntries(
-            Array.from(controls, ([name, input]) => [name, input.value])
+            Array.from(controls, ([name, read]) => [name, read()])
         );
     let codeForm: HTMLFormElement | null = null;
     let codeInput: HTMLInputElement | null = null;
@@ -845,6 +932,7 @@ const renderLogin = (page: LoginPageResult): void => {
     let signupRequiresDecision = false;
     let signupDecisionPending = false;
     const signUp = async (attempt?: MissingSignupAttempt): Promise<void> => {
+        cancelLookups();
         let continueLoading: (() => void) | undefined;
         await run('Creating a visitor account…', async (context) => {
             const { visitor: owner, client, signal, current } = context;
@@ -893,6 +981,7 @@ const renderLogin = (page: LoginPageResult): void => {
     card.addEventListener('submit', (event) => {
         event.preventDefault();
         if (!ownsLoginCard() || signupDecisionPending) return;
+        cancelLookups();
         let continueLoading: (() => void) | undefined;
         let missingRecord: MissingSignupAttempt | undefined;
         void run('Checking visitor login…', async (context) => {

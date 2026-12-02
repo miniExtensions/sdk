@@ -1149,6 +1149,59 @@ describe(
     }
 );
 
+describe('manual Form Login missing-record error', () => {
+    for (const [language, message, expected] of [
+        [
+            'en',
+            '  Use <strong>another email</strong>.  ',
+            '  Use <strong>another email</strong>.  ',
+        ],
+        ['es', '   ', 'No se pudo encontrar el registro.'],
+    ] as const) {
+        it(`shows the exact configured or localized missing-record error in ${language}`, async (test) => {
+            const page = browserLoginPage();
+            page.language = language;
+            const publicFields = page.payload.publicFields;
+            assert.equal(publicFields.type, 'form');
+            Object.assign(publicFields.state, {
+                ifRecordDoesNotExist: 'errorMessage',
+                enableCustomErrorMessage: true,
+                customErrorMessageIfRecordDoesNotExist: message,
+            });
+            const loadRoute = 'fetchExtensionForEndUser';
+            const loginRoute = 'loginIntoExtensionUsingLoginPageExtension';
+            const email = 'test@example.com';
+            const routes: string[] = [];
+            const window = await environment(test, async (url, init) => {
+                const route = new URL(String(url)).searchParams.get('route')!;
+                routes.push(route);
+                if (route === loadRoute) return jsonResponse(page);
+                assert.equal(route, loginRoute);
+                assert.deepEqual(
+                    JSON.parse(String(init?.body)).loginCredentials,
+                    { Email: email }
+                );
+                return jsonResponse({ type: 'no-record' });
+            });
+            await connectBrowser(window, page);
+            enterEmail(window, email);
+            const input = window.document.querySelector('#screen input');
+            assert.ok(input instanceof window.HTMLInputElement);
+            submitForm(window, 'Log in and use session');
+            await waitFor(() => routes.length >= 2 && browserIdle(window));
+
+            const status = window.document.getElementById('status');
+            assert.equal(status?.textContent, expected);
+            assert.equal(status?.childElementCount, 0);
+            assert.equal(status?.classList.contains('error'), true);
+            assert.equal(window.document.querySelector('#screen input'), input);
+            assert.equal(input.value, email);
+            assert.equal(window.document.querySelector('dialog[open]'), null);
+            assert.deepEqual(routes, [loadRoute, loginRoute]);
+        });
+    }
+});
+
 describe('starter safe error presentation', { concurrency: false }, () => {
     const credential = 'SYNTHETIC_PRIVATE_CREDENTIAL_Ω';
     const privateCode = 'SYNTHETIC_PRIVATE_ERROR_CODE_🔒';

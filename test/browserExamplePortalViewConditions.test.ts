@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it, type TestContext } from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createOwnedCompiler } from './ownedCompiler.js';
@@ -83,7 +82,11 @@ const linkedConfig = (page: PortalLoadedResult) => {
 let directory: string;
 let sequence = 0;
 before(async () => {
-    directory = await mkdtemp(join(tmpdir(), 'sdk-portal-view-conditions-'));
+    // The Node HTML sanitizer resolves its lazy parser from the bundle's directory.
+    await mkdir(join(root, 'dist'), { recursive: true });
+    directory = await mkdtemp(
+        join(root, 'dist', 'sdk-portal-view-conditions-')
+    );
     await compiler.build({
         entryPoints: [join(root, 'examples/browser/src/portal.ts')],
         alias: {
@@ -239,50 +242,55 @@ const mount = async (
     });
     const actions: Promise<void>[] = [];
     const scope = { ownerId: 'synthetic-view-owner', revision: 0 };
-    const view = createPortalView({
-        page,
-        client,
-        recovery: { journal, owner: scope.ownerId },
-        getScope: () => scope,
-        run: (
-            _description: string,
-            action: (context: {
-                client: typeof client;
-                signal: AbortSignal;
-                current(): boolean;
-            }) => Promise<void>
-        ) => {
-            const owner = { ...scope };
-            const pending = Promise.resolve()
-                .then(() =>
-                    action({
-                        client,
-                        signal: new AbortController().signal,
-                        current: () =>
-                            view.node.isConnected &&
-                            scope.ownerId === owner.ownerId &&
-                            scope.revision === owner.revision,
-                    })
-                )
-                .catch((error: unknown) => failures.push(error));
-            actions.push(pending.then(() => {}));
-            return pending.then(() => {});
-        },
-        status: (message: string) => statuses.push(message),
-        confirm: async () => false,
-        openChild: (
-            child: FormLoadedResult,
-            _context: unknown,
-            _parent: unknown,
-            recovery?: { isCurrent(): boolean }
-        ) => {
-            if (!responses.child || !recovery)
-                throw new Error('Unexpected synthetic child open.');
-            children.push({ page: child, isCurrent: recovery.isCurrent });
-        },
-    });
-    destroy = () => view.destroy();
-    window.document.body.append(view.node);
+    const present = (accepted: PortalLoadedResult) => {
+        destroy();
+        const view = createPortalView({
+            page: accepted,
+            client,
+            recovery: { journal, owner: scope.ownerId },
+            getScope: () => scope,
+            run: (
+                _description: string,
+                action: (context: {
+                    client: typeof client;
+                    signal: AbortSignal;
+                    current(): boolean;
+                }) => Promise<void>
+            ) => {
+                const owner = { ...scope };
+                const pending = Promise.resolve()
+                    .then(() =>
+                        action({
+                            client,
+                            signal: new AbortController().signal,
+                            current: () =>
+                                view.node.isConnected &&
+                                scope.ownerId === owner.ownerId &&
+                                scope.revision === owner.revision,
+                        })
+                    )
+                    .catch((error: unknown) => failures.push(error));
+                actions.push(pending.then(() => {}));
+                return pending.then(() => {});
+            },
+            status: (message: string) => statuses.push(message),
+            confirm: async () => false,
+            openChild: (
+                child: FormLoadedResult,
+                _context: unknown,
+                _parent: unknown,
+                recovery?: { isCurrent(): boolean }
+            ) => {
+                if (!responses.child || !recovery)
+                    throw new Error('Unexpected synthetic child open.');
+                children.push({ page: child, isCurrent: recovery.isCurrent });
+            },
+        });
+        destroy = () => view.destroy();
+        window.document.body.replaceChildren(view.node);
+        return view;
+    };
+    const view = present(page);
     const node: HTMLElement = view.node;
     const select = node.querySelectorAll('select')[1]!;
     const first = Array.from(node.querySelectorAll('button')).find(
@@ -324,10 +332,109 @@ const mount = async (
         refreshes: () => refreshes,
         drain: () => Promise.all(actions),
         offered,
+        present,
         invokeRead,
         settle,
     };
 };
+
+describe('actual browser starter Portal published description', () => {
+    const publishedPage = (
+        settings: Partial<
+            PortalLoadedResult['payload']['publicFields']['state']
+        > = {}
+    ) => {
+        const page = conditionalPage();
+        Object.assign(page.payload.publicFields.state, {
+            portalHeaderDisplayMode: 'sideBar',
+            hidePortalHeader: false,
+            enablePortalDescription: true,
+            portalDescription:
+                '<p>Published <strong>sidebar</strong> <a href="https://example.invalid/help" onclick="return false">help</a></p><script>unpublished</script>',
+            ...settings,
+        });
+        return page;
+    };
+    const descriptionSelector = '.starter-portal-description';
+
+    it('mounts one sanitized Sidebar description before and after records, including on return from Top Bar', async (test) => {
+        const app = await mount(test, publishedPage());
+        const modes = ['sideBar', 'topBar', 'sideBar'] as const;
+        for (const [index, mode] of modes.entries()) {
+            const node: HTMLElement =
+                index === 0
+                    ? app.node
+                    : app.present(
+                          publishedPage({ portalHeaderDisplayMode: mode })
+                      ).node;
+            const inspect = () => {
+                const descriptions = node.querySelectorAll(descriptionSelector);
+                assert.equal(descriptions.length, mode === 'sideBar' ? 1 : 0);
+                const description = descriptions[0];
+                if (description) {
+                    assert.ok(
+                        description.previousElementSibling?.matches('.toolbar')
+                    );
+                    assert.equal(description.querySelectorAll('p').length, 1);
+                    assert.equal(
+                        description.textContent,
+                        'Published sidebar help'
+                    );
+                    assert.equal(
+                        description.querySelector('strong')?.textContent,
+                        'sidebar'
+                    );
+                    assert.equal(
+                        description.querySelector('a')?.getAttribute('href'),
+                        'https://example.invalid/help'
+                    );
+                    assert.equal(
+                        description.querySelector('script, [onclick]'),
+                        null
+                    );
+                }
+                return description;
+            };
+            const before = inspect();
+            assert.equal(app.reads.length, index);
+            const load = [...node.querySelectorAll('button')].find(
+                (button) => button.textContent === 'Load records'
+            );
+            assert.ok(load);
+            load.click();
+            await app.settle();
+            assert.ok(
+                inspect() === before,
+                'Grid reading must leave the mounted shell intact.'
+            );
+            assert.equal(app.reads.length, index + 1);
+            assert.equal(app.reads[index]?.selectedCustomViewId, 'view_public');
+            assert.deepEqual(app.writes, []);
+            assert.deepEqual(app.categoryWrites, []);
+            assert.deepEqual(app.childLoads, []);
+            assert.equal(app.refreshes(), 0);
+        }
+    });
+
+    it('omits the description for hidden, disabled, empty and visually blank publications', async (test) => {
+        const app = await mount(
+            test,
+            publishedPage({ hidePortalHeader: true })
+        );
+        assert.equal(app.node.querySelector(descriptionSelector), null);
+        for (const settings of [
+            { enablePortalDescription: false },
+            { portalDescription: '' },
+            { portalDescription: '<p>&nbsp;<br><span>\u200b</span></p>' },
+        ]) {
+            const { node } = app.present(publishedPage(settings));
+            assert.equal(node.querySelector(descriptionSelector), null);
+        }
+        assert.deepEqual(app.reads, []);
+        assert.deepEqual(app.writes, []);
+        assert.deepEqual(app.failures, []);
+    });
+});
 
 describe('actual browser starter Portal custom-view eligibility', () => {
     it('omits a condition-false view while retaining an unconditional neighbor', async (test) => {

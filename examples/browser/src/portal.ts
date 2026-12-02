@@ -1109,7 +1109,8 @@ export const createPortalView = (options: {
         portalDescription,
     } = page.payload.publicFields.state;
     if (
-        portalHeaderDisplayMode === 'sideBar' &&
+        portalHeaderDisplayMode !== 'topBar' &&
+        fieldSelect.selectedIndex !== -1 &&
         hidePortalHeader !== true &&
         enablePortalDescription === true &&
         typeof portalDescription === 'string' &&

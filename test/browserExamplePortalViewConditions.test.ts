@@ -357,9 +357,9 @@ describe('actual browser starter Portal published description', () => {
     };
     const descriptionSelector = '.starter-portal-description';
 
-    it('mounts one sanitized Sidebar description before and after records, including on return from Top Bar', async (test) => {
+    it('mounts one sanitized description for explicit and default Sidebar before and after records', async (test) => {
         const app = await mount(test, publishedPage());
-        const modes = ['sideBar', 'topBar', 'sideBar'] as const;
+        const modes = ['sideBar', 'topBar', 'sideBar', null] as const;
         for (const [index, mode] of modes.entries()) {
             const node: HTMLElement =
                 index === 0
@@ -369,7 +369,7 @@ describe('actual browser starter Portal published description', () => {
                       ).node;
             const inspect = () => {
                 const descriptions = node.querySelectorAll(descriptionSelector);
-                assert.equal(descriptions.length, mode === 'sideBar' ? 1 : 0);
+                assert.equal(descriptions.length, mode === 'topBar' ? 0 : 1);
                 const description = descriptions[0];
                 if (description) {
                     assert.ok(
@@ -414,6 +414,22 @@ describe('actual browser starter Portal published description', () => {
             assert.deepEqual(app.childLoads, []);
             assert.equal(app.refreshes(), 0);
         }
+    });
+
+    it('omits the Sidebar description if no active table resolves', async (test) => {
+        const empty = publishedPage();
+        empty.payload.fieldIdsInPortal = [];
+        const app = await mount(test, empty);
+        assert.equal(app.node.querySelector('select')?.selectedIndex, -1);
+        assert.equal(app.node.querySelectorAll(descriptionSelector).length, 0);
+
+        const unavailable = publishedPage();
+        unavailable.payload.fieldIdsInPortal = ['fld_missing'];
+        const node: HTMLElement = app.present(unavailable).node;
+        assert.equal(node.querySelector('select')?.selectedIndex, -1);
+        assert.equal(node.querySelectorAll(descriptionSelector).length, 0);
+        assert.deepEqual(app.reads, []);
+        assert.deepEqual(app.writes, []);
     });
 
     it('omits the description for hidden, disabled, empty and visually blank publications', async (test) => {

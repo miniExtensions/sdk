@@ -18,6 +18,8 @@ import {
     createAddressAutocompleteControl,
     AddressAutocompleteConfigurationError,
     formatNumberInputCompatibility,
+    isNumberInputCompatible,
+    parseNumberInputCompatibility,
     projectLookupValues,
     removeCollaboratorSelection,
     type SelectFieldAvailability,
@@ -1576,6 +1578,192 @@ function mountCollaboratorSelection(
     };
 }
 
+const rootPercentOptions = (schema: RuntimeFieldSchema) => {
+    const { airtableField, fieldType, miniExtConfig } = schema;
+    if (
+        fieldType !== AirtableFieldType.PERCENT ||
+        airtableField.config.type !== AirtableFieldType.PERCENT ||
+        airtableField.isComputed !== false ||
+        miniExtConfig?.readOnly === true ||
+        hasMaskedValuePolicy(miniExtConfig)
+    )
+        return null;
+    return {
+        config: airtableField.config,
+        policy: {
+            numberSeparator: miniExtConfig?.numberSeparator,
+            allowNegativeNumbers: miniExtConfig?.allowNegativeNumbers,
+        },
+        showThousandsSeparator: miniExtConfig?.showThousandsSeparator === true,
+    };
+};
+
+const boundRootPercentOptions = (state: FormFieldSnapshot, fieldId: string) => {
+    const { field } = state;
+    return !state.retired &&
+        field?.fieldId === fieldId &&
+        field.schema.airtableField.id === fieldId
+        ? rootPercentOptions(field.schema)
+        : null;
+};
+
+let nextPercentUnitId = 0;
+
+function mountRootPercent(
+    binding: FormFieldBinding,
+    fieldId: string,
+    changed: () => void,
+    beforeChange?: () => void
+): FieldControl {
+    const node = element('div');
+    const input = element('input');
+    const title = element('span');
+    const label = labeled('', input);
+    label.prepend(title);
+    const unit = element('span', '%', 'field-hint');
+    unit.id = `mx-starter-percent-unit-${++nextPercentUnitId}`;
+    const status = element('p', '', 'field-hint');
+    status.setAttribute('role', 'status');
+    input.type = 'text';
+    input.inputMode = 'decimal';
+    input.dataset.fieldId = fieldId;
+    input.setAttribute('aria-describedby', unit.id);
+    node.append(label, unit, status);
+
+    const invalidMessage = 'Enter a valid percentage.';
+    let invalidDraft = false;
+    let destroyed = false;
+    let lastInput = '';
+    let displayedValue: AirtableValue | undefined;
+    let displayedFormat: string | undefined;
+    const show = (
+        state: FormFieldSnapshot,
+        options: ReturnType<typeof rootPercentOptions>
+    ) => {
+        const scaled =
+            typeof state.value === 'number' ? state.value * 100 : NaN;
+        const text =
+            options !== null && Number.isFinite(scaled)
+                ? formatNumberInputCompatibility(
+                      scaled,
+                      options.config,
+                      options.policy.numberSeparator,
+                      options.showThousandsSeparator &&
+                          input.ownerDocument.activeElement !== input
+                  )
+                : '';
+        if (input.value !== text) input.value = text;
+        lastInput = text;
+    };
+    const render = (refreshDisplay = false) => {
+        if (destroyed) return;
+        const state = binding.getSnapshot();
+        const options = boundRootPercentOptions(state, fieldId);
+        const visible = !state.retired && state.visibility.type === 'visible';
+        const format =
+            options === null || !visible ? undefined : JSON.stringify(options);
+        input.disabled = options === null || !visible || !state.canEdit;
+        node.hidden = !visible;
+        node.inert = input.disabled;
+        node.setAttribute('aria-busy', String(state.pending));
+        const nextTitle = state.field?.title ?? '';
+        if (title.textContent !== nextTitle) title.textContent = nextTitle;
+        if (
+            !Object.is(displayedValue, state.value) ||
+            displayedFormat !== format
+        ) {
+            displayedValue = state.value;
+            displayedFormat = format;
+            invalidDraft = false;
+            refreshDisplay = true;
+        }
+        if (refreshDisplay && !invalidDraft)
+            show(state, visible ? options : null);
+        input.setAttribute(
+            'aria-invalid',
+            String(invalidDraft && !input.disabled)
+        );
+        status.textContent =
+            invalidDraft && !input.disabled
+                ? invalidMessage
+                : fieldValidationText(state);
+    };
+    const edit = () => {
+        if (destroyed || input.value === lastInput) return;
+        const state = binding.getSnapshot();
+        const options = boundRootPercentOptions(state, fieldId);
+        if (
+            !state.canEdit ||
+            state.visibility.type !== 'visible' ||
+            options === null
+        )
+            return;
+        const draft = input.value;
+        lastInput = draft;
+        const compatible =
+            draft !== '-' &&
+            isNumberInputCompatible(draft, 'percent', options.policy);
+        const next = compatible
+            ? parseNumberInputCompatibility(draft, options.config)
+            : null;
+        invalidDraft =
+            !compatible ||
+            (draft !== '' && (next === null || !Number.isFinite(next))) ||
+            (next !== null &&
+                next < 0 &&
+                options.policy.allowNegativeNumbers !== true);
+        if (invalidDraft || Object.is(state.value ?? null, next)) {
+            render();
+            return;
+        }
+
+        beforeChange?.();
+        if (destroyed) return;
+        const current = binding.getSnapshot();
+        if (
+            !current.canEdit ||
+            current.visibility.type !== 'visible' ||
+            !Object.is(current.value, state.value) ||
+            current.revision !== state.revision ||
+            JSON.stringify(boundRootPercentOptions(current, fieldId)) !==
+                displayedFormat
+        ) {
+            render(true);
+            return;
+        }
+
+        // A synchronous binding echo of this value must not replace the draft.
+        displayedValue = next;
+        if (binding.setValue(next).accepted) changed();
+        render();
+    };
+    const formatForFocus = () => render(true);
+    input.addEventListener('input', edit);
+    input.addEventListener('focus', formatForFocus);
+    input.addEventListener('blur', formatForFocus);
+    const stop = binding.subscribe(() => render());
+    render();
+    return {
+        node,
+        editable: true,
+        invalidInput: () => (invalidDraft && !input.disabled ? input : null),
+        read: () => {
+            if (invalidDraft && !input.disabled)
+                throw new Error(invalidMessage);
+            return binding.getSnapshot().value ?? null;
+        },
+        write: () => render(),
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            input.removeEventListener('input', edit);
+            input.removeEventListener('focus', formatForFocus);
+            input.removeEventListener('blur', formatForFocus);
+        },
+    };
+}
+
 /** Stock renderer for a caller-owned binding; unmount leaves draft/model ownership intact. */
 export function mountBoundFormField(
     binding: FormFieldBinding,
@@ -1813,6 +2001,18 @@ export function mountBoundFormField(
             },
         };
     }
+    if (
+        directRootForm &&
+        !initial.readOnly &&
+        rootPercentOptions(schema) !== null &&
+        boundRootPercentOptions(initial, schema.airtableField.id) !== null
+    )
+        return mountRootPercent(
+            binding,
+            schema.airtableField.id,
+            changed,
+            beforeChange
+        );
     if (binding.scalar || binding.date) {
         const rating =
             directRootForm &&

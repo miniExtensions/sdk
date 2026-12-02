@@ -18,7 +18,9 @@ import {
     type SelectionState,
     createAddressAutocompleteControl,
     AddressAutocompleteConfigurationError,
+    formatDateInputValue,
     formatNumberInputCompatibility,
+    isDateInputTimeZone,
     isNumberInputCompatible,
     parseNumberInputCompatibility,
     projectLookupValues,
@@ -31,6 +33,7 @@ import {
 } from '@miniextensions/sdk/forms';
 import { getReadableStringFromAirtableValue } from '@miniextensions/sdk/formulas';
 import { find } from 'linkifyjs';
+import './dateLocales.js';
 import { element, labeled } from './dom.js';
 import type {
     FormFieldBinding,
@@ -801,6 +804,46 @@ const isPlainTextLookup = (schema: RuntimeFieldSchema): boolean => {
                 'renderLookupAsAttachment',
                 'renderLookupAsHTML',
             ].some((key) => Reflect.get(miniExtConfig, key) === true))
+    );
+};
+
+const plainCreatedTimeResult = (schema: RuntimeFieldSchema) => {
+    const { fieldType, airtableField, miniExtConfig } = schema;
+    if (
+        fieldType !== AirtableFieldType.CREATED_TIME ||
+        airtableField.config.type !== AirtableFieldType.CREATED_TIME ||
+        airtableField.isComputed !== true ||
+        (miniExtConfig != null &&
+            ['displayAsButton', 'displayAsAttachments'].some(
+                (key) => Reflect.get(miniExtConfig, key) === true
+            ))
+    )
+        return;
+    const result = airtableField.config.options?.result;
+    if (
+        result?.type === AirtableFieldType.DATE ||
+        result?.type === AirtableFieldType.DATE_TIME
+    )
+        return result;
+};
+
+const hasDateFormat = (
+    format: { name: unknown; format: unknown } | null | undefined
+): boolean =>
+    typeof format?.name === 'string' &&
+    typeof format.format === 'string' &&
+    format.format.trim() !== '';
+
+const hasCompleteCreatedTimeResult = (
+    result: NonNullable<ReturnType<typeof plainCreatedTimeResult>>
+): boolean => {
+    if (!hasDateFormat(result.options?.dateFormat)) return false;
+    if (result.type === AirtableFieldType.DATE) return true;
+    const { timeFormat, timeZone } = result.options;
+    return (
+        hasDateFormat(timeFormat) &&
+        typeof timeZone === 'string' &&
+        (timeZone === 'client' || isDateInputTimeZone(timeZone))
     );
 };
 
@@ -2579,6 +2622,79 @@ export function mountBoundFormField(
                 node.setAttribute('aria-busy', 'false');
                 show([]);
                 status.textContent = '';
+            },
+        };
+    }
+    if (
+        directRootForm &&
+        existingRecord &&
+        initial.readOnly &&
+        plainCreatedTimeResult(schema)
+    ) {
+        const fieldId = schema.airtableField.id;
+        const node = element('div', '', 'starter-readonly-created-time');
+        const title = element('div');
+        title.setAttribute('aria-hidden', 'true');
+        const answer = element('p');
+        answer.setAttribute('role', 'group');
+        const status = element('p', '', 'field-hint');
+        status.setAttribute('role', 'status');
+        node.append(title, answer, status);
+        const clear = () => {
+            node.hidden = true;
+            node.inert = true;
+            node.removeAttribute('aria-busy');
+            title.textContent = '';
+            answer.removeAttribute('aria-label');
+            answer.textContent = '';
+            status.textContent = '';
+        };
+        const render = (state: FormFieldSnapshot) => {
+            const field = state.field;
+            if (
+                state.retired ||
+                state.visibility.type !== 'visible' ||
+                !state.readOnly ||
+                state.canEdit ||
+                field?.fieldId !== fieldId ||
+                field.fieldType !== AirtableFieldType.CREATED_TIME ||
+                field.schema.airtableField.id !== fieldId
+            )
+                return clear();
+            const result = plainCreatedTimeResult(field.schema);
+            if (!result) return clear();
+
+            node.hidden = false;
+            node.inert = false;
+            node.setAttribute('aria-busy', String(state.pending));
+            title.textContent = field.title;
+            answer.setAttribute('aria-label', field.title);
+            if (hasMaskedValuePolicy(field.schema.miniExtConfig)) {
+                answer.textContent = '••••••••';
+            } else if (hasCompleteCreatedTimeResult(result)) {
+                const value = state.value;
+                answer.textContent =
+                    typeof value === 'string' && value !== ''
+                        ? formatDateInputValue({
+                              airtableValue: value,
+                              airtableFieldConfig: result,
+                              language: formLanguage,
+                          })
+                        : '';
+            } else {
+                answer.textContent = '';
+            }
+            status.textContent = fieldValidationText(state);
+        };
+        const stop = binding.subscribe(render);
+        return {
+            node,
+            editable: false,
+            read: () => binding.getSnapshot().value ?? null,
+            write: () => {},
+            destroy() {
+                stop();
+                clear();
             },
         };
     }

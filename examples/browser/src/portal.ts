@@ -436,6 +436,38 @@ function gridRatingEditor(
     return { node, range };
 }
 
+function retainGridRatingFocus(range: HTMLInputElement) {
+    const document = range.ownerDocument;
+    if (document.activeElement !== range) return null;
+    const lease = new AbortController();
+    const release = () => lease.abort();
+    const capture = { capture: true, signal: lease.signal };
+    document.addEventListener(
+        'focusin',
+        (event) => {
+            if (event.target !== range) release();
+        },
+        capture
+    );
+    document.addEventListener('pointerdown', release, capture);
+    document.defaultView?.addEventListener('blur', release, {
+        signal: lease.signal,
+    });
+    return {
+        release,
+        canRestore: () =>
+            !lease.signal.aborted &&
+            document.hasFocus() &&
+            (document.activeElement === range ||
+                document.activeElement === document.body),
+    };
+}
+
+type PortalCellSummary =
+    | string
+    | HTMLAnchorElement
+    | { opener: HTMLButtonElement; select(): void };
+
 // Row display uses returned Detail policy; child settings only govern editing.
 // Keep native value access lazy so a concealed value is never formatted first.
 const portalCellSummary = (
@@ -443,10 +475,10 @@ const portalCellSummary = (
     format: (
         websiteCaption: string | null | undefined,
         isPresentationCurrent: () => boolean
-    ) => string | HTMLElement,
+    ) => PortalCellSummary,
     isCurrent: (includeCriteriaEditorEpoch?: boolean) => boolean,
     allowWebsiteButton: boolean
-): string | HTMLElement => {
+): PortalCellSummary => {
     const unavailable = 'Value unavailable';
     const mask = '••••••••';
     const readFlags = (config: Record<string, unknown>) => [
@@ -529,14 +561,22 @@ const portalCellSummary = (
 };
 
 const portalSummaryCell = (
-    summary: string | HTMLElement
-): HTMLTableCellElement => {
+    summary: PortalCellSummary
+): { cell: HTMLTableCellElement; selectRating?: () => void } => {
     const cell = element(
         'td',
         typeof summary === 'string' ? summary : undefined
     );
-    if (typeof summary !== 'string') cell.append(summary);
-    return cell;
+    if (typeof summary === 'string') return { cell };
+    if ('opener' in summary) {
+        cell.append(summary.opener);
+        cell.addEventListener('click', (event) => {
+            if (event.target === cell) summary.select();
+        });
+        return { cell, selectRating: summary.select };
+    }
+    cell.append(summary);
+    return { cell };
 };
 
 // A deliberately plain Portal presentation, not a Form policy or an uploader.
@@ -888,6 +928,7 @@ export const createPortalView = (options: {
     let ratingSelection: {
         form: HTMLFormElement;
         opener: HTMLButtonElement;
+        range: HTMLInputElement;
     } | null = null;
     const cellJournal = options.recovery?.journal ?? new RecoveryJournal();
     const closeEditor = (): void => {
@@ -1849,7 +1890,7 @@ export const createPortalView = (options: {
                 rating.opener.focus();
             });
             cellOwner = cell;
-            ratingSelection = { form, opener: rating.opener };
+            ratingSelection = { form, opener: rating.opener, range };
             rating.opener.hidden = true;
             inlineCell.append(form);
             mounting = false;
@@ -2057,7 +2098,12 @@ export const createPortalView = (options: {
                 );
                 return;
             }
-            void run(
+            const focusedRating =
+                ratingSelection?.form === form
+                    ? retainGridRatingFocus(ratingSelection.range)
+                    : null;
+            let resumeRating: (() => void) | undefined;
+            const completion = run(
                 'Saving the grid cell…',
                 async ({ client, signal, current }) => {
                     if (!current() || !editorIsCurrent()) return;
@@ -2128,13 +2174,30 @@ export const createPortalView = (options: {
                     }
                     acceptParentData(parentData);
                     needsRefresh = false;
+                    const ratingToRestore =
+                        focusedRating?.canRestore() && editorIsCurrent()
+                            ? { recordId, fieldId: recordField.id }
+                            : undefined;
                     closeEditor();
-                    renderRecords();
+                    const selectRating = renderRecords(ratingToRestore);
+                    if (selectRating !== undefined)
+                        resumeRating = () => {
+                            if (current() && sameOwner() && cellOwner === null)
+                                selectRating();
+                        };
                     status(
                         'Cell saved and Portal user refreshed. Load records before paging or opening a child Form.'
                     );
                 }
             );
+            if (focusedRating !== null) {
+                void completion
+                    .then(() => {
+                        // The shared runner releases the inert screen first.
+                        if (focusedRating.canRestore()) resumeRating?.();
+                    })
+                    .finally(focusedRating.release);
+            }
         }
         form.addEventListener('submit', (event) => {
             event.preventDefault();
@@ -2147,7 +2210,11 @@ export const createPortalView = (options: {
             ?.scrollIntoView({ block: 'nearest' });
     };
 
-    const renderRecords = (): void => {
+    const renderRecords = (ratingToRestore?: {
+        recordId: string;
+        fieldId: string;
+    }): (() => void) | undefined => {
+        let resumeRating: (() => void) | undefined;
         rowOpeners = new Map();
         const openers = new Map<string, PortalFormOpener>();
         revokeRecordLinks();
@@ -2264,7 +2331,7 @@ export const createPortalView = (options: {
                 const writableRating =
                     canInlineEdit &&
                     recordField.config.type === AirtableFieldType.RATING;
-                const cell = portalSummaryCell(
+                const { cell, selectRating } = portalSummaryCell(
                     portalCellSummary(
                         column.displayConfig,
                         (websiteCaption, isPresentationCurrent) => {
@@ -2282,35 +2349,35 @@ export const createPortalView = (options: {
                                         ? readGridRating(config.options, value)
                                         : null;
                                 if (rating === null) return 'Value unavailable';
+                                const select = () => {
+                                    if (
+                                        !rowIsCurrent() ||
+                                        !row.contains(opener) ||
+                                        opener.hidden ||
+                                        needsRefresh ||
+                                        !isPresentationCurrent() ||
+                                        hasMaskedValuePolicy(
+                                            column.miniExtConfig
+                                        ) ||
+                                        record.fields[column.fieldId] !== value
+                                    )
+                                        return;
+                                    editCell(
+                                        recordId,
+                                        recordField,
+                                        value,
+                                        column.miniExtConfig,
+                                        column.displayConfig,
+                                        column.title,
+                                        { value: rating, opener }
+                                    );
+                                };
                                 const opener = gridRatingOpener(
                                     rating,
                                     column.title ?? recordField.name,
-                                    () => {
-                                        if (
-                                            !rowIsCurrent() ||
-                                            !row.contains(opener) ||
-                                            opener.hidden ||
-                                            needsRefresh ||
-                                            !isPresentationCurrent() ||
-                                            hasMaskedValuePolicy(
-                                                column.miniExtConfig
-                                            ) ||
-                                            record.fields[column.fieldId] !==
-                                                value
-                                        )
-                                            return;
-                                        editCell(
-                                            recordId,
-                                            recordField,
-                                            value,
-                                            column.miniExtConfig,
-                                            column.displayConfig,
-                                            column.title,
-                                            { value: rating, opener }
-                                        );
-                                    }
+                                    select
                                 );
-                                return opener;
+                                return { opener, select };
                             }
                             if (websiteCaption !== undefined) {
                                 const href =
@@ -2603,6 +2670,11 @@ export const createPortalView = (options: {
                             recordField.config.type === AirtableFieldType.URL
                     )
                 );
+                if (
+                    ratingToRestore?.recordId === recordId &&
+                    ratingToRestore.fieldId === column.fieldId
+                )
+                    resumeRating = selectRating;
                 if (canInlineEdit && !writableRating) {
                     cell.append(
                         button('Edit cell', () => {
@@ -2928,6 +3000,7 @@ export const createPortalView = (options: {
                 )
             );
         renderRecovery();
+        return resumeRating;
     };
 
     const fetchRecords = (more: boolean): void => {

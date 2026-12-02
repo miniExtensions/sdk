@@ -14,6 +14,8 @@ const ratingId = 'fldReducedRating';
 const targetId = 'recReducedRating';
 const neighborId = 'recNeighbor';
 const titleId = 'fld_title';
+const notesId = 'fld_notes';
+const originalNotes = 'Stored note\n';
 const title = 'Reduced Rating';
 const load = 'fetchExtensionForEndUser';
 const list = 'fetchRecordsForLinkedTableOnPortal';
@@ -23,6 +25,17 @@ const fill = '#D54401';
 const warning =
     'The current value of this field is greater than the maximum allowed (5/3).';
 const { makePortal, page: portalPage, deferred } = portalRecipeFixtures;
+const ratingScenes = [
+    'pointer-entry',
+    'repair',
+    'in-range',
+    'blank',
+    'moved-focus',
+    'rich-text',
+    'stale-owner',
+    'readonly',
+    'masked',
+];
 
 function witness(promise, label) {
     let timer;
@@ -100,6 +113,15 @@ function makeFixture(scene) {
             },
         },
     ].map((field) => ({ ...field, isComputed: false, description: '' }));
+    if (scene === 'rich-text')
+        columns.push({
+            id: notesId,
+            name: 'Notes',
+            isPrimaryField: false,
+            config: { type: 'richText', options: null },
+            isComputed: false,
+            description: '',
+        });
     const details = columns.map(({ id, name }) => ({
         fieldId: id,
         fieldName: name,
@@ -122,6 +144,7 @@ function makeFixture(scene) {
             },
         },
     ];
+    if (scene === 'rich-text') rows[0].fields[notesId] = originalNotes;
     const listResult = () => {
         const result = nativeIds(
             portalPage(rows, null, {
@@ -144,6 +167,7 @@ async function runScene(browser, assets, scene) {
     const writeDispatched = deferred();
     const releaseRefresh = deferred();
     const refreshDispatched = deferred();
+    const holdSave = scene === 'repair' || scene === 'moved-focus';
     const calls = [];
     const refused = [];
     const writes = [];
@@ -175,7 +199,7 @@ async function runScene(browser, assets, scene) {
                     if (name === list) return listResult();
                     if (name === refresh) {
                         refreshDispatched.resolve();
-                        if (scene === 'repair') await releaseRefresh.promise;
+                        if (holdSave) await releaseRefresh.promise;
                         return {
                             result: {
                                 data: {
@@ -189,7 +213,7 @@ async function runScene(browser, assets, scene) {
                         const body = request.body;
                         writes.push(body);
                         writeDispatched.resolve();
-                        if (scene === 'repair') await releaseWrite.promise;
+                        if (holdSave) await releaseWrite.promise;
                         const record = rows.find(
                             ({ id }) => id === body.recordId
                         );
@@ -314,25 +338,128 @@ async function runScene(browser, assets, scene) {
             assert.equal(await slider(cell).getAttribute('min'), '1');
             assert.equal(await slider(cell).getAttribute('max'), '3');
         };
-        const assertWrite = (id, value) => {
-            assert.equal(writes.length, 1);
-            const [body] = writes;
+        const assertWrites = (id, ...values) => {
             assert.deepEqual(
-                {
+                writes.map((body) => ({
                     portalFieldId: body.portalFieldId,
                     recordFieldId: body.recordFieldId,
                     recordId: body.recordId,
                     selectedCustomViewId: body.selectedCustomViewId,
                     value: body.value,
-                },
-                {
+                })),
+                values.map((value) => ({
                     portalFieldId,
                     recordFieldId: ratingId,
                     recordId: id,
                     selectedCustomViewId: 'view_example',
                     value,
-                }
+                }))
             );
+        };
+        const waitForPublication = (valueText = null) =>
+            page.waitForFunction(
+                ({ valueText, neighborId, ratingId }) => {
+                    const screen = document.querySelector('#screen');
+                    const status = document.querySelector('#status');
+                    if (
+                        screen?.inert !== false ||
+                        !status?.textContent.includes(
+                            'Cell saved and Portal user refreshed.'
+                        )
+                    )
+                        return false;
+                    if (valueText === null) return true;
+                    const active = document.activeElement;
+                    return (
+                        active instanceof HTMLInputElement &&
+                        active.type === 'range' &&
+                        active.dataset.fieldId === ratingId &&
+                        active.closest('tr')?.dataset.recordId === neighborId &&
+                        active.getAttribute('aria-valuetext') === valueText
+                    );
+                },
+                { valueText, neighborId, ratingId }
+            );
+        const clickPadding = () => target.click({ position: { x: 4, y: 4 } });
+        const verifySelection = async (kind) => {
+            const observation = await target.evaluateHandle((cell) => {
+                const clicks = [];
+                let sliderMounts = 0;
+                const recordClick = (event) => {
+                    clicks.push({
+                        trusted: event.isTrusted,
+                        target:
+                            event.target === cell
+                                ? 'padding'
+                                : event.target.closest('svg') !== null
+                                  ? 'heart'
+                                  : event.target.tagName,
+                    });
+                };
+                cell.addEventListener('click', recordClick, true);
+                const observer = new MutationObserver((records) => {
+                    for (const { addedNodes } of records) {
+                        for (const node of addedNodes) {
+                            if (
+                                node instanceof Element &&
+                                (node.matches('input[type="range"]') ||
+                                    node.querySelector('input[type="range"]'))
+                            )
+                                sliderMounts += 1;
+                        }
+                    }
+                });
+                observer.observe(cell, { childList: true, subtree: true });
+                return {
+                    read() {
+                        return { clicks, sliderMounts };
+                    },
+                    stop() {
+                        cell.removeEventListener('click', recordClick, true);
+                        observer.disconnect();
+                    },
+                };
+            });
+            try {
+                if (kind === 'padding') await clickPadding();
+                else await resting(target, 5).locator('svg').first().click();
+                const entered = await observation.evaluate((handle) =>
+                    handle.read()
+                );
+                assert.deepEqual(entered, {
+                    clicks: [{ trusted: true, target: kind }],
+                    sliderMounts: 1,
+                });
+                assert.equal(await slider(target).count(), 1);
+                await assertWarning();
+                const input = await slider(target).elementHandle();
+                await clickPadding();
+                const stillSelected = await observation.evaluate((handle) =>
+                    handle.read()
+                );
+                assert.deepEqual(stillSelected, {
+                    clicks: [
+                        { trusted: true, target: kind },
+                        { trusted: true, target: 'padding' },
+                    ],
+                    sliderMounts: 1,
+                });
+                assert.equal(
+                    await input.evaluate((node) => node.isConnected),
+                    true
+                );
+                assert.equal(await slider(target).count(), 1);
+                assertNoWrites();
+                await slider(target).press('Escape');
+                assert.equal(await slider(target).count(), 0);
+                await resting(target, 5).waitFor({ state: 'visible' });
+                assertNoWrites();
+                assertStored();
+                return { ...stillSelected, writes: writes.length };
+            } finally {
+                await observation.evaluate((handle) => handle.stop());
+                await observation.dispose();
+            }
         };
 
         assert.deepEqual(calls, [load, list]);
@@ -372,7 +499,11 @@ async function runScene(browser, assets, scene) {
                 initialNeighbor === null ? [] : [fill, fill, '#e5e7eb']
             );
 
-            if (scene === 'repair') {
+            if (scene === 'pointer-entry') {
+                observed.padding = await verifySelection('padding');
+                observed.heart = await verifySelection('heart');
+                assert.deepEqual(calls, [load, list]);
+            } else if (scene === 'repair') {
                 // Existing generic Title editing stays a separate, draft-only path.
                 await titleCell(targetId)
                     .getByRole('button', { name: 'Edit cell', exact: true })
@@ -433,12 +564,12 @@ async function runScene(browser, assets, scene) {
                 await page.waitForFunction(
                     () => document.querySelector('#screen')?.inert
                 );
-                assertWrite(targetId, 3);
+                assertWrites(targetId, 3);
                 await assertWarning();
                 assertStored();
                 await retained.evaluate((button) => button.click());
                 await assertWarning();
-                assertWrite(targetId, 3);
+                assertWrites(targetId, 3);
                 observed.held = {
                     warning,
                     stored: rows[0].fields[ratingId],
@@ -451,7 +582,7 @@ async function runScene(browser, assets, scene) {
                 );
                 await assertWarning();
                 assertStored(3);
-                assertWrite(targetId, 3);
+                assertWrites(targetId, 3);
                 observed.awaitingPublication = {
                     warning,
                     stored: rows[0].fields[ratingId],
@@ -464,18 +595,110 @@ async function runScene(browser, assets, scene) {
                     /maximum allowed/
                 );
                 assertStored(3);
-                assertWrite(targetId, 3);
+                assertWrites(targetId, 3);
                 assert.deepEqual(calls, [load, list, update, refresh]);
                 observed.publishedAccessibility = await target.ariaSnapshot();
             } else if (scene === 'in-range' || scene === 'blank') {
                 const expected = initialNeighbor === null ? 1 : 3;
                 await open(neighbor, initialNeighbor);
                 assertNoWrites();
-                await slider(neighbor).press('ArrowRight');
-                await resting(neighbor, expected).waitFor({ state: 'visible' });
+                assert.equal(
+                    await slider(neighbor).evaluate(
+                        (node) => document.activeElement === node
+                    ),
+                    true
+                );
+                await page.keyboard.press('ArrowRight');
+                await waitForPublication(`(${expected}/3)`);
                 assertStored(5, expected);
-                assertWrite(neighborId, expected);
+                assertWrites(neighborId, expected);
                 assert.deepEqual(calls, [load, list, update, refresh]);
+                observed.arrowRight = { value: expected, focused: true };
+                if (scene === 'in-range') {
+                    await page.keyboard.press('ArrowLeft');
+                    await waitForPublication('(2/3)');
+                    assertStored(5, 2);
+                    assertWrites(neighborId, 3, 2);
+                    assert.deepEqual(calls, [
+                        load,
+                        list,
+                        update,
+                        refresh,
+                        update,
+                        refresh,
+                    ]);
+                    observed.arrowLeft = { value: 2, focused: true };
+                }
+                await page.keyboard.press('Escape');
+                assert.equal(await slider(neighbor).count(), 0);
+                assert.equal(writes.length, scene === 'in-range' ? 2 : 1);
+            } else if (scene === 'moved-focus') {
+                await open(neighbor, 2);
+                await page.keyboard.press('ArrowRight');
+                await witness(
+                    writeDispatched.promise,
+                    'Rating write did not dispatch.'
+                );
+                await page.waitForFunction(
+                    () => document.querySelector('#screen')?.inert
+                );
+                await page.keyboard.press('Tab');
+                const moved = await page.evaluateHandle(
+                    () => document.activeElement
+                );
+                const outside = await moved.evaluate(
+                    (node) => node !== document.body && !node.closest('#screen')
+                );
+                assert.equal(outside, true);
+                releaseWrite.resolve();
+                await witness(
+                    refreshDispatched.promise,
+                    'Parent refresh did not dispatch.'
+                );
+                releaseRefresh.resolve();
+                await waitForPublication();
+                assert.equal(
+                    await moved.evaluate(
+                        (node) => document.activeElement === node
+                    ),
+                    true
+                );
+                observed.retainedFocus = await moved.evaluate((node) => ({
+                    tagName: node.tagName,
+                    id: node.id,
+                }));
+                await moved.dispose();
+                assertStored(5, 3);
+                assertWrites(neighborId, 3);
+                assert.deepEqual(calls, [load, list, update, refresh]);
+            } else if (scene === 'rich-text') {
+                assert.ok(headers.includes('Notes'));
+                const notes = row(targetId)
+                    .locator('td')
+                    .nth(headers.indexOf('Notes'));
+                const summary = await notes.textContent();
+                assert.ok(summary.includes('Stored note'));
+                await notes
+                    .getByRole('button', { name: 'Edit cell', exact: true })
+                    .click();
+                await page
+                    .getByRole('heading', { name: 'Edit Notes', exact: true })
+                    .waitFor();
+                const textarea = page.locator(
+                    `textarea[data-field-id="${notesId}"]`
+                );
+                assert.equal(await textarea.inputValue(), 'Stored note');
+                await textarea.fill('Unpublished note');
+                await page
+                    .getByRole('button', { name: 'Cancel', exact: true })
+                    .click();
+                assert.equal(await textarea.count(), 0);
+                assert.equal(await notes.textContent(), summary);
+                assert.equal(rows[0].fields[notesId], originalNotes);
+                assertNoWrites();
+                assertStored();
+                assert.deepEqual(calls, [load, list]);
+                observed.richTextDraftCancelled = true;
             } else {
                 const oldEntry = await resting(target, 5).elementHandle();
                 await open(target, 5);
@@ -513,6 +736,12 @@ async function runScene(browser, assets, scene) {
                 refused,
                 writes,
                 errors,
+                focus: await page?.evaluate(() => ({
+                    tagName: document.activeElement?.tagName,
+                    id: document.activeElement?.id,
+                    valueText:
+                        document.activeElement?.getAttribute('aria-valuetext'),
+                })),
                 status: await page
                     ?.locator('#status')
                     .textContent({ timeout: 1000 })
@@ -530,18 +759,17 @@ async function runScene(browser, assets, scene) {
 export async function checkStarterPortalGridRatingBrowser({
     starterDirectory,
     browser,
+    scenes = ratingScenes,
 }) {
     const { assets, sha256 } = starterAssets(starterDirectory);
     const cases = [];
-    for (const scene of [
-        'repair',
-        'in-range',
-        'blank',
-        'stale-owner',
-        'readonly',
-        'masked',
-    ])
+    for (const scene of scenes) {
+        assert.ok(
+            ratingScenes.includes(scene),
+            'Unknown rating scene ' + scene
+        );
         cases.push(await runScene(browser, assets, scene));
+    }
     return { browser: browser.version(), starterSha256: sha256, cases };
 }
 
@@ -549,7 +777,7 @@ if (
     process.argv[1] &&
     pathToFileURL(resolve(process.argv[1])).href === import.meta.url
 ) {
-    const [directory, output] = process.argv.slice(2);
+    const [directory, output, ...scenes] = process.argv.slice(2);
     assert.ok(
         directory && output,
         'Provide a built starter directory and result path.'
@@ -566,6 +794,7 @@ if (
         const report = await checkStarterPortalGridRatingBrowser({
             starterDirectory: resolve(directory),
             browser,
+            scenes: scenes.length > 0 ? scenes : ratingScenes,
         });
         const serialized = JSON.stringify(report, null, 2) + '\n';
         writeFileSync(output, serialized);

@@ -204,10 +204,9 @@ export function loginExistingValuesPicker(
                 ...options.map((option) => {
                     const item = element('li');
                     item.setAttribute('role', 'presentation');
-                    const choice = button(
-                        option.label === '' ? 'Blank value' : option.label,
-                        () => choose(option)
-                    );
+                    const choice = button(option.label, () => choose(option));
+                    if (option.label.trim() === '')
+                        choice.setAttribute('aria-label', 'Blank value');
                     choice.id = optionId(option.value);
                     choice.setAttribute('role', 'option');
                     choice.tabIndex = -1;
@@ -284,6 +283,9 @@ export function loginExistingValuesPicker(
     });
     opener.setAttribute('aria-label', `Search ${name}`);
     opener.setAttribute('aria-haspopup', 'dialog');
+    opener.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && event.repeat) event.preventDefault();
+    });
     return {
         node: opener,
         cancel: () => retire?.(false),

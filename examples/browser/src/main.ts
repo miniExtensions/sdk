@@ -807,6 +807,12 @@ const renderLogin = (page: LoginPageResult): void => {
             fields.append(label);
             continue;
         }
+        const emailValidation =
+            input.type === 'email' ? element('input') : null;
+        if (emailValidation) {
+            emailValidation.type = 'email';
+            emailValidation.required = input.required;
+        }
         const picker = loginExistingValuesPicker(
             {
                 apiOrigin: lookupConnection.apiOrigin,
@@ -825,12 +831,28 @@ const renderLogin = (page: LoginPageResult): void => {
             name,
             screenNode,
             (raw) => {
+                if (emailValidation) {
+                    // Email inputs trim the selected string. Keep native
+                    // validity while showing the stored value verbatim.
+                    emailValidation.value = raw;
+                    const showLiteral = emailValidation.value !== raw;
+                    input.type = showLiteral ? 'text' : 'email';
+                    if (showLiteral) input.inputMode = 'email';
+                    else input.removeAttribute('inputmode');
+                    input.setCustomValidity(
+                        showLiteral ? emailValidation.validationMessage : ''
+                    );
+                }
                 input.value = raw;
-                // A physical Email input can trim the selected native string.
                 selection = { raw, display: input.value };
             }
         );
         input.addEventListener('input', () => {
+            if (emailValidation && input.type === 'text') {
+                input.type = 'email';
+                input.removeAttribute('inputmode');
+                input.setCustomValidity('');
+            }
             selection = null;
         });
         pickers.push(picker);

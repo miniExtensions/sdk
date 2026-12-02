@@ -1210,14 +1210,27 @@ describe('starter Form Login existing values', () => {
             [...window.document.querySelectorAll('[role="option"]')].map(
                 (option) => option.textContent
             ),
-            [duplicate, 'Blank value', duplicate, 'Blank value', duplicate]
+            [duplicate, '', duplicate, '', duplicate]
         );
         const options = window.document.querySelectorAll('[role="option"]');
+        assert.deepEqual(
+            [options[1], options[3]].map((option) =>
+                option?.getAttribute('aria-label')
+            ),
+            ['Blank value', 'Blank value']
+        );
         (options[3] as unknown as HTMLElement).click();
         const credential = window.document.querySelector('#screen input');
         assert.ok(credential instanceof window.HTMLInputElement);
         assert.equal(credential.value, '');
         assert.equal(window.document.activeElement === opener, true);
+        const repeatedEnter = new window.KeyboardEvent('keydown', {
+            key: 'Enter',
+            repeat: true,
+            cancelable: true,
+        });
+        opener.dispatchEvent(repeatedEnter);
+        assert.equal(repeatedEnter.defaultPrevented, true);
         assert.deepEqual(calls, [loadRoute, optionRoute, optionRoute]);
         opener.click();
         await waitFor(() => retiredSignal != null);

@@ -12,6 +12,7 @@ import {
     type FormLoadedResult,
     type LoadExtensionInput,
     type PortalLoadedResult,
+    type RuntimeConditionsDefinition,
     type RuntimeFieldSchema,
     type SaveFormInput,
 } from '../src/runtime/index.js';
@@ -202,6 +203,7 @@ const mount = async (
         read?(url: URL, init?: RequestInit): Promise<Response>;
         initialPortal?: PortalLoadedResult;
         childLoads?: LoadExtensionInput[];
+        mountFieldId?: string;
     } = {}
 ) => {
     const saves: SaveFormInput[] = [];
@@ -311,8 +313,9 @@ const mount = async (
     );
     await waitFor(() =>
         options.initialPortal == null
-            ? window.document.querySelector('[data-field-id="fld_title"]') !==
-              null
+            ? window.document.querySelector(
+                  `[data-field-id="${options.mountFieldId ?? 'fld_title'}"]`
+              ) !== null
             : Array.from(window.document.querySelectorAll('button')).some(
                   (node) => node.textContent === 'Load records'
               )
@@ -451,6 +454,661 @@ const navigationForm = (): FormLoadedResult => {
     };
     return form;
 };
+
+describe('actual starter manual Compute', () => {
+    const effort = 'fld_duration_assembly';
+    const adjacent = 'fld_duration_adjacent';
+    const parent = 'fld_parent';
+    const recordId = 'rec_duration_A';
+    const tableId = 'tbl_duration_assembly';
+    const edited = {
+        [effort]: 7384,
+        [adjacent]: 'Manual Compute adjacent',
+    };
+    const form = (enableCompute = true): FormLoadedResult => {
+        const loaded = loadedForm();
+        const metadata = {
+            description: '',
+            isComputed: false,
+            isPrimaryField: false,
+        };
+        const schemas = {
+            [effort]: {
+                fieldType: AirtableFieldType.DURATION,
+                airtableField: {
+                    ...metadata,
+                    id: effort,
+                    name: 'Effort',
+                    config: {
+                        type: AirtableFieldType.DURATION,
+                        options: { durationFormat: 'h:mm:ss' },
+                    },
+                },
+                miniExtConfig: {
+                    required: false,
+                    placeholderText: 'Clock entry',
+                },
+            },
+            [adjacent]: {
+                fieldType: AirtableFieldType.SINGLE_LINE_TEXT,
+                airtableField: {
+                    ...metadata,
+                    id: adjacent,
+                    name: 'Adjacent',
+                    config: {
+                        type: AirtableFieldType.SINGLE_LINE_TEXT,
+                        options: null,
+                    },
+                },
+                miniExtConfig: { required: false },
+            },
+        } satisfies Record<string, RuntimeFieldSchema>;
+        loaded.language = 'en';
+        loaded.extensionId = 'ext_duration_assembly';
+        const { payload } = loaded;
+        payload.publicFields.state = {
+            ...payload.publicFields.state,
+            tableId,
+            enableCaptcha: false,
+            enableFormComputeMode: enableCompute,
+            computeMode: 'manual',
+            saveFormProgress: false,
+        };
+        payload.hasParentExtension = false;
+        payload.extensionName = 'Duration assembly';
+        payload.extensionAccessToken = 't'.repeat(30);
+        payload.fieldIdsInForm = [effort, adjacent];
+        payload.fieldIdsToSchemas = schemas;
+        payload.fieldNamesToSchemas = {
+            Effort: schemas[effort],
+            Adjacent: schemas[adjacent],
+        };
+        payload.formRecord = {
+            type: 'edit',
+            tableId,
+            recordId,
+            data: { [effort]: 60, [adjacent]: 'Keep adjacent draft' },
+        };
+        payload.formFieldIdsWithUnsavedChanges = [];
+        payload.urlPrefilledFieldIds = [];
+        return loaded;
+    };
+    const addUnrenderedLinkedFilter = (loaded: FormLoadedResult) => {
+        const schema: RuntimeFieldSchema = {
+            fieldType: AirtableFieldType.MULTIPLE_RECORD_LINKS,
+            airtableField: {
+                id: parent,
+                name: 'Parent',
+                description: null,
+                isComputed: false,
+                isPrimaryField: false,
+                config: {
+                    type: AirtableFieldType.MULTIPLE_RECORD_LINKS,
+                    options: {
+                        linkedTableId: 'tbl_users',
+                        inverseLinkFieldId: 'fld_children',
+                        isReversed: true,
+                        prefersSingleRecordLink: true,
+                    },
+                },
+            },
+            miniExtConfig: {
+                filterLinkedRecordsToggle: true,
+                filterLinkedRecordsConditionFields: {
+                    logicalOperator: 'and',
+                    conditions: [
+                        {
+                            id: 'filter-parent',
+                            type: 'singleCondition',
+                            setting: {
+                                type: 'is',
+                                fieldType: 'singleLineText',
+                                idOrName: { type: 'id', id: 'fld_parent_name' },
+                                value: 'Admitted parent',
+                            },
+                        },
+                    ],
+                },
+            },
+        };
+        loaded.payload.fieldIdsToSchemas[parent] = schema;
+        loaded.payload.fieldNamesToSchemas.Parent = schema;
+    };
+    const saved = (
+        fields: Record<string, AirtableValue> = edited,
+        identity: {
+            recordId?: string;
+            context?: ReturnType<typeof savedForm>['context'];
+        } = {}
+    ) =>
+        Response.json({
+            type: 'saved',
+            tableId,
+            context: identity.context ?? { type: 'direct-url' },
+            loggedInUserRecord: null,
+            record: { id: identity.recordId ?? recordId, fields },
+        });
+    const edit = (fixture: Awaited<ReturnType<typeof mount>>) => {
+        for (const [id, value] of [
+            [adjacent, edited[adjacent]],
+            [effort, '2:03:04'],
+        ]) {
+            const input = fixture.field(id);
+            input.focus();
+            fixture.edit(id, value);
+            input.dispatchEvent(
+                new fixture.window.Event('change', { bubbles: true })
+            );
+            input.blur();
+        }
+    };
+
+    it('computes a dirty existing record exactly once, then permits an ordinary final Save', async (test) => {
+        const held: { resolve?: (response: Response) => void } = {};
+        const fixture = await mount(test, form(), {
+            mountFieldId: effort,
+            save: async (input) =>
+                input.isComputeMode
+                    ? new Promise<Response>((resolve) => {
+                          held.resolve = resolve;
+                      })
+                    : saved(),
+        });
+        const duration = fixture.field(effort);
+        const neighbor = fixture.field(adjacent);
+        const card = duration.closest('form');
+        assert.ok(card);
+        const computeButton = () => fixture.button('Save and Continue', card);
+        const visibleActions = () =>
+            Array.from(card.querySelectorAll('button'))
+                .filter((control) => control.closest('[hidden]') == null)
+                .map((control) => control.textContent.trim());
+        assert.equal(duration.value, '1:00');
+        assert.equal(neighbor.value, 'Keep adjacent draft');
+        assert.deepEqual(visibleActions(), ['Save', 'Discard draft']);
+        assert.equal(fixture.saves.length, 0);
+
+        edit(fixture);
+        await settled();
+        assert.equal(duration.value, '2:03:04');
+        assert.equal(neighbor.value, edited[adjacent]);
+        assert.equal(fixture.loads(), 1);
+        assert.equal(fixture.saves.length, 0);
+        assert.deepEqual(visibleActions(), [
+            'Save and Continue',
+            'Discard draft',
+        ]);
+
+        const action = computeButton();
+        action.click();
+        await waitFor(() => fixture.saves.length === 1 && held.resolve != null);
+        const request = fixture.saves[0];
+        assert.equal(request.isComputeMode, true);
+        assert.deepEqual(request.context, { type: 'direct-url' });
+        assert.deepEqual(request.formRecord, {
+            type: 'edit',
+            recordId,
+            tableId,
+            data: edited,
+        });
+        assert.deepEqual(
+            [...request.formFieldIdsWithUnsavedChanges].sort(),
+            [adjacent, effort].sort()
+        );
+        action.click();
+        card.dispatchEvent(
+            new fixture.window.Event('submit', {
+                bubbles: true,
+                cancelable: true,
+            })
+        );
+        await settled();
+        assert.equal(fixture.saves.length, 1);
+        assert.ok(held.resolve);
+        held.resolve(saved());
+
+        await waitFor(
+            () =>
+                fixture.window.document
+                    .getElementById('screen')
+                    ?.getAttribute('aria-busy') === 'false'
+        );
+        const acceptedDuration = fixture.field(effort);
+        const acceptedCard = acceptedDuration.closest('form');
+        assert.ok(acceptedCard);
+        assert.equal(acceptedDuration.disabled, false);
+        assert.equal(acceptedDuration.readOnly, false);
+        assert.equal(acceptedDuration.value, '2:03:04');
+        assert.equal(fixture.field(adjacent).value, edited[adjacent]);
+        acceptedDuration.focus();
+        acceptedDuration.blur();
+        await settled();
+        assert.equal(acceptedDuration.value, '2:03:04');
+        assert.equal(fixture.saves.length, 1);
+
+        fixture.button('Save', acceptedCard).click();
+        await waitFor(() => fixture.saves.length === 2);
+        const final = fixture.saves[1];
+        assert.equal(final.isComputeMode, false);
+        assert.deepEqual(final.formRecord, request.formRecord);
+        assert.deepEqual(final.formFieldIdsWithUnsavedChanges, []);
+        assert.equal(fixture.loads(), 1);
+    });
+
+    it('computes dirty values before Review and waits for Confirm on the clean final Save', async (test) => {
+        const loaded = form();
+        loaded.payload.publicFields.state.promptUserBeforeSubmission = true;
+        const fixture = await mount(test, loaded, {
+            mountFieldId: effort,
+            save: async () => saved(),
+        });
+        const { document } = fixture.window;
+        edit(fixture);
+        await settled();
+        assert.equal(fixture.saves.length, 0);
+
+        fixture.button('Save and Continue').click();
+        await waitFor(
+            () =>
+                fixture.saves.length === 1 &&
+                document.getElementById('screen')?.getAttribute('aria-busy') ===
+                    'false'
+        );
+        assert.equal(fixture.saves[0].isComputeMode, true);
+        assert.equal(document.querySelector('dialog[open]'), null);
+
+        fixture.button('Save').click();
+        await waitFor(() => document.querySelector('dialog[open]') != null);
+        const review = document.querySelector('dialog[open]');
+        assert.ok(review);
+        assert.match(review.textContent, /2:03:04/);
+        assert.match(review.textContent, /Manual Compute adjacent/);
+        assert.equal(fixture.saves.length, 1);
+        assert.equal(fixture.loads(), 1);
+
+        fixture.button('Confirm', review).click();
+        await waitFor(() => fixture.saves.length === 2);
+        const final = fixture.saves[1];
+        assert.equal(final.isComputeMode, false);
+        assert.deepEqual(final.formRecord, fixture.saves[0].formRecord);
+        assert.deepEqual(final.formFieldIdsWithUnsavedChanges, []);
+        assert.equal(fixture.loads(), 1);
+    });
+
+    it('acknowledges a cleared field hidden only by presentation and then permits ordinary Save', async (test) => {
+        const loaded = form();
+        const adjacentSchema = loaded.payload.fieldIdsToSchemas[adjacent];
+        assert.ok(adjacentSchema);
+        adjacentSchema.miniExtConfig = {
+            ...adjacentSchema.miniExtConfig,
+            hideFieldIfEmpty: true,
+        };
+        const fixture = await mount(test, loaded, {
+            mountFieldId: effort,
+            save: async () => saved({ [effort]: 60, [adjacent]: null }),
+        });
+        const card = fixture.field(effort).closest('form');
+        assert.ok(card);
+        assert.equal(fixture.field(adjacent).value, 'Keep adjacent draft');
+        assert.equal(fixture.field(adjacent).closest('[hidden]'), null);
+        fixture.edit(adjacent, '');
+        assert.ok(fixture.field(adjacent).closest('[hidden]'));
+        assert.equal(fixture.saves.length, 0);
+
+        const action = card.querySelector('button[type="submit"]');
+        assert.ok(action instanceof fixture.window.HTMLButtonElement);
+        const actionLabel = action.textContent?.trim();
+        action.click();
+        await waitFor(
+            () =>
+                fixture.saves.length === 1 &&
+                fixture.window.document
+                    .getElementById('screen')
+                    ?.getAttribute('aria-busy') === 'false'
+        );
+        const request = fixture.saves[0];
+        assert.equal(request.isComputeMode, true);
+        assert.equal(actionLabel, 'Save and Continue');
+        assert.deepEqual(request.formRecord, {
+            type: 'edit',
+            recordId,
+            tableId,
+            data: { [effort]: 60, [adjacent]: null },
+        });
+        assert.deepEqual(request.formFieldIdsWithUnsavedChanges, [adjacent]);
+
+        const acceptedCard = fixture.field(effort).closest('form');
+        assert.ok(acceptedCard);
+        assert.ok(fixture.field(adjacent).closest('[hidden]'));
+        const finalAction = acceptedCard.querySelector('button[type="submit"]');
+        assert.ok(finalAction instanceof fixture.window.HTMLButtonElement);
+        const finalLabel = finalAction.textContent?.trim();
+        finalAction.click();
+        await waitFor(() => fixture.saves.length === 2);
+        const final = fixture.saves[1];
+        assert.equal(final.isComputeMode, false);
+        assert.equal(finalLabel, 'Save');
+        assert.deepEqual(final.formRecord, request.formRecord);
+        assert.deepEqual(final.formFieldIdsWithUnsavedChanges, []);
+        assert.equal(fixture.loads(), 1);
+    });
+
+    it('settles scalar edits despite an unrendered linked filter and permits ordinary Save', async (test) => {
+        const loaded = form();
+        addUnrenderedLinkedFilter(loaded);
+        const unexpectedRoutes: Array<string | null> = [];
+        const fixture = await mount(test, loaded, {
+            mountFieldId: effort,
+            save: async () => saved(),
+            read: async (url) => {
+                unexpectedRoutes.push(url.searchParams.get('route'));
+                throw new Error('Unexpected linked Form transport.');
+            },
+        });
+        const { document } = fixture.window;
+        assert.equal(
+            document.querySelector(`[data-field-id="${parent}"]`),
+            null
+        );
+        edit(fixture);
+        await settled();
+        assert.equal(fixture.saves.length, 0);
+
+        fixture.button('Save and Continue').click();
+        await waitFor(
+            () =>
+                fixture.saves.length === 1 &&
+                document.getElementById('screen')?.getAttribute('aria-busy') ===
+                    'false'
+        );
+        const first = fixture.saves[0];
+        assert.equal(first.isComputeMode, true);
+        assert.deepEqual(first.formRecord, {
+            type: 'edit',
+            recordId,
+            tableId,
+            data: edited,
+        });
+        assert.deepEqual(
+            [...first.formFieldIdsWithUnsavedChanges].sort(),
+            [adjacent, effort].sort()
+        );
+        assert.equal(fixture.field(effort).value, '2:03:04');
+        assert.equal(fixture.field(adjacent).value, edited[adjacent]);
+
+        const finalAction = fixture
+            .field(effort)
+            .closest('form')
+            ?.querySelector('button[type="submit"]');
+        assert.ok(finalAction instanceof fixture.window.HTMLButtonElement);
+        const finalLabel = finalAction.textContent?.trim();
+        finalAction.click();
+        await waitFor(() => fixture.saves.length === 2);
+        const final = fixture.saves[1];
+        assert.equal(final.isComputeMode, false);
+        assert.equal(finalLabel, 'Save');
+        assert.deepEqual(final.formRecord, first.formRecord);
+        assert.deepEqual(final.formFieldIdsWithUnsavedChanges, []);
+        assert.equal(fixture.loads(), 1);
+        assert.deepEqual(unexpectedRoutes, []);
+    });
+
+    for (const { title, unrenderedLinkedFilter, conditionAppliesToSection } of [
+        {
+            title: 'keeps an unsatisfied conditional field dirty after Compute',
+            unrenderedLinkedFilter: false,
+            conditionAppliesToSection: false,
+        },
+        {
+            title: 'keeps an unsatisfied conditional field dirty with an unrendered linked filter',
+            unrenderedLinkedFilter: true,
+            conditionAppliesToSection: false,
+        },
+        {
+            title: 'keeps a dirty field in an unsatisfied section with an unrendered linked filter',
+            unrenderedLinkedFilter: true,
+            conditionAppliesToSection: true,
+        },
+    ]) {
+        it(title, async (test) => {
+            const loaded = form();
+            if (unrenderedLinkedFilter) addUnrenderedLinkedFilter(loaded);
+            const { payload } = loaded;
+            const adjacentSchema = payload.fieldIdsToSchemas[adjacent];
+            assert.ok(
+                adjacentSchema?.fieldType === AirtableFieldType.SINGLE_LINE_TEXT
+            );
+            const gate = 'fld_visibility_gate';
+            const gateSchema: typeof adjacentSchema = {
+                ...structuredClone(adjacentSchema),
+                airtableField: {
+                    ...adjacentSchema.airtableField,
+                    id: gate,
+                    name: 'Visibility gate',
+                },
+                miniExtConfig: { readOnly: true },
+            };
+            payload.fieldIdsToSchemas[gate] = gateSchema;
+            payload.fieldNamesToSchemas['Visibility gate'] = gateSchema;
+            payload.formRecord.data[gate] = 'hide';
+            payload.formFieldIdsWithUnsavedChanges = [adjacent];
+            const conditionalFields: RuntimeConditionsDefinition = {
+                logicalOperator: 'and',
+                conditions: [
+                    {
+                        id: 'show-adjacent',
+                        type: 'singleCondition',
+                        setting: {
+                            type: 'is',
+                            fieldType: 'singleLineText',
+                            idOrName: { type: 'id', id: gate },
+                            value: 'show',
+                        },
+                    },
+                ],
+            };
+            if (conditionAppliesToSection) {
+                payload.fieldIdsInForm.splice(
+                    payload.fieldIdsInForm.indexOf(adjacent),
+                    0,
+                    gate
+                );
+                gateSchema.miniExtConfig = {
+                    ...gateSchema.miniExtConfig,
+                    enableSectionHeader: true,
+                    headerSectionTitle: 'Conditional section',
+                    applyFieldConditionsToSection: true,
+                    conditionalFields,
+                };
+            } else {
+                payload.fieldIdsInForm.push(gate);
+                adjacentSchema.miniExtConfig = {
+                    ...adjacentSchema.miniExtConfig,
+                    conditionalFields,
+                };
+            }
+            const fixture = await mount(test, loaded, {
+                mountFieldId: effort,
+                save: async () => saved({ [effort]: 60, [gate]: 'hide' }),
+            });
+            assert.ok(fixture.field(adjacent).closest('[hidden]'));
+            assert.equal(fixture.saves.length, 0);
+
+            fixture.button('Save and Continue').click();
+            await waitFor(
+                () =>
+                    fixture.saves.length === 1 &&
+                    fixture.window.document
+                        .getElementById('screen')
+                        ?.getAttribute('aria-busy') === 'false'
+            );
+            assert.equal(fixture.saves[0].isComputeMode, true);
+            assert.deepEqual(fixture.saves[0].formFieldIdsWithUnsavedChanges, [
+                adjacent,
+            ]);
+            assert.ok(fixture.field(adjacent).closest('[hidden]'));
+
+            fixture.button('Save and Continue').click();
+            await waitFor(() => fixture.saves.length === 2);
+            assert.equal(fixture.saves[1].isComputeMode, true);
+            assert.deepEqual(fixture.saves[1].formFieldIdsWithUnsavedChanges, [
+                adjacent,
+            ]);
+            assert.equal(fixture.loads(), 1);
+        });
+    }
+
+    it('keeps a read-only value erased by Compute absent from the subsequent ordinary Save', async (test) => {
+        const loaded = form();
+        const adjacentSchema = loaded.payload.fieldIdsToSchemas[adjacent];
+        assert.ok(adjacentSchema);
+        adjacentSchema.miniExtConfig = { readOnly: true };
+        const fixture = await mount(test, loaded, {
+            mountFieldId: effort,
+            save: async () => saved({ [effort]: 7384 }),
+        });
+        assert.equal(fixture.field(adjacent).disabled, true);
+        assert.equal(fixture.field(adjacent).value, 'Keep adjacent draft');
+        fixture.edit(effort, '2:03:04');
+        fixture.button('Save and Continue').click();
+        await waitFor(
+            () =>
+                fixture.saves.length === 1 &&
+                fixture.window.document
+                    .getElementById('screen')
+                    ?.getAttribute('aria-busy') === 'false'
+        );
+        assert.equal(fixture.saves[0].isComputeMode, true);
+        assert.equal(fixture.field(effort).value, '2:03:04');
+        assert.equal(fixture.field(adjacent).value, '');
+        assert.equal(fixture.field(adjacent).disabled, true);
+        fixture.button('Save').click();
+        await waitFor(() => fixture.saves.length === 2);
+        const final = fixture.saves[1];
+        assert.equal(final.isComputeMode, false);
+        assert.deepEqual(final.formRecord.data, { [effort]: 7384 });
+        assert.deepEqual(final.formFieldIdsWithUnsavedChanges, []);
+        assert.equal(fixture.loads(), 1);
+    });
+
+    it('refuses Review for an all-read-only manual Compute root Edit without sending a request', async (test) => {
+        const loaded = form();
+        loaded.payload.publicFields.state.promptUserBeforeSubmission = true;
+        for (const schema of Object.values(loaded.payload.fieldIdsToSchemas))
+            schema.miniExtConfig = { readOnly: true };
+        const fixture = await mount(test, loaded, {
+            mountFieldId: effort,
+            save: async () => saved(),
+        });
+        const { window } = fixture;
+        const card = fixture.field(effort).closest('form');
+        assert.ok(card);
+        assert.equal(fixture.field(effort).disabled, true);
+        assert.equal(fixture.field(adjacent).disabled, true);
+        card.dispatchEvent(
+            new window.Event('submit', { bubbles: true, cancelable: true })
+        );
+        await settled();
+        assert.equal(
+            Boolean(window.document.querySelector('dialog[open]')),
+            false
+        );
+        assert.equal(fixture.saves.length, 0);
+        assert.equal(fixture.loads(), 1);
+    });
+
+    for (const [mismatch, identity] of [
+        ['record', { recordId: 'rec_unrelated' }],
+        [
+            'context',
+            { context: { type: 'modal', newTableIdsToLinkedTableStates: {} } },
+        ],
+    ] as const) {
+        it(`keeps the dirty Form and does not retry a Compute response for the wrong ${mismatch}`, async (test) => {
+            const fixture = await mount(test, form(), {
+                mountFieldId: effort,
+                save: async () =>
+                    saved(
+                        { [effort]: 99, [adjacent]: 'Mismatched response' },
+                        identity
+                    ),
+            });
+            const duration = fixture.field(effort);
+            const card = duration.closest('form');
+            assert.ok(card);
+            edit(fixture);
+            const action = fixture.button('Save and Continue', card);
+            action.click();
+            await waitFor(
+                () =>
+                    fixture.saves.length === 1 &&
+                    fixture.window.document
+                        .getElementById('screen')
+                        ?.getAttribute('aria-busy') === 'false'
+            );
+            assert.equal(fixture.saves[0].isComputeMode, true);
+            assert.equal(fixture.field(effort), duration);
+            assert.equal(duration.value, '2:03:04');
+            assert.equal(fixture.field(adjacent).value, edited[adjacent]);
+            assert.equal(fixture.button('Save and Continue', card), action);
+            assert.match(
+                fixture.window.document.getElementById('status')?.textContent ??
+                    '',
+                /reload/i
+            );
+            await settled();
+            assert.equal(fixture.saves.length, 1);
+            assert.equal(fixture.loads(), 1);
+        });
+    }
+
+    it('ignores a held Compute response after the visitor is replaced', async (test) => {
+        const held: { resolve?: (response: Response) => void } = {};
+        const fixture = await mount(test, form(), {
+            mountFieldId: effort,
+            save: async () =>
+                new Promise<Response>((resolve) => {
+                    held.resolve = resolve;
+                }),
+        });
+        edit(fixture);
+        fixture.button('Save and Continue').click();
+        await waitFor(() => fixture.saves.length === 1 && held.resolve != null);
+        const visitor = fixture.window.document.getElementById('visitor');
+        assert.ok(visitor instanceof fixture.window.HTMLSelectElement);
+        for (const identity of ['B', 'A']) {
+            visitor.value = identity;
+            visitor.dispatchEvent(
+                new fixture.window.Event('change', { bubbles: true })
+            );
+        }
+        await settled();
+        const previous = fixture.field(effort).value;
+        assert.equal(previous, '2:03:04');
+        assert.ok(held.resolve);
+        held.resolve(saved({ [effort]: 99, [adjacent]: 'Retired response' }));
+        await settled();
+        assert.equal(fixture.field(effort).value, previous);
+        assert.equal(fixture.field(adjacent).value, edited[adjacent]);
+        assert.equal(fixture.saves.length, 1);
+        assert.equal(fixture.loads(), 1);
+    });
+
+    it('keeps an otherwise identical Compute-disabled Edit on the ordinary Save path', async (test) => {
+        const fixture = await mount(test, form(false), {
+            mountFieldId: effort,
+            save: async () => saved(),
+        });
+        edit(fixture);
+        await settled();
+        assert.equal(fixture.saves.length, 0);
+        assert.equal(fixture.loads(), 1);
+        fixture.button('Save').click();
+        await waitFor(() => fixture.saves.length === 1);
+        assert.equal(fixture.saves[0].isComputeMode, false);
+        assert.deepEqual(fixture.saves[0].formRecord.data, edited);
+    });
+});
 
 describe('actual starter manual multipage navigation', () => {
     it('keeps mounted drafts through zero-I/O Back/Next and submits once on the final page', async (test) => {

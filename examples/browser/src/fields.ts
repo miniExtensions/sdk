@@ -1038,6 +1038,11 @@ const isCreatedBySchema = (schema: RuntimeFieldSchema): boolean =>
     schema.fieldType === AirtableFieldType.CREATED_BY &&
     schema.airtableField.config.type === AirtableFieldType.CREATED_BY;
 
+const isComputedLastModifiedBy = (schema: RuntimeFieldSchema): boolean =>
+    schema.fieldType === AirtableFieldType.LAST_MODIFIED_BY &&
+    schema.airtableField.config.type === AirtableFieldType.LAST_MODIFIED_BY &&
+    schema.airtableField.isComputed === true;
+
 const isComputedSyncSource = (schema: RuntimeFieldSchema): boolean =>
     schema.fieldType === AirtableFieldType.EXTERNAL_SYNC_SOURCE &&
     schema.airtableField.config.type ===
@@ -1097,6 +1102,9 @@ const createdByLabel = (value: AirtableValue | undefined): string => {
     const name = 'name' in value ? value.name : undefined;
     return typeof name === 'string' && name !== '' ? name : value.email;
 };
+
+const lastModifiedByLabel = (value: AirtableValue | undefined): string =>
+    isStoredCollaborator(value) ? value.name : '';
 
 const readOnlyAiText = (
     state: FormFieldSnapshot,
@@ -1682,7 +1690,16 @@ export function mountBoundFormField(
             },
         };
     }
-    if (directRootForm && existingRecord && isCreatedBySchema(schema)) {
+    const authorFieldType = schema.fieldType;
+    const lastModifiedBy =
+        authorFieldType === AirtableFieldType.LAST_MODIFIED_BY;
+    const isReadOnlyAuthor = lastModifiedBy
+        ? isComputedLastModifiedBy
+        : isCreatedBySchema;
+    if (directRootForm && existingRecord && isReadOnlyAuthor(schema)) {
+        const authorLabel = lastModifiedBy
+            ? lastModifiedByLabel
+            : createdByLabel;
         const node = element('div');
         const fieldId = schema.airtableField.id;
         const title = element('div', schema.airtableField.name);
@@ -1701,9 +1718,9 @@ export function mountBoundFormField(
                 state.readOnly &&
                 !state.canEdit &&
                 field?.fieldId === fieldId &&
-                field.fieldType === AirtableFieldType.CREATED_BY &&
+                field.fieldType === authorFieldType &&
                 field.schema.airtableField.id === fieldId &&
-                isCreatedBySchema(field.schema);
+                isReadOnlyAuthor(field.schema);
             node.hidden = !visible;
             node.inert = !visible;
             node.setAttribute('aria-busy', String(state.pending));
@@ -1712,7 +1729,7 @@ export function mountBoundFormField(
                 ? ''
                 : hasMaskedValuePolicy(field.schema.miniExtConfig)
                   ? '••••••••'
-                  : createdByLabel(state.value);
+                  : authorLabel(state.value);
             status.textContent = visible
                 ? fieldValidationText(state, false)
                 : '';
@@ -1721,7 +1738,8 @@ export function mountBoundFormField(
         return {
             node,
             editable: false,
-            read: () => null,
+            read: () =>
+                lastModifiedBy ? (binding.getSnapshot().value ?? null) : null,
             write: () => render(binding.getSnapshot()),
             canPresentValidationDetails: () => false,
             destroy() {

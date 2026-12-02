@@ -1304,6 +1304,209 @@ it('refreshes a read-only root Form creator without editing the neighboring draf
     assert.equal(listeners.size, 0);
 });
 
+it('shows only the current stored last modifier in the existing-record root Form', async (test) => {
+    const { window, mountBoundFormField } = await environment(test);
+    const id = 'fld_modifier';
+    const offered = {
+        id: 'usr_offered',
+        name: 'Offered actor',
+        email: 'offered@example.invalid',
+    };
+    const retired = {
+        id: 'usr_retired',
+        name: '<Stored retired actor>',
+        email: 'retired@example.invalid',
+    };
+    const schema = {
+        fieldType: 'lastModifiedBy',
+        airtableField: {
+            id,
+            name: 'Last modified by',
+            description: null,
+            isComputed: true,
+            isPrimaryField: false,
+            config: { type: 'lastModifiedBy', options: { choices: [offered] } },
+        },
+        miniExtConfig: {},
+    } satisfies RuntimeFieldSchema;
+    const loaded = loadedForm();
+    const title = loaded.payload.fieldIdsToSchemas.fld_title!;
+    loaded.payload.fieldIdsInForm = [id, 'fld_title'];
+    loaded.payload.fieldIdsToSchemas = { [id]: schema, fld_title: title };
+    loaded.payload.fieldNamesToSchemas = {
+        'Last modified by': schema,
+        Title: title,
+    };
+    loaded.payload.formFieldIdsWithUnsavedChanges = [];
+    loaded.payload.urlPrefilledFieldIds = [];
+    loaded.payload.formRecord = {
+        type: 'edit',
+        recordId: 'rec_modifier',
+        tableId: 'table_projects',
+        data: { [id]: retired, fld_title: 'Keep draft' },
+    };
+    const unexpected = () =>
+        assert.fail(
+            'The last modifier cannot be edited or dispatch transport.'
+        );
+    const owner = createFormFieldBindings({
+        client: createMiniExtensionsClient({
+            apiOrigin: 'https://sdk.example.test',
+            fetch: unexpected,
+        }),
+        loaded,
+        saveOptions: formSaveOptions(),
+        getScope: () => ({ ownerId: 'rec_modifier', revision: 0 }),
+    });
+    test.after(() => owner.destroy());
+    const bound = owner.field(id);
+    const initial = bound.getSnapshot();
+    const field = initial.field;
+    assert.ok(field);
+    const mount = (binding: FormFieldBinding, root = true, edit = true) =>
+        mountBoundFormField(
+            binding,
+            schema,
+            unexpected,
+            undefined,
+            unexpected,
+            unexpected,
+            root,
+            undefined,
+            'en',
+            edit
+        );
+
+    let state = initial;
+    const listeners = new Set<(value: FormFieldSnapshot) => void>();
+    const control = mount({
+        ...bound,
+        getSnapshot: () => state,
+        setValue: unexpected,
+        subscribe(listener) {
+            listeners.add(listener);
+            listener(state);
+            return () => listeners.delete(listener);
+        },
+    });
+    test.after(() => control.destroy());
+    const note = mountBoundFormField(owner.field('fld_title'), title, () => {});
+    test.after(() => note.destroy());
+    window.document.body.append(control.node, note.node);
+    const answer = (control.node as HTMLDivElement).querySelector(
+        'p[data-field-id]'
+    );
+    assert.ok(answer);
+    assert.equal(answer.textContent, retired.name);
+    assert.equal(
+        control.node.firstElementChild?.textContent,
+        'Last modified by'
+    );
+    assert.equal(control.editable, false);
+    assert.deepEqual(control.read(), retired);
+    assert.equal(
+        control.node.querySelector(
+            'input, textarea, select, button, a, [tabindex], [contenteditable]'
+        ) === null,
+        true
+    );
+    assert.equal(control.node.outerHTML.includes(retired.email), false);
+    assert.equal(control.node.outerHTML.includes(retired.id), false);
+    assert.equal(answer.children.length, 0);
+
+    assert.ok(note.plainTextInput);
+    note.plainTextInput.value = 'Edited adjacent draft';
+    note.plainTextInput.dispatchEvent(new window.Event('input'));
+    const expectedDraft = {
+        data: { [id]: retired, fld_title: 'Edited adjacent draft' },
+        dirtyFieldIds: ['fld_title'],
+    };
+    const publish = (patch: Partial<FormFieldSnapshot>, text: string) => {
+        state = Object.defineProperties(
+            { ...initial },
+            Object.getOwnPropertyDescriptors(patch)
+        );
+        for (const listener of listeners) listener(state);
+        assert.equal(answer.textContent, text);
+        assert.equal(note.plainTextInput.value, 'Edited adjacent draft');
+        assert.deepEqual(owner.controller.getState().draft, expectedDraft);
+    };
+    publish({ value: offered }, offered.name);
+    publish({ value: { ...retired, name: '' } }, '');
+    publish(
+        { value: { ...retired, name: 42 } as unknown as AirtableValue },
+        ''
+    );
+    const concealed = {
+        get value(): AirtableValue {
+            return assert.fail('A concealed modifier was read.');
+        },
+    };
+    for (const mask of ['obscurePassword', 'maskPasswordOnLoginScreen'])
+        publish(
+            {
+                field: {
+                    ...field,
+                    schema: { ...schema, miniExtConfig: { [mask]: true } },
+                },
+                get value() {
+                    return concealed.value;
+                },
+            },
+            '••••••••'
+        );
+    publish(
+        {
+            visibility: { type: 'hidden', diagnostics: [] },
+            get value() {
+                return concealed.value;
+            },
+        },
+        ''
+    );
+    assert.equal(control.node.hidden, true);
+    assert.equal(control.node.inert, true);
+    publish(
+        {
+            field: { ...field, fieldId: 'fld_other' },
+            get value() {
+                return concealed.value;
+            },
+        },
+        ''
+    );
+    publish(
+        {
+            retired: true,
+            get value() {
+                return concealed.value;
+            },
+        },
+        ''
+    );
+    assert.equal(control.node.hidden, true);
+    assert.equal(control.node.inert, true);
+    control.destroy();
+    assert.equal(listeners.size, 0);
+
+    for (const [root, edit] of [
+        [false, true],
+        [true, false],
+    ]) {
+        const other = mount(bound, root, edit);
+        assert.equal(
+            other.node.querySelector('p[data-field-id]') === null,
+            true
+        );
+        assert.equal(
+            other.node.querySelector('textarea')?.value,
+            JSON.stringify(retired, null, 2)
+        );
+        other.destroy();
+    }
+    assert.deepEqual(owner.controller.getState().draft, expectedDraft);
+});
+
 it('removes one native collaborator through the current root Form binding', async (test) => {
     const { window, mountBoundFormField } = await environment(test);
     const id = 'fld_people';

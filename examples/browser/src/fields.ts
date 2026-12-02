@@ -24,6 +24,7 @@ import {
     isDateInputTimeZone,
     isNumberInputCompatible,
     parseNumberInputCompatibility,
+    isLocalizedNumericInputValid,
     projectLookupValues,
     removeCollaboratorSelection,
     type SelectFieldAvailability,
@@ -1974,6 +1975,207 @@ function mountCheckboxButton(
     };
 }
 
+const rootNumberOptions = (schema: RuntimeFieldSchema) => {
+    const { airtableField, fieldType, miniExtConfig } = schema;
+    if (
+        fieldType !== AirtableFieldType.NUMBER ||
+        airtableField.config.type !== AirtableFieldType.NUMBER ||
+        airtableField.isComputed !== false ||
+        hasMaskedValuePolicy(miniExtConfig) ||
+        (miniExtConfig != null &&
+            'readOnly' in miniExtConfig &&
+            miniExtConfig.readOnly === true)
+    )
+        return null;
+    const numberSeparator =
+        miniExtConfig != null && 'numberSeparator' in miniExtConfig
+            ? miniExtConfig.numberSeparator
+            : undefined;
+    const allowNegativeNumbers =
+        miniExtConfig != null && 'allowNegativeNumbers' in miniExtConfig
+            ? miniExtConfig.allowNegativeNumbers
+            : undefined;
+    const grouped =
+        miniExtConfig != null &&
+        'showThousandsSeparator' in miniExtConfig &&
+        miniExtConfig.showThousandsSeparator === true;
+    if (numberSeparator == null && !grouped && allowNegativeNumbers == null)
+        return null;
+    return {
+        airtableField: { id: airtableField.id, config: airtableField.config },
+        miniExtFieldConfig: { numberSeparator, allowNegativeNumbers },
+        grouped,
+    };
+};
+
+const boundRootNumberOptions = (state: FormFieldSnapshot, fieldId: string) => {
+    const field = state.field;
+    return !state.retired &&
+        !state.readOnly &&
+        state.revision !== null &&
+        field?.fieldId === fieldId &&
+        field.fieldType === AirtableFieldType.NUMBER &&
+        field.schema.airtableField.id === fieldId
+        ? rootNumberOptions(field.schema)
+        : null;
+};
+
+function mountRootNumber(
+    binding: FormFieldBinding,
+    fieldId: string,
+    changed: () => void,
+    beforeChange?: () => void
+): FieldControl {
+    const node = element('div');
+    const input = element('input');
+    const title = element('span');
+    const label = labeled('', input);
+    label.prepend(title);
+    const status = element('p', '', 'field-hint');
+    status.setAttribute('role', 'status');
+    input.type = 'text';
+    input.inputMode = 'decimal';
+    input.dataset.fieldId = fieldId;
+    node.append(label, status);
+
+    const invalidMessage = 'Enter a valid finite number.';
+    let destroyed = false;
+    let invalidDraft = false;
+    let lastInput = '';
+    let displayedValue: AirtableValue | undefined;
+    let displayedFormat: string | undefined;
+    const render = (formatDisplay = false) => {
+        if (destroyed) return;
+        const state = binding.getSnapshot();
+        const visible = !state.retired && state.visibility.type === 'visible';
+        const options = visible ? boundRootNumberOptions(state, fieldId) : null;
+        const format = options === null ? undefined : JSON.stringify(options);
+        input.disabled = options === null || !state.canEdit;
+        node.hidden = !visible;
+        node.inert = input.disabled;
+        node.setAttribute('aria-busy', String(state.pending));
+        title.textContent = state.field?.title ?? '';
+        if (
+            displayedFormat !== format ||
+            !Object.is(displayedValue, state.value)
+        ) {
+            displayedFormat = format;
+            displayedValue = state.value;
+            invalidDraft = false;
+            formatDisplay = true;
+        }
+        if (formatDisplay && !invalidDraft) {
+            const text =
+                options !== null &&
+                typeof state.value === 'number' &&
+                Number.isFinite(state.value)
+                    ? formatNumberInputCompatibility(
+                          state.value,
+                          options.airtableField.config,
+                          options.miniExtFieldConfig.numberSeparator,
+                          options.grouped &&
+                              input.ownerDocument.activeElement !== input
+                      )
+                    : '';
+            if (input.value !== text) input.value = text;
+            lastInput = text;
+        }
+        input.setAttribute(
+            'aria-invalid',
+            String(invalidDraft && !input.disabled)
+        );
+        status.textContent =
+            invalidDraft && !input.disabled
+                ? invalidMessage
+                : fieldValidationText(state);
+    };
+    const visibleInput = () =>
+        input.isConnected && input.closest('[hidden]') === null;
+    const edit = () => {
+        const draft = input.value;
+        if (destroyed || !visibleInput() || draft === lastInput) return;
+        const state = binding.getSnapshot();
+        const options = boundRootNumberOptions(state, fieldId);
+        if (
+            !state.canEdit ||
+            state.visibility.type !== 'visible' ||
+            options === null
+        ) {
+            render(true);
+            return;
+        }
+        // Review inerts the inputs. Invalidate its capture before deciding
+        // whether this edit is allowed to reach the binding.
+        beforeChange?.();
+        if (destroyed) return;
+        const current = binding.getSnapshot();
+        if (
+            !visibleInput() ||
+            !current.canEdit ||
+            current.visibility.type !== 'visible' ||
+            current.revision !== state.revision ||
+            !Object.is(current.value, state.value) ||
+            JSON.stringify(boundRootNumberOptions(current, fieldId)) !==
+                JSON.stringify(options)
+        ) {
+            render(true);
+            return;
+        }
+        const invalid =
+            draft === '-' || !isLocalizedNumericInputValid(draft, options);
+        if (!invalid && input.closest('[inert]') !== null) {
+            input.value = lastInput;
+            return;
+        }
+        const repaired = invalidDraft && !invalid;
+        invalidDraft = invalid;
+        lastInput = draft;
+        if (input.value !== draft) input.value = draft;
+        if (invalidDraft) {
+            render();
+            return;
+        }
+        const next = parseNumberInputCompatibility(
+            draft,
+            options.airtableField.config
+        );
+        if (!repaired && Object.is(state.value ?? null, next)) {
+            render();
+            return;
+        }
+        // The owner publishes synchronously. A canonical echo must retain the raw text and caret.
+        displayedValue = next;
+        const result = binding.setValue(next);
+        if (result.accepted) changed();
+        render(!result.accepted);
+    };
+    const formatForFocus = () => render(true);
+    input.addEventListener('input', edit);
+    input.addEventListener('focus', formatForFocus);
+    input.addEventListener('blur', formatForFocus);
+    const stop = binding.subscribe(() => render());
+    render(true);
+    return {
+        node,
+        editable: true,
+        invalidInput: () => (invalidDraft && !input.disabled ? input : null),
+        read() {
+            if (invalidDraft && !input.disabled)
+                throw new Error(invalidMessage);
+            return binding.getSnapshot().value ?? null;
+        },
+        write: () => render(),
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            input.removeEventListener('input', edit);
+            input.removeEventListener('focus', formatForFocus);
+            input.removeEventListener('blur', formatForFocus);
+        },
+    };
+}
+
 const rootPercentOptions = (schema: RuntimeFieldSchema) => {
     const { airtableField, fieldType, miniExtConfig } = schema;
     if (
@@ -2657,6 +2859,18 @@ export function mountBoundFormField(
         boundRootPercentOptions(initial, schema.airtableField.id) !== null
     )
         return mountRootPercent(
+            binding,
+            schema.airtableField.id,
+            changed,
+            beforeChange
+        );
+    if (
+        directRootForm &&
+        initial.scalar?.kind === 'number' &&
+        rootNumberOptions(schema) !== null &&
+        boundRootNumberOptions(initial, schema.airtableField.id) !== null
+    )
+        return mountRootNumber(
             binding,
             schema.airtableField.id,
             changed,

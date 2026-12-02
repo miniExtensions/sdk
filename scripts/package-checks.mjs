@@ -10,6 +10,7 @@ import {
     realpathSync,
 } from 'node:fs';
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { isAbsolute, join, relative, resolve, sep, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
@@ -476,5 +477,67 @@ export async function assertBrowserInputs(metafile, consumerRoot) {
     assert(
         sdkInputs > 0,
         'Browser build did not bundle the installed SDK dist'
+    );
+}
+
+/** Check the independently loadable starter and its installed Rich Text assets. */
+export async function assertBrowserRichTextAssets(main, editor, consumerRoot) {
+    await assertBrowserInputs(editor, consumerRoot);
+    const inputs = (metadata) =>
+        Object.keys(metadata.inputs).map((path) => path.replaceAll('\\', '/'));
+    const entryFor = (metadata, asset) =>
+        Object.entries(metadata.outputs).find(([path]) =>
+            path.replaceAll('\\', '/').endsWith('/' + asset)
+        )?.[1].entryPoint;
+
+    assert.equal(entryFor(main, 'main.js'), 'src/main.ts');
+    assert.equal(
+        entryFor(editor, 'rich-text-editor.js'),
+        'src/richTextEditor.ts'
+    );
+    const isReact = (path) =>
+        /(?:^|\/)node_modules\/(?:react|react-dom)\//.test(path);
+    assert(
+        !inputs(main).some(
+            (path) => isReact(path) || path === 'src/richTextEditor.ts'
+        ),
+        'The main browser bundle must stay independent of the lazy React editor'
+    );
+    assert(
+        inputs(editor).includes(
+            'node_modules/@miniextensions/sdk/dist/esm/react/RichTextField.js'
+        ) && inputs(editor).some(isReact),
+        'The lazy editor must bundle the installed SDK editor and React'
+    );
+
+    assert(
+        Object.values(editor.outputs).every((output) =>
+            output.imports.every((entry) => !entry.external)
+        ),
+        'The lazy editor must not require external runtime modules'
+    );
+    const consumer = await realpath(consumerRoot);
+    const require = createRequire(join(consumer, 'package.json'));
+    for (const name of ['react', 'react-dom']) {
+        const manifest = require.resolve(name + '/package.json');
+        assert(
+            isWithin(join(consumer, 'node_modules'), await realpath(manifest))
+        );
+        assert.equal(
+            JSON.parse(await readFile(manifest, 'utf8')).version,
+            '18.3.1'
+        );
+    }
+    const publicCss = require.resolve(
+        '@miniextensions/sdk/react/rich-text.css'
+    );
+    assert.equal(
+        publicCss,
+        join(consumer, sdkPath, 'dist/esm/react/rich-text.css')
+    );
+    assert.deepEqual(
+        await readFile(join(consumer, '.generated/rich-text-editor.css')),
+        await readFile(publicCss),
+        'The built editor CSS must be the exact installed public stylesheet'
     );
 }

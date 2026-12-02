@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { after, before, describe, it, type TestContext } from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Window } from 'happy-dom';
 import type {
     FormLoadedResult,
@@ -16,12 +16,15 @@ const root = resolve(process.cwd());
 const compiler = createOwnedCompiler();
 const tableId = 'tbl_success_redirect';
 const recordId = 'rec_same_completion';
-let directory: string;
+let directory: string | undefined;
 let moduleRevision = 0;
 
 before(async () => {
-    // The Node HTML sanitizer lazily resolves its parser from this bundle.
-    directory = await mkdtemp(join(root, 'dist/test/sdk-browser-completion-'));
+    // Keep the bundle beside the emitted test so its lazy parser can resolve
+    // checkout dependencies in both ordinary and coverage builds.
+    directory = await mkdtemp(
+        fileURLToPath(new URL('./sdk-browser-completion-', import.meta.url))
+    );
     await compiler.build({
         entryPoints: [join(root, 'examples/browser/src/main.ts')],
         alias: {
@@ -41,6 +44,7 @@ before(async () => {
 });
 
 after(async () => {
+    if (directory == null) return;
     assert.ok(compiler.canCleanup());
     await rm(directory, { recursive: true, force: true });
 });
@@ -197,6 +201,7 @@ const mount = async (
         }
         await window.happyDOM.close();
     });
+    assert.ok(directory);
     await import(
         pathToFileURL(join(directory, 'main.mjs')).href +
             '?completion=' +

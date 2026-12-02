@@ -6,7 +6,10 @@ import { dirname, join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { checkedKit } from './check-portal-view-loss-ci.mjs';
 import { portalRecipeFixtures } from './portal-recipe-checks.mjs';
-import { checkStarterGridPhone } from './starter-grid-phone-browser-checks.mjs';
+import {
+    checkStarterGridEmail,
+    checkStarterGridPhone,
+} from './starter-grid-contact-browser-checks.mjs';
 
 const env = process.env;
 const [proofPath, outputPath] = process.argv.slice(2);
@@ -442,6 +445,7 @@ const report = {
     cases: [],
 };
 const phoneReport = { ...report, cases: [] };
+const emailReport = { ...report, cases: [] };
 const browser = await chromium.launch({
     executablePath: env.SDK_NATIVE_CHROMIUM,
     headless: true,
@@ -451,12 +455,18 @@ const browser = await chromium.launch({
 try {
     report.chromium = browser.version();
     phoneReport.chromium = report.chromium;
+    emailReport.chromium = report.chromium;
     for (const example of cases)
         report.cases.push(await exercise(browser, example));
     await checkStarterGridPhone(
         browser,
         { origin, api, assets },
         phoneReport.cases
+    );
+    await checkStarterGridEmail(
+        browser,
+        { origin, api, assets },
+        emailReport.cases
     );
 } finally {
     await browser.close();
@@ -472,10 +482,19 @@ try {
         JSON.stringify(phoneReport, null, 2) + '\n',
         { flag: 'wx' }
     );
+    emailReport.browserClosed = report.browserClosed;
+    writeFileSync(
+        join(output, 'email-result.json'),
+        JSON.stringify(emailReport, null, 2) + '\n',
+        { flag: 'wx' }
+    );
 }
 console.log(
     `Installed physical Portal Grid Button: ${report.cases.length} Chromium cases passed.`
 );
 console.log(
     `Installed read-only Portal Grid Phone: ${phoneReport.cases.length} Chromium cases passed.`
+);
+console.log(
+    `Installed read-only Portal Grid Email: ${emailReport.cases.length} Chromium cases passed.`
 );

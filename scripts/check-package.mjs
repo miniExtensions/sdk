@@ -498,6 +498,7 @@ import {
     checkBrowserEditHideEmptyExample,
 } from './form-visibility-recipe-checks.mjs';
 import { checkBrowserPortalExample } from './browser-portal-example-checks.mjs';
+import { checkBrowserGridRichTextExample } from './browser-grid-rich-text-example-checks.mjs';
 import { checkBrowserSelectExample } from './browser-select-example-checks.mjs';
 import { checkSectionProjectionRecipe } from './section-projection-recipe-checks.mjs';
 import { checkFormPageReviewRecipe } from './form-page-review-recipe-checks.mjs';
@@ -4864,6 +4865,15 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
             );
         }
         if (example === 'browser') {
+            const gridRichTextStarter = await checkBrowserGridRichTextExample({
+                generatedDirectory: join(directory, '.generated'),
+                happyDomModulePath: require.resolve('happy-dom'),
+            });
+            assert.equal(gridRichTextStarter.length, 6);
+            console.log(
+                'Installed browser starter Grid Rich Text:',
+                JSON.stringify(gridRichTextStarter)
+            );
             const lookupStarter = await checkBrowserPlainTextLookupExample({
                 generatedDirectory: join(directory, '.generated'),
                 happyDomModulePath: require.resolve('happy-dom'),

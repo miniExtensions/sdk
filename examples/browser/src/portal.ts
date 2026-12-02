@@ -24,7 +24,11 @@ import {
     type RuntimeFieldSchema,
     type SaveFormInput,
 } from '@miniextensions/sdk';
-import { getValidFormUrlHref } from '@miniextensions/sdk/forms';
+import {
+    getValidFormUrlHref,
+    type FormFieldBinding,
+    type FormFieldSnapshot,
+} from '@miniextensions/sdk/forms';
 import {
     createPortalCollection,
     createPortalCellBinding,
@@ -114,6 +118,55 @@ type DetailField = {
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value != null && !Array.isArray(value);
+
+function gridRichTextBinding(binding: FormFieldBinding, stored: string | null) {
+    // The native Markdown serializer escapes these characters in plain text.
+    const fromMarkdown = (markdown: string) =>
+        markdown
+            .replace(/\r\n?/g, '\n')
+            .replace(
+                /\\([`*\\~[\]])|^\\([:#\-+])|^(\d+)\\\./gm,
+                (_escape, character, marker, digits) =>
+                    character ?? marker ?? digits + '.'
+            );
+    // The provider adds a paragraph terminator to the stored value.
+    const originalText = fromMarkdown(stored ?? '').replace(/\n$/, '');
+    let draftText = originalText;
+    const unchanged = () => draftText === originalText;
+    const textareaSnapshot = (snapshot: FormFieldSnapshot) => ({
+        ...snapshot,
+        value:
+            snapshot.value === stored && unchanged()
+                ? originalText
+                : typeof snapshot.value === 'string'
+                  ? fromMarkdown(snapshot.value)
+                  : snapshot.value,
+    });
+    const editorBinding: FormFieldBinding = {
+        ...binding,
+        getSnapshot: () => textareaSnapshot(binding.getSnapshot()),
+        subscribe: (listener) =>
+            binding.subscribe((snapshot) =>
+                listener(textareaSnapshot(snapshot))
+            ),
+        setValue(value) {
+            if (value !== null && typeof value !== 'string')
+                return binding.setValue(value);
+            const text = value ?? '';
+            const markdown =
+                text === originalText
+                    ? stored
+                    : (value
+                          ?.replace(/[`*\\~[\]]/g, '\\$&')
+                          .replace(/^[:#\-+]/gm, '\\$&')
+                          .replace(/^(\d+)\./gm, '$1\\.') ?? null);
+            const result = binding.setValue(markdown);
+            if (result.accepted) draftText = text;
+            return result;
+        },
+    };
+    return { binding: editorBinding, unchanged };
+}
 
 const websiteOpenLabels = {
     en: 'Open link',
@@ -1519,7 +1572,18 @@ export const createPortalView = (options: {
                 loadVersion: owner.revision,
             },
         });
-        const control = mountBoundFormField(cell.binding, cellSchema, () => {});
+        const richTextEditor =
+            recordField.config.type === AirtableFieldType.RICH_TEXT &&
+            recordField.isComputed === false &&
+            (typeof value === 'string' || value == null) &&
+            cell.binding.getSnapshot().canEdit
+                ? gridRichTextBinding(cell.binding, value ?? null)
+                : null;
+        const control = mountBoundFormField(
+            richTextEditor?.binding ?? cell.binding,
+            cellSchema,
+            () => {}
+        );
         cellOwner = cell;
         editorControl = control;
         form.append(element('h3', `Edit ${recordField.name}`), control.node);
@@ -1724,6 +1788,16 @@ export const createPortalView = (options: {
                             'Reload the Portal before saving another cell.'
                         );
                     signal.throwIfAborted();
+                    // The same stored bytes can also represent an intentional
+                    // textarea newline after its provider terminator was removed.
+                    if (
+                        richTextEditor?.unchanged() &&
+                        cell.binding.getSnapshot().canEdit
+                    ) {
+                        closeEditor();
+                        status('No changes to save.');
+                        return;
+                    }
                     const result = await cell.save({
                         signal,
                         dispatched: () => {

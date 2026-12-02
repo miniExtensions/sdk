@@ -246,8 +246,10 @@ const nextValidationCopy = {
 
 const pageValidationControl = (node: HTMLElement, fieldId: string) =>
     Array.from(
-        node.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-            'input[data-field-id]:not([type="hidden"]),textarea[data-field-id]'
+        node.querySelectorAll<
+            HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+        >(
+            'input[data-field-id]:not([type="hidden"]),textarea[data-field-id],select[data-field-id]'
         )
     ).find((control) => control.dataset.fieldId === fieldId);
 
@@ -3530,7 +3532,7 @@ const renderForm = (page: FormLoadedResult): void => {
                 target?.isConnected &&
                 card.contains(target) &&
                 !target.disabled &&
-                !target.readOnly &&
+                !('readOnly' in target && target.readOnly) &&
                 !target.closest(undisclosedControl)
             )
                 return target;

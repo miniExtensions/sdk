@@ -784,6 +784,96 @@ describe('actual starter manual multipage navigation', () => {
         assert.deepEqual(unexpected, []);
     });
 
+    it('focuses and scrolls the current required Single Select dropdown from the Next summary', async (test) => {
+        const form = navigationForm();
+        form.payload.fieldIdsToSchemas.fld_choice = {
+            fieldType: 'singleSelect',
+            airtableField: {
+                id: 'fld_choice',
+                name: 'Priority',
+                description: null,
+                isComputed: false,
+                isPrimaryField: false,
+                config: {
+                    type: 'singleSelect',
+                    options: {
+                        choices: [{ id: 'sel_priority', name: 'Priority one' }],
+                    },
+                },
+            },
+            miniExtConfig: { required: true },
+        };
+        form.payload.fieldIdsInForm.splice(1, 0, 'fld_choice');
+        form.payload.formRecord.data.fld_choice = null;
+
+        const unexpected: string[] = [];
+        const fixture = await mount(test, form, {
+            read: async (url) => {
+                unexpected.push(url.searchParams.get('route') ?? url.pathname);
+                throw Error('Unexpected dropdown validation transport');
+            },
+        });
+        const { window } = fixture;
+        const { document } = window;
+        const dropdown = document.querySelector(
+            'select[data-field-id="fld_choice"]'
+        );
+        assert.ok(dropdown instanceof window.HTMLSelectElement);
+        assert.equal(dropdown.value, '');
+        let scrolls = 0;
+        let edits = 0;
+        dropdown.scrollIntoView = () => {
+            scrolls++;
+        };
+        dropdown.addEventListener('input', () => edits++);
+        dropdown.addEventListener('change', () => edits++);
+        fixture.button('Next').click();
+        await settled();
+        const link = document.querySelector(
+            '[aria-label="Form pages"] [role="alert"] a[href]'
+        );
+        assert.ok(link instanceof window.HTMLAnchorElement);
+        assert.equal(link.textContent, 'Priority');
+        const activate = () => {
+            link.focus();
+            assert.ok(document.activeElement === link);
+            assert.equal(
+                link.dispatchEvent(
+                    new window.MouseEvent('click', {
+                        bubbles: true,
+                        cancelable: true,
+                    })
+                ),
+                false
+            );
+        };
+        activate();
+        assert.ok(document.activeElement === dropdown);
+        assert.equal(scrolls, 1);
+
+        dropdown.disabled = true;
+        activate();
+        assert.ok(document.activeElement === link);
+        assert.equal(scrolls, 1);
+        dropdown.disabled = false;
+        const parent = dropdown.parentNode;
+        const sibling = dropdown.nextSibling;
+        assert.ok(parent);
+        dropdown.remove();
+        activate();
+        assert.ok(document.activeElement === link);
+        assert.equal(scrolls, 1);
+        parent.insertBefore(dropdown, sibling);
+
+        assert.equal(dropdown.value, '');
+        assert.equal(edits, 0);
+        assert.equal(fixture.field('fld_title').value, 'First answer');
+        assert.ok(fixture.field('fld_details').closest('[hidden]'));
+        assert.equal(fixture.loads(), 1);
+        assert.deepEqual(fixture.saves, []);
+        assert.deepEqual(unexpected, []);
+    });
+
     it('skips a conditionally hidden page while preserving its native answer in final Save', async (test) => {
         const form = navigationForm();
         const details = form.payload.fieldIdsToSchemas.fld_details;

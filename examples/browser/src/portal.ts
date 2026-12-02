@@ -834,6 +834,124 @@ export type PortalFormOpener = {
     };
 };
 
+const gridColumnLabel = (column: DetailField): string =>
+    column.title ?? column.airtableField.name ?? column.fieldId;
+
+const hasGridPrimary = (
+    fields: readonly RuntimeAirtableField[],
+    details: readonly RuntimeLinkedRecordDetailField[] | undefined,
+    configuredPrimary: string | null | undefined
+): boolean => {
+    const matches = fields.filter(
+        (field) =>
+            isObject(field) &&
+            (configuredPrimary != null
+                ? field.id === configuredPrimary
+                : field.isPrimaryField === true)
+    );
+    const id = matches.length === 1 ? matches[0]?.id : undefined;
+    if (typeof id !== 'string' || id === '') return false;
+    // A schema-only primary is valid. Count all overrides, even hidden ones.
+    return (
+        (details?.filter((detail) => isObject(detail) && detail.fieldId === id)
+            .length ?? 0) <= 1
+    );
+};
+
+const storedGridColumns = (key: string): Set<string> => {
+    try {
+        const raw = document.defaultView?.localStorage.getItem(key);
+        const value: unknown = raw == null ? null : JSON.parse(raw);
+        if (Array.isArray(value))
+            return new Set(value.filter((id) => typeof id === 'string'));
+    } catch {
+        // Storage can be unavailable or contain an invalid preference.
+    }
+    return new Set();
+};
+
+const saveGridColumns = (key: string, hidden: ReadonlySet<string>): void => {
+    try {
+        document.defaultView?.localStorage.setItem(
+            key,
+            JSON.stringify([...hidden])
+        );
+    } catch {
+        // The open Portal can still use its in-memory preference.
+    }
+};
+
+const mountGridColumnChooser = (
+    actions: HTMLElement,
+    columns: readonly DetailField[],
+    hidden: ReadonlySet<string>,
+    ownsGrid: () => boolean,
+    toggle: (fieldId: string) => void
+) => {
+    const label = 'Hide Columns';
+    const dialog = element('dialog');
+    dialog.setAttribute('aria-label', label);
+    let retired = false;
+    const isCurrent = () =>
+        !retired &&
+        opener.parentElement === actions &&
+        opener.isConnected &&
+        ownsGrid();
+    const opener = button(label, () => {
+        if (!isCurrent() || dialog.open) return;
+        opener.focus();
+        if (!isCurrent()) return;
+        dialog.showModal();
+        if (isCurrent()) switches[0]?.focus();
+    });
+    opener.setAttribute('aria-haspopup', 'dialog');
+    const close = () => {
+        if (!isCurrent() || !dialog.open) return;
+        dialog.close();
+        if (isCurrent()) opener.focus();
+    };
+    dialog.addEventListener('cancel', (event) => {
+        event.preventDefault();
+        close();
+    });
+    const list = element('ul');
+    const switches = columns.map((column) => {
+        const fieldId = column.fieldId;
+        const title =
+            gridColumnLabel(column).trim() ||
+            column.airtableField.name?.trim() ||
+            fieldId;
+        const reflect = () => {
+            const shown = !hidden.has(fieldId);
+            choice.setAttribute('aria-checked', String(shown));
+            choice.textContent = `${title} · ${shown ? 'Shown' : 'Hidden'}`;
+        };
+        const choice = button('', () => {
+            if (!isCurrent() || !dialog.open) return;
+            toggle(fieldId);
+            reflect();
+        });
+        choice.setAttribute('role', 'switch');
+        choice.setAttribute('aria-label', title);
+        reflect();
+        const item = element('li');
+        item.append(choice);
+        list.append(item);
+        return choice;
+    });
+    dialog.append(element('h2', label), list, button('Close', close));
+    actions.append(opener, dialog);
+    return {
+        isCurrent,
+        destroy() {
+            retired = true;
+            // A retired dialog cannot restore focus to its old opener.
+            opener.remove();
+            dialog.remove();
+        },
+    };
+};
+
 export const createPortalView = (options: {
     page: PortalLoadedResult;
     client: MiniExtensionsClient;
@@ -1001,6 +1119,20 @@ export const createPortalView = (options: {
     let sortEditor: PortalSortEditor | null = null;
     let filterEditor: PortalFilterEditor | null = null;
     let cleanupRequired = false;
+    let columnChooser: ReturnType<typeof mountGridColumnChooser> | null = null;
+    const hiddenColumnsByView = new Map<string, Set<string>>();
+    const hiddenGridColumns = (key: string): Set<string> => {
+        const cached = hiddenColumnsByView.get(key);
+        if (cached !== undefined) return cached;
+        const persisted = storedGridColumns(key);
+        hiddenColumnsByView.set(key, persisted);
+        return persisted;
+    };
+    const retireColumnChooser = (): void => {
+        const previous = columnChooser;
+        columnChooser = null;
+        previous?.destroy();
+    };
     let criteria: PortalCollectionCriteria = structuredClone(
         options.initialCriteria ?? {
             selectedCustomViewId: '',
@@ -1046,6 +1178,7 @@ export const createPortalView = (options: {
         revokeRecordLinks();
         next.disabled = true;
         create.disabled = true;
+        retireColumnChooser();
         retireCriteriaEditors();
         clearCleanup();
         previous?.destroy();
@@ -1150,12 +1283,14 @@ export const createPortalView = (options: {
             ? viewSelect.value === ''
             : available.views.some((view) => view.id === viewSelect.value);
     };
-    const titleFieldId = (): string | null => {
+    const configuredTitleField = () => {
         const view = selectedView()?.config;
-        const configured =
-            view?.viewBehavior === 'custom'
-                ? view.customPrimaryField
-                : config()?.customPrimaryField;
+        return view?.viewBehavior === 'custom'
+            ? view.customPrimaryField
+            : config()?.customPrimaryField;
+    };
+    const titleFieldId = (): string | null => {
+        const configured = configuredTitleField();
         return typeof configured === 'string' ? configured : null;
     };
     // Custom views replace these layout settings, including omitted values.
@@ -2264,6 +2399,8 @@ export const createPortalView = (options: {
         fieldId: string;
     }): (() => void) | undefined => {
         let resumeRating: (() => void) | undefined;
+        if (columnChooser != null && !columnChooser.isCurrent())
+            retireColumnChooser();
         rowOpeners = new Map();
         const openers = new Map<string, PortalFormOpener>();
         revokeRecordLinks();
@@ -2291,20 +2428,6 @@ export const createPortalView = (options: {
             linkedTableId,
             data.tableIdsToLinkedTableStates
         );
-        const table = element('table');
-        const head = element('tr');
-        for (const column of columns)
-            head.append(
-                element(
-                    'th',
-                    column.title ?? column.airtableField.name ?? column.fieldId
-                )
-            );
-        head.append(element('th', 'Actions'));
-        const thead = element('thead');
-        thead.append(head);
-        table.append(thead);
-        const tbody = element('tbody');
         const view = selectedView();
         const allowEditing = view?.config?.disableEditingForCustomView !== true;
         const layout = layoutSetting('layout') ?? 'grid';
@@ -2312,6 +2435,43 @@ export const createPortalView = (options: {
         const allowGridInlineEditing =
             allowEditing && layoutSetting('disableInlineEdit') !== true;
         const isReadOnlyGrid = isGrid && !allowGridInlineEditing;
+        const makerAllowsHiding =
+            view?.config?.viewBehavior === 'custom'
+                ? view.config.showHideFieldsButton
+                : config()?.showHideFieldsButton;
+        const configuredPrimary = configuredTitleField();
+        const canHide = (column: DetailField): boolean =>
+            column.fieldId !== configuredPrimary &&
+            column.airtableField.isPrimaryField !== true;
+        const switchableColumns = isReadOnlyGrid ? columns.filter(canHide) : [];
+        const preferenceKey =
+            'mx-starter-grid-columns:' +
+            JSON.stringify([
+                page.payload.baseId,
+                page.extensionId,
+                fieldSelect.value,
+                viewSelect.value,
+            ]);
+        const hidden =
+            switchableColumns.length > 0
+                ? hiddenGridColumns(preferenceKey)
+                : undefined;
+        const shownColumns =
+            hidden === undefined
+                ? columns
+                : columns.filter(
+                      (column) =>
+                          !canHide(column) || !hidden.has(column.fieldId)
+                  );
+        const table = element('table');
+        const head = element('tr');
+        for (const column of shownColumns)
+            head.append(element('th', gridColumnLabel(column)));
+        head.append(element('th', 'Actions'));
+        const thead = element('thead');
+        thead.append(head);
+        table.append(thead);
+        const tbody = element('tbody');
         const renderedData = data;
         const renderedOwner = dataScope == null ? null : { ...dataScope };
         const renderedFieldId = fieldSelect.value;
@@ -2371,7 +2531,7 @@ export const createPortalView = (options: {
                     owner.revision === renderedOwner.revision
                 );
             };
-            for (const column of columns) {
+            for (const column of shownColumns) {
                 const recordField = column.airtableField;
                 const canInlineEdit =
                     isGrid &&
@@ -3027,6 +3187,26 @@ export const createPortalView = (options: {
         // Publish the detached table only while the whole render is still owned.
         if (!summaryIsCurrent()) return;
         rowOpeners = openers;
+        if (
+            columnChooser === null &&
+            makerAllowsHiding === true &&
+            hidden !== undefined &&
+            !readRequired &&
+            !needsRefresh &&
+            hasGridPrimary(state.airtableFields, rawDetails, configuredPrimary)
+        )
+            columnChooser = mountGridColumnChooser(
+                actions,
+                switchableColumns,
+                hidden,
+                () => summaryIsCurrent(false) && !readRequired && !needsRefresh,
+                (fieldId) => {
+                    if (hidden.has(fieldId)) hidden.delete(fieldId);
+                    else hidden.add(fieldId);
+                    saveGridColumns(preferenceKey, hidden);
+                    renderRecords();
+                }
+            );
         results.append(
             element(
                 'p',
@@ -3105,6 +3285,7 @@ export const createPortalView = (options: {
             async ({ signal, current }) => {
                 if (!current() || !selectionAvailable()) return;
                 signal.throwIfAborted();
+                retireColumnChooser();
                 retireCriteriaEditors();
                 if (!more) {
                     // Fresh first read creates a new immutable collection with owned criteria.

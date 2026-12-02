@@ -759,6 +759,14 @@
     ],
     "newOwnedFiles": [
         {
+            "path": "sdk-headless.js",
+            "sha256": "a5f7139ffb562da7452768af520e258bbdbe172341c4a2eed8ac844bd0a9772c"
+        },
+        {
+            "path": "sdk-headless.d.ts",
+            "sha256": "2d824349a1968539574eddedc033782747672874089d964b38f848d1078dc958"
+        },
+        {
             "path": "THIRD_PARTY_NOTICES.md",
             "sha256": "86f8320d8f6d30e426ee65f3c0bb5ac1e5f2c922bbdff7f628fcf254f6e39e7c"
         },
@@ -783,6 +791,48 @@
         "react"
     ],
     "runtimeEdges": [
+        {
+            "from": "vendor/phone-number-input/sdk-headless.js",
+            "specifier": "./packages/libphonenumber-js/core/index.cjs",
+            "target": "vendor/phone-number-input/packages/libphonenumber-js/core/index.cjs",
+            "line": 3,
+            "external": false
+        },
+        {
+            "from": "vendor/phone-number-input/sdk-headless.js",
+            "specifier": "./packages/libphonenumber-js/metadata.min.json",
+            "target": "vendor/phone-number-input/packages/libphonenumber-js/metadata.min.json",
+            "line": 4,
+            "external": false
+        },
+        {
+            "from": "vendor/phone-number-input/sdk-headless.js",
+            "specifier": "./packages/react-phone-number-input/locale/en.json",
+            "target": "vendor/phone-number-input/packages/react-phone-number-input/locale/en.json",
+            "line": 5,
+            "external": false
+        },
+        {
+            "from": "vendor/phone-number-input/sdk-headless.js",
+            "specifier": "./packages/react-phone-number-input/commonjs/helpers/phoneInputHelpers.js",
+            "target": "vendor/phone-number-input/packages/react-phone-number-input/commonjs/helpers/phoneInputHelpers.js",
+            "line": 6,
+            "external": false
+        },
+        {
+            "from": "vendor/phone-number-input/sdk-headless.js",
+            "specifier": "./packages/react-phone-number-input/commonjs/helpers/parsePhoneNumberCharacter.js",
+            "target": "vendor/phone-number-input/packages/react-phone-number-input/commonjs/helpers/parsePhoneNumberCharacter.js",
+            "line": 8,
+            "external": false
+        },
+        {
+            "from": "vendor/phone-number-input/sdk-headless.js",
+            "specifier": "./packages/input-format/commonjs/inputControl.js",
+            "target": "vendor/phone-number-input/packages/input-format/commonjs/inputControl.js",
+            "line": 9,
+            "external": false
+        },
         {
             "from": "vendor/phone-number-input/packages/country-flag-icons/unicode/index.cjs",
             "specifier": "../commonjs/unicode.js",

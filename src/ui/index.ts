@@ -273,6 +273,8 @@ export type {
     NumberInputSeparator,
 } from './numberInputCompatibility.js';
 
+export { createPhoneCountryEditor } from '../../vendor/phone-number-input/sdk-headless.js';
+
 export {
     isDateInputRange,
     getDateInputPickerValue,

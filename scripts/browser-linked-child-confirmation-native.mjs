@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { cpSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { build } from 'esbuild';
+import { createArchiveMemberReader } from './package-checks.mjs';
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const privateFailure = 'Synthetic private presentation detail';
@@ -61,12 +62,111 @@ export function assertChildSaveRouting(input, mode) {
     }
 }
 
+const phoneRoot = 'vendor/phone-number-input/';
+const phoneEntry = `${phoneRoot}sdk-headless.js`;
+const isPhonePath = (path) =>
+    typeof path === 'string' &&
+    path.startsWith(phoneRoot) &&
+    !path.endsWith('/') &&
+    !path.includes('\\') &&
+    posix.normalize(path) === path;
+
+function archivedPhoneClosure(readMember) {
+    const manifest = JSON.parse(
+        readMember(`package/dist/${phoneRoot}ADAPTATIONS.json`).toString('utf8')
+    );
+    assert.equal(manifest.schemaVersion, 2, 'Invalid archived Phone manifest');
+    assert(
+        Array.isArray(manifest.runtimeEdges),
+        'Missing archived Phone edges'
+    );
+    const edges = new Map();
+    for (const edge of manifest.runtimeEdges) {
+        if (
+            edge?.external !== false ||
+            !isPhonePath(edge.from) ||
+            !isPhonePath(edge.target)
+        )
+            continue;
+        const targets = edges.get(edge.from) ?? [];
+        targets.push(edge.target);
+        edges.set(edge.from, targets);
+    }
+    const reachable = new Set([phoneEntry]);
+    for (const member of reachable)
+        for (const target of edges.get(member) ?? []) reachable.add(target);
+    return reachable;
+}
+
+export function assertStarterConfirmationSDKInputs({
+    app,
+    installed,
+    inputs,
+    archivePath,
+    archiveSha256,
+}) {
+    const appRoot = realpathSync(app);
+    const installedRoot = realpathSync(installed);
+    let readMember;
+    let phoneClosure;
+    for (const input of inputs) {
+        try {
+            const file = resolve(appRoot, input);
+            const actual = realpathSync(file);
+            const member = relative(installedRoot, actual);
+            assert(
+                member &&
+                    !isAbsolute(member) &&
+                    member !== '..' &&
+                    !member.startsWith(`..${sep}`),
+                'resolves outside installed SDK root'
+            );
+            const resolvedMember = member.split(sep).join('/');
+            const declaredMember = relative(installedRoot, file)
+                .split(sep)
+                .join('/');
+            if (
+                declaredMember.startsWith('dist/esm/') &&
+                resolvedMember.startsWith('dist/esm/')
+            )
+                continue;
+
+            assert(
+                resolvedMember.startsWith(`dist/${phoneRoot}`),
+                'must resolve to dist/esm or the private Phone closure'
+            );
+            assert.equal(file, actual, 'private Phone input was redirected');
+            readMember ??= createArchiveMemberReader({
+                archivePath,
+                expectedSha256: archiveSha256,
+            });
+            phoneClosure ??= archivedPhoneClosure(readMember);
+            assert(
+                phoneClosure.has(resolvedMember.slice('dist/'.length)),
+                'not reachable from sdk-headless.js'
+            );
+            assert(
+                readFileSync(actual).equals(
+                    readMember(`package/${resolvedMember}`)
+                ),
+                'differs from admitted archive member'
+            );
+        } catch (error) {
+            throw new Error(`Starter SDK input ${input}: ${error.message}`, {
+                cause: error,
+            });
+        }
+    }
+}
+
 /** Build the unmodified, copied installed starter without launching a browser. */
 export async function prepareStarterConfirmationProof({
     consumer,
     output,
     root,
     reactHost = false,
+    archivePath,
+    archiveSha256,
 }) {
     const installed = realpathSync(
         join(consumer, 'node_modules/@miniextensions/sdk')
@@ -113,6 +213,8 @@ await import('./src/main.ts');
         platform: 'browser',
         format: 'esm',
         target: 'es2022',
+        // Keep installed paths in the metafile so a realpath escape is visible.
+        preserveSymlinks: true,
         write: false,
         outfile: join(output, 'starter-confirmation.js'),
         metafile: true,
@@ -121,16 +223,13 @@ await import('./src/main.ts');
         name.includes('/@miniextensions/sdk/')
     );
     assert(sdkInputs.length > 0);
-    for (const input of sdkInputs) {
-        assert(input.includes('/dist/esm/'));
-        const member = relative(installed, realpathSync(resolve(app, input)));
-        assert(
-            member &&
-                !isAbsolute(member) &&
-                member !== '..' &&
-                !member.startsWith(`..${sep}`)
-        );
-    }
+    assertStarterConfirmationSDKInputs({
+        app,
+        installed,
+        inputs: sdkInputs,
+        archivePath,
+        archiveSha256,
+    });
     for (const name of Object.keys(sourceHashes))
         assert(
             Object.keys(bundled.metafile.inputs).some((input) =>
@@ -688,12 +787,16 @@ export async function checkStarterConfirmationRecovery({
     onlyClose = false,
     onlySelectedEditDialog = false,
     reactVersion,
+    archivePath,
+    archiveSha256,
 }) {
     const prepared = await prepareStarterConfirmationProof({
         consumer,
         output,
         root,
         reactHost: reactVersion != null,
+        archivePath,
+        archiveSha256,
     });
     const report = {
         scope: 'Copied installed starter; synthetic responses only, not hosted acceptance',

@@ -11,6 +11,7 @@ import {
 } from '@miniextensions/sdk';
 import {
     createSelectControl,
+    createPhoneCountryEditor,
     mountSelectControl,
     type SelectControl,
     type SelectionModel,
@@ -2170,6 +2171,190 @@ function mountRootPercent(
     };
 }
 
+const countryPhoneOptions = (schema: RuntimeFieldSchema) => {
+    const { fieldType, airtableField, miniExtConfig: config } = schema;
+    if (
+        fieldType !== AirtableFieldType.PHONE_NUMBER ||
+        airtableField.config.type !== AirtableFieldType.PHONE_NUMBER ||
+        airtableField.isComputed !== false ||
+        config == null ||
+        !('showCountryCodes' in config) ||
+        config.showCountryCodes !== true ||
+        ('readOnly' in config && config.readOnly === true) ||
+        hasMaskedValuePolicy(config)
+    )
+        return null;
+    return {
+        country:
+            'defaultCountryCode' in config &&
+            typeof config.defaultCountryCode === 'string'
+                ? config.defaultCountryCode
+                : undefined,
+        placeholder:
+            'placeholderText' in config &&
+            typeof config.placeholderText === 'string'
+                ? config.placeholderText
+                : undefined,
+    };
+};
+
+let nextCountryPhoneId = 0;
+
+function mountCountryPhone(
+    binding: FormFieldBinding,
+    fieldId: string,
+    changed: () => void,
+    beforeChange?: () => void
+): FieldControl {
+    const node = element('div', '', 'starter-country-phone');
+    const title = element('label');
+    const controls = element('div', '', 'starter-country-phone-controls');
+    const country = element('select');
+    country.setAttribute('aria-label', 'Country');
+    const input = element('input');
+    input.type = 'tel';
+    input.autocomplete = 'tel';
+    input.dataset.fieldId = fieldId;
+    input.id = `mx-starter-country-phone-${++nextCountryPhoneId}`;
+    title.htmlFor = input.id;
+    const status = element('p', '', 'field-hint');
+    status.setAttribute('role', 'status');
+    controls.append(country, input);
+    node.append(title, controls, status);
+
+    type Editor = ReturnType<typeof createPhoneCountryEditor>;
+    let editor: Editor | undefined;
+    let displayedValue: AirtableValue | undefined;
+    let defaultCountry: string | undefined;
+    let populated = false;
+    let destroyed = false;
+    let active = false;
+    let activityRevision = 0;
+    const current = (snapshot: FormFieldSnapshot) => {
+        const field = snapshot.field;
+        return !destroyed &&
+            !snapshot.retired &&
+            !snapshot.readOnly &&
+            snapshot.visibility.type === 'visible' &&
+            field?.fieldId === fieldId &&
+            field.fieldType === AirtableFieldType.PHONE_NUMBER &&
+            field.schema.airtableField.id === fieldId
+            ? countryPhoneOptions(field.schema)
+            : null;
+    };
+    const render = (state: FormFieldSnapshot) => {
+        const options = current(state);
+        node.hidden = options === null;
+        const disabled = options === null || !active || !state.canEdit;
+        node.inert = country.disabled = input.disabled = disabled;
+        node.setAttribute('aria-busy', String(state.pending));
+        title.textContent = options ? (state.field?.title ?? '') : '';
+        status.textContent = options ? fieldValidationText(state) : '';
+        if (options?.placeholder === undefined)
+            input.removeAttribute('placeholder');
+        else input.placeholder = options.placeholder;
+        if (!options) {
+            editor = undefined;
+            input.value = country.value = '';
+            return;
+        }
+        if (
+            !editor ||
+            !Object.is(displayedValue, state.value) ||
+            defaultCountry !== options.country
+        ) {
+            displayedValue = state.value;
+            defaultCountry = options.country;
+            editor = createPhoneCountryEditor(
+                typeof state.value === 'string' ? state.value : null,
+                defaultCountry
+            );
+        }
+        if (!populated) {
+            country.replaceChildren(
+                ...editor.countries.map(({ label, value }) => {
+                    const option = element('option', label);
+                    option.value = value;
+                    return option;
+                })
+            );
+            populated = true;
+        }
+        const view = editor.getSnapshot();
+        if (country.value !== view.country) country.value = view.country;
+        if (input.value !== view.text) input.value = view.text;
+    };
+    const canWrite = (state: FormFieldSnapshot) =>
+        active &&
+        node.isConnected &&
+        node.closest('[hidden], [inert]') === null &&
+        state.canEdit &&
+        current(state) !== null;
+    const edit = (apply: (editor: Editor) => void) => {
+        const state = binding.getSnapshot();
+        if (!editor || !canWrite(state)) return;
+        const currentEditor = editor;
+        apply(currentEditor);
+        const next = currentEditor.getSnapshot().value;
+        if (!Object.is(state.value ?? null, next)) {
+            const revision = activityRevision;
+            beforeChange?.();
+            const latest = binding.getSnapshot();
+            if (
+                revision !== activityRevision ||
+                editor !== currentEditor ||
+                !canWrite(latest) ||
+                latest.revision !== state.revision ||
+                !Object.is(latest.value, state.value) ||
+                current(latest)?.country !== current(state)?.country
+            ) {
+                editor = undefined;
+                render(latest);
+                return;
+            }
+            displayedValue = next;
+            if (binding.setValue(next).accepted) changed();
+            else editor = undefined;
+        }
+        render(binding.getSnapshot());
+    };
+    const editInput = () => edit((currentEditor) => currentEditor.input(input));
+    const editKey = (event: KeyboardEvent) => {
+        if (event.key === 'Backspace' || event.key === 'Delete')
+            edit((currentEditor) => currentEditor.keyDown(input, event));
+    };
+    const selectCountry = () => {
+        edit((currentEditor) => currentEditor.selectCountry(country.value));
+        if (canWrite(binding.getSnapshot())) input.focus();
+    };
+    input.addEventListener('input', editInput);
+    input.addEventListener('keydown', editKey);
+    country.addEventListener('change', selectCountry);
+    const stop = binding.subscribe(render);
+    render(binding.getSnapshot());
+    return {
+        node,
+        editable: true,
+        read: () => binding.getSnapshot().value ?? null,
+        write: () => render(binding.getSnapshot()),
+        setActive(next) {
+            if (active === next) return;
+            active = next;
+            activityRevision++;
+            render(binding.getSnapshot());
+        },
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            input.removeEventListener('input', editInput);
+            input.removeEventListener('keydown', editKey);
+            country.removeEventListener('change', selectCountry);
+            render(binding.getSnapshot());
+        },
+    };
+}
+
 /** Stock renderer for a caller-owned binding; unmount leaves draft/model ownership intact. */
 export function mountBoundFormField(
     binding: FormFieldBinding,
@@ -2453,6 +2638,18 @@ export function mountBoundFormField(
             },
         };
     }
+    if (
+        directRootForm &&
+        !existingRecord &&
+        !initial.readOnly &&
+        countryPhoneOptions(schema) !== null
+    )
+        return mountCountryPhone(
+            binding,
+            schema.airtableField.id,
+            changed,
+            beforeChange
+        );
     if (
         directRootForm &&
         !initial.readOnly &&

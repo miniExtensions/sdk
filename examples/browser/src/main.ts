@@ -29,6 +29,7 @@ import {
 } from '@miniextensions/sdk/auth';
 import {
     composeFormFieldVisibility,
+    sanitizeQuillHTML,
     createFormFieldBindings,
     createFormPageOwner,
     FormPageError,
@@ -708,7 +709,34 @@ const renderLogin = (page: LoginPageResult): void => {
         visitors[activeVisitor] === visitor &&
         visitor.revision === revision &&
         visitor.screen === page;
-    card.append(element('h2', 'Visitor login'));
+    const publicFields = page.payload.publicFields;
+    const copy =
+        publicFields.type === 'form' && visitor.verification == null
+            ? publicFields.state
+            : null;
+    const heading =
+        copy?.enableLoginPageTitle === true &&
+        typeof copy.loginPageTitle === 'string' &&
+        copy.loginPageTitle.trim()
+            ? copy.loginPageTitle
+            : 'Visitor login';
+    card.append(element('h2', heading));
+    if (
+        copy?.enableLoginPageSubtitle === true &&
+        typeof copy.loginPageSubtitle === 'string' &&
+        copy.loginPageSubtitle.trim()
+    ) {
+        const html = sanitizeQuillHTML(copy.loginPageSubtitle);
+        if (html !== '') {
+            const instructions = element(
+                'div',
+                undefined,
+                'starter-form-login-instructions'
+            );
+            instructions.innerHTML = html;
+            card.append(instructions);
+        }
+    }
     const controls = new Map<string, HTMLInputElement>();
     const fields = element('div', undefined, 'fields');
     for (const name of page.payload.loginFieldNames) {
@@ -729,7 +757,13 @@ const renderLogin = (page: LoginPageResult): void => {
     }
     card.append(fields);
     const actions = element('div', undefined, 'actions');
-    const submit = element('button', 'Log in and use session');
+    const submitLabel =
+        copy?.enableLoginPageCustomSubmitButtonLabel === true &&
+        typeof copy.loginPageSubmitButtonLabel === 'string' &&
+        copy.loginPageSubmitButtonLabel.trim()
+            ? copy.loginPageSubmitButtonLabel
+            : 'Log in and use session';
+    const submit = element('button', submitLabel);
     submit.type = 'submit';
     actions.append(submit);
     const credentials = () =>

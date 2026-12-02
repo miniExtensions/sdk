@@ -506,6 +506,287 @@ describe('starter read-only Barcode presentation', () => {
     }
 });
 
+it('renders only current plain Created Time without changing the bound timestamp', async (test) => {
+    const { mountBoundFormField } = await environment(test);
+    const id = 'fld_created';
+    const timestamp = '2024-02-03T12:13:00.000Z';
+    const nextTimestamp = '2025-04-16T12:13:00.000Z';
+    const dateFormat = { name: 'friendly', format: 'LL' } as const;
+    const schema = {
+        fieldType: 'createdTime',
+        airtableField: {
+            id,
+            name: 'Created',
+            description: null,
+            isPrimaryField: false,
+            isComputed: true,
+            config: {
+                type: 'createdTime',
+                options: {
+                    result: {
+                        type: 'date',
+                        options: { dateFormat },
+                    },
+                },
+            },
+        },
+        miniExtConfig: {},
+    } satisfies RuntimeFieldSchema;
+    const loaded = loadedForm();
+    loaded.payload.fieldIdsInForm = [id];
+    loaded.payload.fieldIdsToSchemas[id] = schema;
+    loaded.payload.fieldNamesToSchemas.Created = schema;
+    loaded.payload.formRecord = {
+        type: 'edit',
+        recordId: 'rec_created',
+        tableId: 'table_projects',
+        data: { [id]: timestamp },
+    };
+    const unexpected = () => assert.fail('Readonly Created Time cannot write.');
+    const owner = createFormFieldBindings({
+        client: createMiniExtensionsClient({
+            apiOrigin: 'https://sdk.example.test',
+            fetch: unexpected,
+        }),
+        loaded,
+        saveOptions: formSaveOptions(),
+        getScope: () => ({ ownerId: 'rec_created', revision: 0 }),
+    });
+    test.after(() => owner.destroy());
+    const bound = owner.field(id);
+    const initial = bound.getSnapshot();
+    const field = initial.field;
+    assert.ok(field);
+    const draft = owner.controller.getState().draft;
+    assert.equal(draft?.data[id], timestamp);
+    let snapshot = initial;
+    const listeners = new Set<(state: FormFieldSnapshot) => void>();
+    const binding: FormFieldBinding = {
+        ...bound,
+        getSnapshot: () => snapshot,
+        setValue: unexpected,
+        subscribe(listener) {
+            listener(snapshot);
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+        },
+    };
+    const mount = (mountedSchema: RuntimeFieldSchema = schema) =>
+        mountBoundFormField(
+            binding,
+            mountedSchema,
+            unexpected,
+            undefined,
+            unexpected,
+            unexpected,
+            true,
+            undefined,
+            'en',
+            true
+        );
+    const control = mount();
+    test.after(() => control.destroy());
+    const answer = control.node.querySelector('[role="group"]');
+    assert.ok(answer);
+    assert.equal(control.editable, false);
+    assert.equal(control.read(), timestamp);
+    assert.equal(answer.getAttribute('aria-label'), 'Created');
+    assert.equal(answer.textContent, 'February 3, 2024');
+    assert.equal(
+        control.node.querySelector('input,textarea,button,a,[tabindex]'),
+        null
+    );
+    const publish = (patch: Partial<FormFieldSnapshot>) => {
+        snapshot = Object.defineProperties(
+            { ...initial },
+            Object.getOwnPropertyDescriptors(patch)
+        );
+        for (const listener of listeners) listener(snapshot);
+        assert.equal(snapshot.revision, initial.revision);
+        assert.deepEqual(owner.controller.getState().draft, draft);
+    };
+    const timeFormat = { name: '24hour', format: 'HH:mm' } as const;
+    const validDateTime = {
+        type: 'dateTime',
+        options: { dateFormat, timeFormat, timeZone: 'utc' },
+    };
+    const incomplete = [
+        ['missing date format', { type: 'date', options: {} }],
+        [
+            'malformed date format',
+            {
+                type: 'date',
+                options: { dateFormat: { ...dateFormat, format: 42 } },
+            },
+        ],
+        [
+            'missing time format',
+            {
+                type: 'dateTime',
+                options: { dateFormat, timeZone: 'utc' },
+            },
+        ],
+        [
+            'missing zone',
+            { type: 'dateTime', options: { dateFormat, timeFormat } },
+        ],
+        [
+            'unknown zone',
+            {
+                type: 'dateTime',
+                options: { dateFormat, timeFormat, timeZone: 'Unknown/Zone' },
+            },
+        ],
+    ] as const;
+    const withResult = (result: unknown) =>
+        ({
+            ...schema,
+            airtableField: {
+                ...schema.airtableField,
+                config: { type: 'createdTime', options: { result } },
+            },
+        }) as RuntimeFieldSchema;
+    await test.test(
+        'incomplete metadata at mount leaves a named blank value',
+        () => {
+            for (const [label, result] of incomplete) {
+                const incompleteSchema = withResult(result);
+                snapshot = {
+                    ...initial,
+                    field: { ...field, schema: incompleteSchema },
+                };
+                const mounted = mount(incompleteSchema);
+                try {
+                    const passive =
+                        mounted.node.querySelector('[role="group"]');
+                    assert.ok(passive, label);
+                    assert.equal(
+                        passive.getAttribute('aria-label'),
+                        'Created',
+                        label
+                    );
+                    assert.equal(passive.textContent, '', label);
+                    assert.equal(
+                        mounted.node.querySelector('input,textarea'),
+                        null,
+                        label
+                    );
+                    assert.equal(mounted.read(), timestamp, label);
+                } finally {
+                    mounted.destroy();
+                    snapshot = initial;
+                }
+            }
+        }
+    );
+    await test.test(
+        'an incomplete same-revision update clears the old text and preserves the new timestamp',
+        () => {
+            for (const [label, result] of incomplete) {
+                const dateTime = result.type === 'dateTime';
+                const readySchema = dateTime
+                    ? withResult(validDateTime)
+                    : schema;
+                const readyField = { ...field, schema: readySchema };
+                const timeSuffix = dateTime ? ' 12:13' : '';
+                publish({ field: readyField });
+                assert.equal(
+                    answer.textContent,
+                    `February 3, 2024${timeSuffix}`,
+                    label
+                );
+                const incompleteField = {
+                    ...field,
+                    schema: withResult(result),
+                };
+                assert.doesNotThrow(
+                    () =>
+                        publish({
+                            field: incompleteField,
+                            value: nextTimestamp,
+                        }),
+                    label
+                );
+                assert.equal(answer.textContent, '', label);
+                assert.equal(control.read(), nextTimestamp, label);
+                publish({
+                    field: {
+                        ...incompleteField,
+                        schema: {
+                            ...incompleteField.schema,
+                            miniExtConfig: { obscurePassword: true },
+                        } as RuntimeFieldSchema,
+                    },
+                    get value() {
+                        return assert.fail(
+                            'Masked timestamps must not be read.'
+                        );
+                    },
+                });
+                assert.equal(answer.textContent, '••••••••', label);
+                publish({ field: readyField, value: nextTimestamp });
+                assert.equal(
+                    answer.textContent,
+                    `April 16, 2025${timeSuffix}`,
+                    label
+                );
+            }
+        }
+    );
+    publish({ value: nextTimestamp, pending: true });
+    assert.equal(answer.textContent, 'April 16, 2025');
+    assert.equal(control.node.getAttribute('aria-busy'), 'true');
+    control.write(timestamp);
+    assert.equal(answer.textContent, 'April 16, 2025');
+    const publishConcealed = (patch: Partial<FormFieldSnapshot>) =>
+        publish(
+            Object.defineProperty(patch, 'value', {
+                get: () =>
+                    assert.fail('Concealed timestamps must not be read.'),
+            })
+        );
+    for (const flag of ['obscurePassword', 'maskPasswordOnLoginScreen']) {
+        publishConcealed({
+            field: {
+                ...field,
+                schema: { ...schema, miniExtConfig: { [flag]: true } },
+            },
+            error: 'Private field detail',
+        });
+        assert.equal(answer.textContent, '••••••••');
+        assert.equal(
+            control.node.querySelector('[role="status"]')?.textContent,
+            'This field needs attention before saving.'
+        );
+    }
+    for (const patch of [
+        { visibility: { type: 'hidden', diagnostics: [] } },
+        { field: { ...field, fieldId: 'fld_replacement' } },
+        {
+            field: {
+                ...field,
+                schema: {
+                    ...schema,
+                    airtableField: { ...schema.airtableField, id: 'fld_other' },
+                },
+            },
+        },
+        { retired: true },
+    ] satisfies Partial<FormFieldSnapshot>[]) {
+        publish({});
+        assert.equal(answer.textContent, 'February 3, 2024');
+        publishConcealed(patch);
+        assert.equal(control.node.hidden, true);
+        assert.equal(control.node.inert, true);
+        assert.equal(answer.textContent, '');
+        assert.equal(answer.hasAttribute('aria-label'), false);
+    }
+    publish({});
+    control.destroy();
+    assert.equal(answer.textContent, '');
+    assert.equal(listeners.size, 0);
+});
+
 describe('starter readonly plain-text Lookup', () => {
     const id = 'fld_lookup';
     const lookup = {

@@ -141,6 +141,15 @@ label {
     overflow-wrap: anywhere;
     user-select: text;
 }
+.starter-readonly-created-time > div {
+    font-size: 14px;
+    font-weight: 600;
+    margin-bottom: 6px;
+}
+.starter-readonly-created-time > [role='group'] {
+    margin: 0;
+    font-size: 14px;
+}
 input,
 select,
 textarea,

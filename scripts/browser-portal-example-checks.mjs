@@ -243,6 +243,53 @@ async function checkResponsiveReadOnlyGrid(mount) {
         'rec_excluded',
         'Unreturned record decoy'
     );
+    const listSelector = 'ul[data-portal-record-list]';
+    const ids = ['rec_b', 'rec_a'];
+    const assertList = (root, hideCaptions = false) => {
+        const quantityCaption = hideCaptions ? '' : 'Quantity';
+        assert.equal(root.querySelectorAll(listSelector).length, 1);
+        const list = root.querySelector(listSelector);
+        const items = [...list.children];
+        assert(items.every((item) => item.localName === 'li'));
+        assert.deepEqual(
+            items.map((item) => item.dataset.recordId),
+            ids
+        );
+        assert.deepEqual(
+            items.map((item) => {
+                const quantity = item.querySelector(
+                    'dl > [data-field-id="fld_quantity"]'
+                );
+                const unlabeled = item.querySelector(
+                    'dl > [data-field-id="fld_no_caption"]'
+                );
+                return [
+                    item.querySelector(
+                        'p[data-portal-record-title][data-field-id="fld_title"]'
+                    )?.textContent,
+                    quantity?.querySelector('dt')?.textContent,
+                    quantity?.querySelector('dt')?.hidden,
+                    quantity?.querySelector('dd')?.textContent,
+                    unlabeled?.querySelector('dt')?.hidden,
+                    unlabeled?.querySelector('dd')?.textContent,
+                ];
+            }),
+            [
+                [
+                    'Accepted B',
+                    quantityCaption,
+                    hideCaptions,
+                    'Accepted detail B',
+                    true,
+                    'Unlabelled value',
+                ],
+                ['Accepted A', quantityCaption, hideCaptions, '', true, ''],
+            ]
+        );
+        assert.doesNotMatch(list.textContent, /decoy|Hidden detail/);
+        assert.deepEqual(rowIds(root), []);
+        assert.equal(buttons(root, 'Hide Columns').length, 0);
+    };
     const nextReply = deferred();
     const pages = [first, nextReply.promise, page([])];
     const h = await mount({
@@ -252,53 +299,11 @@ async function checkResponsiveReadOnlyGrid(mount) {
     try {
         const root = h.view.node;
         const next = button(root, 'Next page');
-        const listSelector = 'ul[data-portal-record-list]';
         const resize = (width) =>
             h.window.happyDOM.setViewport({ width, height: 780 });
-        const ids = ['rec_b', 'rec_a'];
-        const assertList = () => {
-            assert.equal(root.querySelectorAll(listSelector).length, 1);
-            const list = root.querySelector(listSelector);
-            const items = [...list.children];
-            assert(items.every((item) => item.localName === 'li'));
-            assert.deepEqual(
-                items.map((item) => item.dataset.recordId),
-                ids
-            );
-            assert.deepEqual(
-                items.map((item) => [
-                    item.querySelector(
-                        'p[data-portal-record-title][data-field-id="fld_title"]'
-                    )?.textContent,
-                    item.querySelector('dl > [data-field-id="fld_quantity"] dt')
-                        ?.textContent,
-                    item.querySelector('dl > [data-field-id="fld_quantity"] dd')
-                        ?.textContent,
-                    item.querySelector(
-                        'dl > [data-field-id="fld_no_caption"] dt'
-                    )?.hidden,
-                    item.querySelector(
-                        'dl > [data-field-id="fld_no_caption"] dd'
-                    )?.textContent,
-                ]),
-                [
-                    [
-                        'Accepted B',
-                        'Quantity',
-                        'Accepted detail B',
-                        true,
-                        'Unlabelled value',
-                    ],
-                    ['Accepted A', 'Quantity', '', true, ''],
-                ]
-            );
-            assert.doesNotMatch(list.textContent, /decoy|Hidden detail/);
-            assert.deepEqual(rowIds(root), []);
-            assert.equal(buttons(root, 'Hide Columns').length, 0);
-        };
         resize(639);
         await h.click('Load records');
-        assertList();
+        assertList(root);
         resize(640);
         await waitFor(() => rowIds(root).length === 2);
         assert.deepEqual(rowIds(root), ids);
@@ -323,7 +328,7 @@ async function checkResponsiveReadOnlyGrid(mount) {
         await waitFor(() => h.calls.length === 2);
         resize(639);
         await waitFor(() => root.querySelector(listSelector) != null);
-        assertList();
+        assertList(root);
         assert.equal(next.disabled, true);
         assert.equal(root.querySelector(portalEmptyNotice), null);
         nextReply.resolve({
@@ -332,7 +337,7 @@ async function checkResponsiveReadOnlyGrid(mount) {
             recordIds: [],
         });
         await h.settle();
-        assertList();
+        assertList(root);
         assert.equal(root.querySelector(portalEmptyNotice), null);
 
         await h.click('Load records');
@@ -360,6 +365,47 @@ async function checkResponsiveReadOnlyGrid(mount) {
         assert.deepEqual(h.networkAttempts, []);
     } finally {
         await h.dispose();
+    }
+
+    const captionPortal = structuredClone(portal);
+    const captionConfig =
+        captionPortal.payload.fieldIdsToSchemas.fld_children.miniExtConfig;
+    captionConfig.hidePreviewFieldsTitles = true;
+    Object.assign(captionConfig.customViews[1].config, {
+        viewBehavior: 'custom',
+        layout: 'grid',
+        onMobileShowRecordsAs: 'list',
+        hidePreviewFieldsTitles: false,
+    });
+    const captions = await mount({
+        portal: captionPortal,
+        handlers: { list: () => ({ ...first, airtableOffset: null }) },
+    });
+    try {
+        const root = captions.view.node;
+        captions.window.happyDOM.setViewport({ width: 639, height: 780 });
+        await captions.click('Load records');
+        assertList(root, true);
+        const view = root.querySelectorAll('.toolbar select')[1];
+        view.value = 'view_other';
+        change(captions.window, view);
+        await captions.click('Load records');
+        assertList(root);
+        assert.deepEqual(
+            captions.calls.map(({ operation, input }) => [
+                operation,
+                input.selectedCustomViewId,
+            ]),
+            [
+                ['list', 'view_example'],
+                ['list', 'view_other'],
+            ]
+        );
+        assert.deepEqual(captions.handoffs, []);
+        assert.deepEqual(captions.failures, []);
+        assert.deepEqual(captions.networkAttempts, []);
+    } finally {
+        await captions.dispose();
     }
 
     for (const primaryMode of [

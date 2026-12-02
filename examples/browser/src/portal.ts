@@ -2473,10 +2473,10 @@ export const createPortalView = (options: {
             recordList.dataset.portalRecordList = '';
             recordList.setAttribute('role', 'list');
         }
-        const makerAllowsHiding =
-            view?.config?.viewBehavior === 'custom'
-                ? view.config.showHideFieldsButton
-                : config()?.showHideFieldsButton;
+        const layoutConfig =
+            view?.config?.viewBehavior === 'custom' ? view.config : config();
+        const makerAllowsHiding = layoutConfig?.showHideFieldsButton;
+        const hideListCaptions = layoutConfig?.hidePreviewFieldsTitles === true;
         const configuredPrimary = configuredTitleField();
         const listPrimary =
             recordList === null
@@ -2987,9 +2987,10 @@ export const createPortalView = (options: {
                         detail.dataset.fieldId = column.fieldId;
                         const display = column.displayConfig;
                         const hideTitle =
-                            display != null &&
-                            'showTitle' in display &&
-                            display.showTitle === false;
+                            hideListCaptions ||
+                            (display != null &&
+                                'showTitle' in display &&
+                                display.showTitle === false);
                         const caption = element(
                             'dt',
                             hideTitle

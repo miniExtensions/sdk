@@ -692,7 +692,7 @@ describe('actual starter manual Compute', () => {
         assert.equal(fixture.loads(), 1);
     });
 
-    it('computes a cleared field that becomes hidden and sends that field as null', async (test) => {
+    it('acknowledges a cleared field hidden only by presentation and then permits ordinary Save', async (test) => {
         const loaded = form();
         const adjacentSchema = loaded.payload.fieldIdsToSchemas[adjacent];
         assert.ok(adjacentSchema);
@@ -716,7 +716,13 @@ describe('actual starter manual Compute', () => {
         assert.ok(action instanceof fixture.window.HTMLButtonElement);
         const actionLabel = action.textContent?.trim();
         action.click();
-        await waitFor(() => fixture.saves.length === 1);
+        await waitFor(
+            () =>
+                fixture.saves.length === 1 &&
+                fixture.window.document
+                    .getElementById('screen')
+                    ?.getAttribute('aria-busy') === 'false'
+        );
         const request = fixture.saves[0];
         assert.equal(request.isComputeMode, true);
         assert.equal(actionLabel, 'Save and Continue');
@@ -727,6 +733,90 @@ describe('actual starter manual Compute', () => {
             data: { [effort]: 60, [adjacent]: null },
         });
         assert.deepEqual(request.formFieldIdsWithUnsavedChanges, [adjacent]);
+
+        const acceptedCard = fixture.field(effort).closest('form');
+        assert.ok(acceptedCard);
+        assert.ok(fixture.field(adjacent).closest('[hidden]'));
+        const finalAction = acceptedCard.querySelector('button[type="submit"]');
+        assert.ok(finalAction instanceof fixture.window.HTMLButtonElement);
+        const finalLabel = finalAction.textContent?.trim();
+        finalAction.click();
+        await waitFor(() => fixture.saves.length === 2);
+        const final = fixture.saves[1];
+        assert.equal(final.isComputeMode, false);
+        assert.equal(finalLabel, 'Save');
+        assert.deepEqual(final.formRecord, request.formRecord);
+        assert.deepEqual(final.formFieldIdsWithUnsavedChanges, []);
+        assert.equal(fixture.loads(), 1);
+    });
+
+    it('keeps an unsatisfied conditional field dirty after Compute', async (test) => {
+        const loaded = form();
+        const { payload } = loaded;
+        const adjacentSchema = payload.fieldIdsToSchemas[adjacent];
+        assert.ok(
+            adjacentSchema?.fieldType === AirtableFieldType.SINGLE_LINE_TEXT
+        );
+        const gate = 'fld_visibility_gate';
+        const gateSchema = {
+            ...structuredClone(adjacentSchema),
+            airtableField: {
+                ...adjacentSchema.airtableField,
+                id: gate,
+                name: 'Visibility gate',
+            },
+            miniExtConfig: { readOnly: true },
+        };
+        payload.fieldIdsToSchemas[gate] = gateSchema;
+        payload.fieldNamesToSchemas['Visibility gate'] = gateSchema;
+        payload.fieldIdsInForm.push(gate);
+        payload.formRecord.data[gate] = 'hide';
+        payload.formFieldIdsWithUnsavedChanges = [adjacent];
+        adjacentSchema.miniExtConfig = {
+            ...adjacentSchema.miniExtConfig,
+            conditionalFields: {
+                logicalOperator: 'and',
+                conditions: [
+                    {
+                        id: 'show-adjacent',
+                        type: 'singleCondition',
+                        setting: {
+                            type: 'is',
+                            fieldType: 'singleLineText',
+                            idOrName: { type: 'id', id: gate },
+                            value: 'show',
+                        },
+                    },
+                ],
+            },
+        };
+        const fixture = await mount(test, loaded, {
+            mountFieldId: effort,
+            save: async () => saved({ [effort]: 60, [gate]: 'hide' }),
+        });
+        assert.ok(fixture.field(adjacent).closest('[hidden]'));
+        assert.equal(fixture.saves.length, 0);
+
+        fixture.button('Save and Continue').click();
+        await waitFor(
+            () =>
+                fixture.saves.length === 1 &&
+                fixture.window.document
+                    .getElementById('screen')
+                    ?.getAttribute('aria-busy') === 'false'
+        );
+        assert.equal(fixture.saves[0].isComputeMode, true);
+        assert.deepEqual(fixture.saves[0].formFieldIdsWithUnsavedChanges, [
+            adjacent,
+        ]);
+        assert.ok(fixture.field(adjacent).closest('[hidden]'));
+
+        fixture.button('Save and Continue').click();
+        await waitFor(() => fixture.saves.length === 2);
+        assert.equal(fixture.saves[1].isComputeMode, true);
+        assert.deepEqual(fixture.saves[1].formFieldIdsWithUnsavedChanges, [
+            adjacent,
+        ]);
         assert.equal(fixture.loads(), 1);
     });
 

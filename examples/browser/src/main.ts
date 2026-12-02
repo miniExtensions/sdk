@@ -34,6 +34,7 @@ import {
     createFormPageOwner,
     FormPageError,
     createFormSaveInput,
+    createScalarFormRecordProjection,
     makeDefaultSuccessMessage,
     normalizeFormSaveResult,
     openLoadedFormDraft,
@@ -3186,17 +3187,36 @@ const renderForm = (page: FormLoadedResult): void => {
             )
             .map(({ fieldId }) => fieldId);
     };
-    const manualComputeValues = (snapshot: FormDraftSnapshot<AirtableValue>) =>
-        visibleWritableManualFieldIds(snapshot).flatMap((fieldId) => {
-            const value = snapshot.data[fieldId];
-            return snapshot.dirtyFieldIds.includes(fieldId) &&
-                Object.hasOwn(snapshot.data, fieldId) &&
-                value !== undefined
-                ? [[fieldId, value] as const]
-                : [];
+    const manualComputeValues = (
+        snapshot: FormDraftSnapshot<AirtableValue>
+    ) => {
+        if (bindingOwner == null || recordId == null) return [];
+        // Use the submission conditions to capture acknowledgment eligibility.
+        // Hiding an empty field on screen does not exclude its submitted clear.
+        const projection = createScalarFormRecordProjection({
+            fieldIds: page.payload.fieldIdsInForm,
+            fieldIdsToSchemas: page.payload.fieldIdsToSchemas,
+            airtableFields: Object.values(page.payload.fieldIdsToSchemas).map(
+                (schema) => schema.airtableField
+            ),
+            data: snapshot.data,
+            recordId,
+            invalidConditionMode: 'strict',
         });
-    // Hidden dirty values still travel in the native Compute request.
-    // Only visible writable values can be acknowledged by its response.
+        if (projection.type === 'blocked') return [];
+        return bindingOwner.controller
+            .getState()
+            .fields.flatMap(({ fieldId, readOnly }) => {
+                const value = snapshot.data[fieldId];
+                return !readOnly &&
+                    controls.has(fieldId) &&
+                    snapshot.dirtyFieldIds.includes(fieldId) &&
+                    Object.hasOwn(projection.record.fields, fieldId) &&
+                    value !== undefined
+                    ? [[fieldId, value] as const]
+                    : [];
+            });
+    };
     const needsManualCompute = (snapshot = drafts.snapshot(draft)) =>
         snapshot != null &&
         snapshot.dirtyFieldIds.length !== 0 &&

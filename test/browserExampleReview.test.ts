@@ -588,7 +588,7 @@ describe('actual starter manual multipage navigation', () => {
         const problems = () =>
             Array.from(
                 document.querySelectorAll(
-                    '[aria-label="Form pages"] [role="status"] li'
+                    '[aria-label="Form pages"] [role="alert"] li'
                 ),
                 (node) => node.textContent
             );
@@ -604,7 +604,7 @@ describe('actual starter manual multipage navigation', () => {
         fixture.edit('fld_title', 'Billing draft');
         fixture.button('Next').click();
         await settled();
-        assert.deepEqual(problems(), ['Shipping contact: required.']);
+        assert.deepEqual(problems(), ['Shipping contact (Field is required)']);
         assert.equal(pageTitle(), firstPage);
         assert.equal(fixture.saves.length, 0);
 
@@ -619,10 +619,259 @@ describe('actual starter manual multipage navigation', () => {
 
         fixture.button('Next').click();
         await settled();
-        assert.deepEqual(problems(), ['Delivery details: required.']);
+        assert.deepEqual(problems(), ['Delivery details (Field is required)']);
         assert.equal(pageTitle(), 'Details');
         assert.equal(fixture.loads(), 1);
         assert.equal(fixture.saves.length, 0);
+    });
+
+    it('links a refused Next to its visible invalid controls using the current Form titles', async (test) => {
+        const form = navigationForm();
+        const hiddenTitle = 'Hidden required message';
+        const secondTitle = 'Second field';
+        const reason = 'El campo es obligatorio';
+        const messageSchema = scalarReviewSchema('fld_message', 'Message', {
+            type: 'multilineText',
+            options: null,
+        });
+        const secondSchema = form.payload.fieldIdsToSchemas.fld_title;
+        const adjacentSchema = form.payload.fieldIdsToSchemas.fld_final;
+        assert.ok(messageSchema.fieldType === 'multilineText');
+        assert.ok(secondSchema?.fieldType === 'singleLineText');
+        assert.ok(adjacentSchema?.fieldType === 'singleLineText');
+        messageSchema.miniExtConfig = {
+            title: hiddenTitle,
+            showTitle: false,
+            required: true,
+            headerSectionTitle: 'Validation',
+        };
+        secondSchema.miniExtConfig = { title: secondTitle, required: true };
+        adjacentSchema.miniExtConfig = {
+            title: 'Adjacent',
+            headerSectionTitle: 'Finish',
+        };
+        form.language = 'es';
+        form.payload.hasParentExtension = false;
+        form.payload.fieldIdsInForm = ['fld_message', 'fld_title', 'fld_final'];
+        form.payload.fieldIdsToSchemas = {
+            fld_message: messageSchema,
+            fld_title: secondSchema,
+            fld_final: adjacentSchema,
+        };
+        form.payload.formRecord = {
+            type: 'edit',
+            tableId: 'table_projects',
+            recordId: 'record_validation_summary',
+            data: {
+                fld_message: '',
+                fld_title: '',
+                fld_final: 'Keep adjacent value',
+            },
+        };
+
+        const unexpected: string[] = [];
+        const fixture = await mount(test, form, {
+            read: async (url) => {
+                unexpected.push(url.searchParams.get('route') ?? url.pathname);
+                throw Error('Unexpected Next validation transport');
+            },
+        });
+        const { window } = fixture;
+        const { document } = window;
+        const message = document.querySelector('[data-field-id="fld_message"]');
+        assert.ok(message instanceof window.HTMLTextAreaElement);
+        const second = fixture.field('fld_title');
+        const adjacent = fixture.field('fld_final');
+        const next = fixture.button('Next');
+        const navigation = next
+            .closest('form')
+            ?.querySelector('[aria-label="Form pages"]');
+        assert.ok(navigation);
+        const alert = () => {
+            const node = navigation.querySelector('[role="alert"]');
+            return node && !node.closest('[hidden],[inert]') ? node : null;
+        };
+        const links = () =>
+            Array.from(alert()?.querySelectorAll('li a[href]') ?? []);
+        const scrolls: string[] = [];
+        message.scrollIntoView = () => void scrolls.push('message');
+        second.scrollIntoView = () => void scrolls.push('second');
+        const click = (link: ReturnType<typeof links>[number]) => {
+            const event = new window.MouseEvent('click', {
+                bubbles: true,
+                cancelable: true,
+            });
+            link.dispatchEvent(event);
+            assert.ok(event.defaultPrevented || !link.hasAttribute('href'));
+        };
+
+        assert.equal(alert(), null);
+        assert.equal(
+            message.getAttribute('aria-label') ??
+                message.labels?.[0]?.textContent,
+            hiddenTitle
+        );
+        assert.equal(
+            message
+                .closest('label')
+                ?.querySelector('.starter-form-hidden-field-title')
+                ?.textContent,
+            hiddenTitle
+        );
+        assert.equal(
+            second
+                .closest('label')
+                ?.querySelector('.starter-form-hidden-field-title'),
+            null
+        );
+        assert.ok(adjacent.closest('[hidden]'));
+        next.click();
+        await settled();
+        assert.match(
+            alert()?.textContent ?? '',
+            /Por favor corrija los siguientes campos:/
+        );
+        assert.doesNotMatch(navigation.textContent ?? '', /: required\./);
+        const firstLinks = links();
+        assert.deepEqual(
+            firstLinks.map((link) => link.textContent),
+            [hiddenTitle, secondTitle]
+        );
+        for (const link of firstLinks)
+            assert.ok(link.closest('li')?.textContent?.includes(reason));
+        click(firstLinks[0]!);
+        assert.ok(document.activeElement === message);
+        click(firstLinks[1]!);
+        assert.ok(document.activeElement === second);
+        assert.deepEqual(scrolls, ['message', 'second']);
+        assert.ok(adjacent.closest('[hidden]'));
+
+        const secondPageField = second.closest('[data-form-page-field-id]');
+        assert.ok(secondPageField instanceof window.HTMLElement);
+        next.focus();
+        secondPageField.hidden = true;
+        click(firstLinks[1]!);
+        assert.ok(document.activeElement === next);
+        assert.deepEqual(scrolls, ['message', 'second']);
+        secondPageField.hidden = false;
+
+        message.value = 'Repaired message';
+        message.dispatchEvent(new window.Event('input', { bubbles: true }));
+        next.click();
+        await settled();
+        assert.deepEqual(
+            links().map((link) => link.textContent),
+            [secondTitle]
+        );
+        next.focus();
+        click(firstLinks[0]!);
+        assert.ok(document.activeElement === next);
+        assert.deepEqual(scrolls, ['message', 'second']);
+
+        const retiredSecond = links()[0]!;
+        fixture.edit('fld_title', 'Repaired second field');
+        next.click();
+        await settled();
+        assert.equal(alert(), null);
+        assert.equal(adjacent.closest('[hidden]'), null);
+        assert.equal(adjacent.value, 'Keep adjacent value');
+        adjacent.focus();
+        click(retiredSecond);
+        assert.ok(document.activeElement === adjacent);
+        assert.deepEqual(scrolls, ['message', 'second']);
+        assert.equal(fixture.loads(), 1);
+        assert.deepEqual(fixture.saves, []);
+        assert.deepEqual(unexpected, []);
+    });
+
+    it('focuses and scrolls the current required Single Select dropdown from the Next summary', async (test) => {
+        const form = navigationForm();
+        form.payload.fieldIdsToSchemas.fld_choice = {
+            fieldType: 'singleSelect',
+            airtableField: {
+                id: 'fld_choice',
+                name: 'Priority',
+                description: null,
+                isComputed: false,
+                isPrimaryField: false,
+                config: {
+                    type: 'singleSelect',
+                    options: {
+                        choices: [{ id: 'sel_priority', name: 'Priority one' }],
+                    },
+                },
+            },
+            miniExtConfig: { required: true },
+        };
+        form.payload.fieldIdsInForm.splice(1, 0, 'fld_choice');
+        form.payload.formRecord.data.fld_choice = null;
+
+        const unexpected: string[] = [];
+        const fixture = await mount(test, form, {
+            read: async (url) => {
+                unexpected.push(url.searchParams.get('route') ?? url.pathname);
+                throw Error('Unexpected dropdown validation transport');
+            },
+        });
+        const { window } = fixture;
+        const { document } = window;
+        const dropdown = document.querySelector(
+            'select[data-field-id="fld_choice"]'
+        );
+        assert.ok(dropdown instanceof window.HTMLSelectElement);
+        assert.equal(dropdown.value, '');
+        let scrolls = 0;
+        let edits = 0;
+        dropdown.scrollIntoView = () => {
+            scrolls++;
+        };
+        dropdown.addEventListener('input', () => edits++);
+        dropdown.addEventListener('change', () => edits++);
+        fixture.button('Next').click();
+        await settled();
+        const link = document.querySelector(
+            '[aria-label="Form pages"] [role="alert"] a[href]'
+        );
+        assert.ok(link instanceof window.HTMLAnchorElement);
+        assert.equal(link.textContent, 'Priority');
+        const activate = () => {
+            link.focus();
+            assert.ok(document.activeElement === link);
+            assert.equal(
+                link.dispatchEvent(
+                    new window.MouseEvent('click', {
+                        bubbles: true,
+                        cancelable: true,
+                    })
+                ),
+                false
+            );
+        };
+        activate();
+        assert.ok(document.activeElement === dropdown);
+        assert.equal(scrolls, 1);
+
+        dropdown.disabled = true;
+        activate();
+        assert.ok(document.activeElement === link);
+        assert.equal(scrolls, 1);
+        dropdown.disabled = false;
+        const parent = dropdown.parentNode;
+        const sibling = dropdown.nextSibling;
+        assert.ok(parent);
+        dropdown.remove();
+        activate();
+        assert.ok(document.activeElement === link);
+        assert.equal(scrolls, 1);
+        parent.insertBefore(dropdown, sibling);
+
+        assert.equal(dropdown.value, '');
+        assert.equal(edits, 0);
+        assert.equal(fixture.field('fld_title').value, 'First answer');
+        assert.ok(fixture.field('fld_details').closest('[hidden]'));
+        assert.equal(fixture.loads(), 1);
+        assert.deepEqual(fixture.saves, []);
+        assert.deepEqual(unexpected, []);
     });
 
     it('skips a conditionally hidden page while preserving its native answer in final Save', async (test) => {

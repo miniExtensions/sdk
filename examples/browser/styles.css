@@ -59,6 +59,16 @@ label {
     font-size: 14px;
     font-weight: 600;
 }
+.starter-form-hidden-field-title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
 .starter-single-select-list {
     display: grid;
     gap: 8px;

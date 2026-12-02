@@ -292,6 +292,7 @@ export {
 
 export {
     getEffectiveFormTracking,
+    isFormTrackingDisclosureVisible,
     captureFormTrackingPolicy,
     readBrowserFormLocation,
     prepareAllocatedFormTracking,

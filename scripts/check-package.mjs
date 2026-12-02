@@ -40,6 +40,7 @@ import { assertSourcePackageBuild } from './source-package-checks.mjs';
 import { documentAssetPaths } from './document-preview-assets.mjs';
 import { checkCompleteAddressReactMatrix } from './complete-address-consumer-checks.mjs';
 import { checkFormTrackingReactMatrix } from './form-tracking-consumer-checks.mjs';
+import { checkBrowserFormTrackingDisclosure } from './browser-form-tracking-disclosure-checks.mjs';
 import { checkFormHeaderReactMatrix } from './form-header-consumer-checks.mjs';
 import { checkFormRecordActionsReactMatrix } from './form-record-actions-consumer-checks.mjs';
 import { checkFormGroupReactMatrix } from './form-group-consumer-checks.mjs';
@@ -5028,6 +5029,15 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
                 }
             );
             browserCombinedReviewChecks = combinedReview.checks;
+            const trackingDisclosure = await checkBrowserFormTrackingDisclosure(
+                {
+                    consumerDirectory: directory,
+                    happyDomModulePath: require.resolve('happy-dom'),
+                }
+            );
+            console.log(
+                `${trackingDisclosure.checks} actual packed browser Form tracking disclosure cases`
+            );
         }
     }
 

@@ -241,6 +241,33 @@ button:disabled {
     max-height: calc(100dvh - 32px);
     overflow: auto;
 }
+.form-ip-disclosure:not([hidden]) {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    padding: 1rem;
+    border-radius: 6px;
+    background: #eff6ff;
+    color: #1d4ed8;
+}
+
+.form-ip-disclosure svg {
+    flex: none;
+    width: 1.5rem;
+    height: 1.5rem;
+}
+
+.form-ip-disclosure span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+@media (forced-colors: active) {
+    .form-ip-disclosure {
+        border: 1px solid CanvasText;
+    }
+}
+
 .actions,
 .toolbar,
 .session-bar {

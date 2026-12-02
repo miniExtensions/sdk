@@ -24,7 +24,11 @@ import {
     type RuntimeFieldSchema,
     type SaveFormInput,
 } from '@miniextensions/sdk';
-import { getValidFormUrlHref } from '@miniextensions/sdk/forms';
+import {
+    getValidFormUrlHref,
+    type FormFieldBinding,
+    type FormFieldSnapshot,
+} from '@miniextensions/sdk/forms';
 import {
     createPortalCollection,
     createPortalCellBinding,
@@ -114,6 +118,123 @@ type DetailField = {
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value != null && !Array.isArray(value);
+
+type GridRichTextDraft = { text: string; markdownUnits: string[] };
+
+function readGridRichText(stored: string): GridRichTextDraft {
+    const text: string[] = [];
+    const markdownUnits: string[] = [];
+    // Retain the exact stored bytes behind each textarea code unit.
+    for (const [source, escaped] of stored.matchAll(
+        /\\([`*\\~[\]:#+.\-])|\r\n?|[\s\S]/g
+    )) {
+        text.push(escaped ?? (source.startsWith('\r') ? '\n' : source));
+        markdownUnits.push(source);
+    }
+    // The provider adds a paragraph terminator to the stored value.
+    if (text.at(-1) === '\n') {
+        text.pop();
+        markdownUnits.pop();
+    }
+    return { text: text.join(''), markdownUnits };
+}
+
+function editGridRichText(
+    previous: GridRichTextDraft,
+    text: string,
+    caret: number | undefined
+): GridRichTextDraft {
+    let start = 0;
+    while (
+        start < previous.text.length &&
+        start < text.length &&
+        previous.text[start] === text[start]
+    )
+        start++;
+    let previousEnd = previous.text.length;
+    let end = text.length;
+    while (
+        previousEnd > start &&
+        end > start &&
+        previous.text[previousEnd - 1] === text[end - 1]
+    ) {
+        previousEnd--;
+        end--;
+    }
+    // A typed asterisk beside an existing marker can repeat its visible
+    // character. Prefer the caret when the suffix confirms that edit range.
+    if (caret !== undefined && caret < end) {
+        const suffixStart = previous.text.length - (text.length - caret);
+        if (
+            suffixStart >= 0 &&
+            text.slice(caret) === previous.text.slice(suffixStart)
+        ) {
+            start = Math.min(start, caret, suffixStart);
+            end = caret;
+            previousEnd = suffixStart;
+        }
+    }
+    const lineMarkers = new Set(
+        Array.from(
+            text.matchAll(/^[:#\-+]|^\d+\./gm),
+            (match) => match.index + match[0].length - 1
+        )
+    );
+    // Serialize the edited range with native plain-text escaping.
+    const inserted = text
+        .slice(start, end)
+        .split('')
+        .map((character, index) =>
+            /[`*\\~[\]]/.test(character) || lineMarkers.has(start + index)
+                ? '\\' + character
+                : character
+        );
+    return {
+        text,
+        markdownUnits: previous.markdownUnits
+            .slice(0, start)
+            .concat(inserted, previous.markdownUnits.slice(previousEnd)),
+    };
+}
+
+function gridRichTextBinding(
+    binding: FormFieldBinding,
+    stored: string | null,
+    caretPosition: () => number | undefined
+) {
+    const original = readGridRichText(stored ?? '');
+    let draft = original;
+    const unchanged = () => draft.text === original.text;
+    const textareaSnapshot = (snapshot: FormFieldSnapshot) => ({
+        ...snapshot,
+        value: snapshot.value === undefined ? undefined : draft.text,
+    });
+    const editorBinding: FormFieldBinding = {
+        ...binding,
+        getSnapshot: () => textareaSnapshot(binding.getSnapshot()),
+        subscribe: (listener) =>
+            binding.subscribe((snapshot) =>
+                listener(textareaSnapshot(snapshot))
+            ),
+        setValue(value) {
+            if (value !== null && typeof value !== 'string')
+                return binding.setValue(value);
+            const text = value ?? '';
+            const next =
+                text === original.text
+                    ? original
+                    : editGridRichText(draft, text, caretPosition());
+            const markdown =
+                next === original
+                    ? stored
+                    : next.markdownUnits.join('') || null;
+            const result = binding.setValue(markdown);
+            if (result.accepted) draft = next;
+            return result;
+        },
+    };
+    return { binding: editorBinding, unchanged };
+}
 
 const websiteOpenLabels = {
     en: 'Open link',
@@ -1519,7 +1640,26 @@ export const createPortalView = (options: {
                 loadVersion: owner.revision,
             },
         });
-        const control = mountBoundFormField(cell.binding, cellSchema, () => {});
+        let richTextInput: HTMLTextAreaElement | null = null;
+        const richTextEditor =
+            recordField.config.type === AirtableFieldType.RICH_TEXT &&
+            recordField.isComputed === false &&
+            (typeof value === 'string' || value == null) &&
+            cell.binding.getSnapshot().canEdit
+                ? gridRichTextBinding(cell.binding, value ?? null, () =>
+                      richTextInput?.selectionStart ===
+                      richTextInput?.selectionEnd
+                          ? richTextInput?.selectionStart
+                          : undefined
+                  )
+                : null;
+        const control = mountBoundFormField(
+            richTextEditor?.binding ?? cell.binding,
+            cellSchema,
+            () => {}
+        );
+        if (richTextEditor !== null)
+            richTextInput = control.node.querySelector('textarea');
         cellOwner = cell;
         editorControl = control;
         form.append(element('h3', `Edit ${recordField.name}`), control.node);
@@ -1724,6 +1864,16 @@ export const createPortalView = (options: {
                             'Reload the Portal before saving another cell.'
                         );
                     signal.throwIfAborted();
+                    // The same stored bytes can also represent an intentional
+                    // textarea newline after its provider terminator was removed.
+                    if (
+                        richTextEditor?.unchanged() &&
+                        cell.binding.getSnapshot().canEdit
+                    ) {
+                        closeEditor();
+                        status('No changes to save.');
+                        return;
+                    }
                     const result = await cell.save({
                         signal,
                         dispatched: () => {

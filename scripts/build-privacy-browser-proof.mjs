@@ -11,6 +11,7 @@ import {
     writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
+import { assertBrowserRichTextAssets } from './package-checks.mjs';
 import {
     basename,
     dirname,
@@ -36,6 +37,8 @@ const starterFiles = [
     'src/privacy.ts',
     'src/linkedChildPanel.ts',
     'src/fields.ts',
+    'src/boundRichText.ts',
+    'src/richTextEditor.ts',
     'src/ratingPresentation.ts',
     'src/portal.ts',
     'src/portalChildTitle.ts',
@@ -3258,7 +3261,23 @@ export async function buildPrivacyBrowserProof({
         const starterMeta = JSON.parse(
             regular(join(browser, '.generated/metafile.json'))
         );
+        const editorMeta = JSON.parse(
+            regular(join(browser, '.generated/rich-text-editor.metafile.json'))
+        );
+        await assertBrowserRichTextAssets(starterMeta, editorMeta, browser);
         const starterInputs = inputs(starterMeta, browser, browserSdk);
+        const starterRichTextInputs = inputs(editorMeta, browser, browserSdk);
+        const editorCssMember = 'dist/esm/react/rich-text.css';
+        const editorCss = regular(
+            join(browser, '.generated/rich-text-editor.css')
+        );
+        assert.deepEqual(editorCss, archiveMember(editorCssMember));
+        starterRichTextInputs.push({
+            origin: 'installed-sdk-archive',
+            path: relative(browser, join(browserSdk, editorCssMember)),
+            bytes: editorCss.length,
+            sha256: sha256(editorCss),
+        });
         assert(
             starterInputs.some(
                 (entry) =>
@@ -3301,6 +3320,15 @@ export async function buildPrivacyBrowserProof({
             regular(join(browser, '.generated/main.js.map'))
         );
         write('starter/styles.css', regular(join(browser, 'styles.css')));
+        write(
+            'starter/rich-text-editor.js',
+            regular(join(browser, '.generated/rich-text-editor.js'))
+        );
+        write(
+            'starter/rich-text-editor.js.map',
+            regular(join(browser, '.generated/rich-text-editor.js.map'))
+        );
+        write('starter/rich-text-editor.css', editorCss);
         const originalHtml = regular(join(browser, 'index.html')).toString(
             'utf8'
         );
@@ -3463,7 +3491,7 @@ ${privacyScenarioInventory.map((name) => `- [Actual starter: ${name}](starter/in
 
 ## What is actual and what is synthetic
 
-starter/main.js is the exact existing customer build from the archive-copied browser starter. The starter source bytes and all SDK bundle inputs are compared to fixed members read from the exact checked TGZ. auth/auth.js bundles the entire unchanged AuthPanel TSX code fence from installed docs/auth.md using the installed SDK and consumer React/ReactDOM 19.2.0. Only the host wrapper and public response fixtures are authored here. There is no private implementation/source alias or reduced replacement AuthPanel.
+starter/main.js and its lazy rich-text-editor.js and rich-text-editor.css assets are the exact customer build from the archive-copied browser starter. The starter source bytes and all SDK bundle inputs are compared to fixed members read from the exact checked TGZ. auth/auth.js bundles the entire unchanged AuthPanel TSX code fence from installed docs/auth.md using the installed SDK and consumer React/ReactDOM 19.2.0. Only the host wrapper and public response fixtures are authored here. There is no private implementation/source alias or reduced replacement AuthPanel.
 
 All destinations, credentials, records, tokens and responses are deliberately synthetic. The local transport intercepts the real SDK request protocol, rejects unexpected origins/routes/scopes, and has no real fetch fallback. The page CSP also disallows network connections. The normal browser loads only static kit assets from its server. This is not backend permission, credential secrecy/encryption, OTP delivery, Airtable persistence, TLS connectivity to miniExtensions, or hosted UI parity proof. A document refresh resets in-memory synthetic state.
 
@@ -3583,6 +3611,8 @@ CI generated this static kit only after the existing exact archive consumer chec
                 ],
                 react: '19.2.0',
                 reactDOM: '19.2.0',
+                starterRichTextReact: '18.3.1',
+                starterRichTextReactDOM: '18.3.1',
             },
             generation: {
                 status: 'static assets generated; manual browser execution pending',
@@ -3591,7 +3621,11 @@ CI generated this static kit only after the existing exact archive consumer chec
                 servicesStarted: false,
             },
             sources,
-            bundleInputs: { starter: starterInputs, auth: authInputs },
+            bundleInputs: {
+                starter: starterInputs,
+                starterRichTextEditor: starterRichTextInputs,
+                auth: authInputs,
+            },
             outputs,
             scenarios: [...privacyScenarioInventory],
             limits: [

@@ -45,6 +45,11 @@ import {
     numericInputType,
 } from './privacy.js';
 import { ratingColors, ratingPaths } from './ratingPresentation.js';
+import {
+    canMountBoundRichText,
+    mountBoundRichText,
+    type BoundRichTextOwner,
+} from './boundRichText.js';
 
 /** Raw backend text is presentation data only for a current, public field. */
 export const canPresentFieldValidation = (
@@ -2055,9 +2060,25 @@ export function mountBoundFormField(
     directRootForm = false,
     retainExpiredInput?: () => boolean,
     formLanguage?: FormLoadedResult['language'],
-    existingRecord = false
+    existingRecord = false,
+    richTextOwner?: BoundRichTextOwner
 ): FieldControl {
     const initial = binding.getSnapshot();
+    if (
+        directRootForm &&
+        existingRecord &&
+        richTextOwner != null &&
+        canMountBoundRichText(initial, schema)
+    )
+        return mountBoundRichText({
+            binding,
+            fieldId: schema.airtableField.id,
+            owner: richTextOwner,
+            changed,
+            beforeChange,
+            onError,
+            validationText: fieldValidationText,
+        });
     if (
         directRootForm &&
         existingRecord &&

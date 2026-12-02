@@ -2147,7 +2147,20 @@ const renderForm = (page: FormLoadedResult): void => {
                             !ownsForm() &&
                             editedFields.has(fieldId),
                         page.language,
-                        page.payload.formRecord.type === 'edit'
+                        page.payload.formRecord.type === 'edit',
+                        directRootForm &&
+                            recordId != null &&
+                            schema.fieldType === AirtableFieldType.RICH_TEXT
+                            ? {
+                                  identity: JSON.stringify([
+                                      page.extensionId,
+                                      recordId,
+                                      loadVersion,
+                                  ]),
+                                  isCurrent: () =>
+                                      ownsLinkedRender() && !formRetired,
+                              }
+                            : undefined
                     );
         const config = schema.miniExtConfig;
         if (

@@ -289,9 +289,12 @@ const nextValidationCopy = {
 const pageValidationControl = (node: HTMLElement, fieldId: string) =>
     Array.from(
         node.querySelectorAll<
-            HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+            | HTMLInputElement
+            | HTMLTextAreaElement
+            | HTMLSelectElement
+            | HTMLButtonElement
         >(
-            'input[data-field-id]:not([type="hidden"]),textarea[data-field-id],select[data-field-id]'
+            'input[data-field-id]:not([type="hidden"]),textarea[data-field-id],select[data-field-id],button[data-form-checkbox-button][data-field-id]'
         )
     ).find((control) => control.dataset.fieldId === fieldId);
 

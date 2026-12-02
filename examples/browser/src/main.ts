@@ -3912,10 +3912,9 @@ const renderForm = (page: FormLoadedResult): void => {
             submit.disabled =
                 busy ||
                 !(reviewRequired ? snapshot.canReview : snapshot.canSubmit);
-            const onNextPage =
-                useNextValidationSummary &&
-                !next.hidden &&
-                snapshot.status === 'ready';
+            const currentPageReady =
+                useNextValidationSummary && snapshot.status === 'ready';
+            const onNextPage = currentPageReady && !next.hidden;
             type Problem = FormPageSnapshot['problems'][number];
             const isCurrentRequired = (
                 problem: Problem
@@ -3942,7 +3941,7 @@ const renderForm = (page: FormLoadedResult): void => {
             for (const problem of snapshot.problems) {
                 if (isCurrentRequired(problem)) continue;
                 if (
-                    onNextPage &&
+                    currentPageReady &&
                     !busy &&
                     problem.code === 'conditional-validation' &&
                     problem.fieldId != null &&

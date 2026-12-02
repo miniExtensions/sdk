@@ -57,6 +57,7 @@ const status = 'fld_status';
 const message = 'fld_message';
 const adjacent = 'fld_adjacent';
 const show = 'fld_show_message';
+const intro = 'fld_intro';
 const configured = 'Choose Alpha before continuing';
 const literal = 'Choose <strong>Alpha</strong> & try again';
 const messageValue = 'Retained explanation';
@@ -71,6 +72,7 @@ const rule = (id, setting) => ({
 });
 function fixture(mode) {
     const correction = mode === 'literal' ? literal : configured;
+    const finalPage = mode === 'final-page';
     const field = (id, name, type, miniExtConfig, options = null) => ({
         fieldType: type,
         miniExtConfig,
@@ -84,6 +86,14 @@ function fixture(mode) {
         },
     });
     const fields = [
+        ...(finalPage
+            ? [
+                  field(intro, 'Introduction', 'singleLineText', {
+                      enableSectionHeader: true,
+                      headerSectionTitle: 'Validation',
+                  }),
+              ]
+            : []),
         field(
             status,
             'Status',
@@ -92,7 +102,7 @@ function fixture(mode) {
                 type: 'list',
                 required: false,
                 enableSectionHeader: true,
-                headerSectionTitle: 'Validation',
+                headerSectionTitle: finalPage ? 'Finish' : 'Validation',
             },
             { choices }
         ),
@@ -124,8 +134,9 @@ function fixture(mode) {
         }),
         field(adjacent, 'Adjacent', 'singleLineText', {
             required: false,
-            enableSectionHeader: true,
-            headerSectionTitle: 'Finish',
+            ...(finalPage
+                ? {}
+                : { enableSectionHeader: true, headerSectionTitle: 'Finish' }),
         }),
     ];
     const page = portalRecipeFixtures.makeForm({
@@ -157,6 +168,7 @@ function fixture(mode) {
                 [status]: 'Alpha',
                 [message]: messageValue,
                 [adjacent]: adjacentValue,
+                ...(finalPage ? { [intro]: 'Keep introduction' } : {}),
                 ...(mode === 'literal' ? { [show]: true } : {}),
             },
         },
@@ -175,6 +187,7 @@ function fixture(mode) {
 
 async function exercise(browser, mode) {
     const width = mode === 'literal' ? 375 : 1280;
+    const finalPage = mode === 'final-page';
     const context = await browser.newContext({
         viewport: { width, height: 720 },
         serviceWorkers: 'block',
@@ -261,17 +274,25 @@ async function exercise(browser, mode) {
         const fallback = screen.getByText('Message: conditional validation.', {
             exact: true,
         });
-        const showCustom = mode === 'configured' || mode === 'literal';
+        const showCustom =
+            mode === 'configured' || mode === 'literal' || finalPage;
         const fullText = () => page.locator('body').textContent();
         await validation.waitFor();
+        if (finalPage) {
+            await next.click();
+            await finish.waitFor();
+        }
         assert.equal(await alpha.isChecked(), true);
         assert.equal(await notice.count(), 0);
         assert.equal(await fallback.count(), 0);
         assert.equal(await messageInput.inputValue(), messageValue);
         const betaState = async () => {
             assert.equal(await beta.isChecked(), true);
-            assert.equal(await validation.isVisible(), true);
-            assert.equal(await adjacentInput.isVisible(), false);
+            assert.equal(
+                await (finalPage ? finish : validation).isVisible(),
+                true
+            );
+            assert.equal(await adjacentInput.isVisible(), finalPage);
             if (!showCustom) {
                 assert.equal(await notice.count(), 0);
                 assert.equal(
@@ -304,8 +325,32 @@ async function exercise(browser, mode) {
         };
         await beta.click();
         const afterBeta = await betaState();
-        await next.click();
-        const refusedNext = await betaState();
+        let refusedNext = null;
+        if (finalPage) {
+            const save = screen.getByRole('button', {
+                name: 'Save',
+                exact: true,
+            });
+            assert.equal(await save.isDisabled(), true);
+            await screen
+                .getByRole('button', { name: 'Back', exact: true })
+                .click();
+            await validation.waitFor();
+            assert.equal(
+                (await fullText()).includes(selected.correction),
+                false
+            );
+            assert.equal(
+                await messageInput.getAttribute('aria-describedby'),
+                null
+            );
+            await next.click();
+            await finish.waitFor();
+            await betaState();
+        } else {
+            await next.click();
+            refusedNext = await betaState();
+        }
         if (mode === 'literal') {
             const toggle = screen.getByRole('checkbox', {
                 name: 'Show message',
@@ -335,11 +380,11 @@ async function exercise(browser, mode) {
         assert.equal(await fallback.count(), 0);
         assert.equal((await fullText()).includes(selected.correction), false);
         assert.equal(await messageInput.getAttribute('aria-describedby'), null);
-        await next.click();
+        if (!finalPage) await next.click();
         await finish.waitFor();
         assert.equal(await adjacentInput.inputValue(), adjacentValue);
         assert.equal(await messageInput.inputValue(), messageValue);
-        assert.equal(await messageInput.isVisible(), false);
+        assert.equal(await messageInput.isVisible(), finalPage);
         assert.equal(page.url(), url);
         await page.locator('#disconnect').click();
         assert.equal(await messageInput.count(), 0);
@@ -359,6 +404,7 @@ async function exercise(browser, mode) {
             message: messageValue,
             adjacent: adjacentValue,
             hiddenClears: mode === 'literal',
+            leftAndReturned: finalPage,
             ...trace,
             refused,
             errors,
@@ -386,7 +432,13 @@ const browser = await chromium.launch({
 });
 try {
     report.chromium = browser.version();
-    for (const mode of ['configured', 'literal', 'fallback', 'masked'])
+    for (const mode of [
+        'configured',
+        'literal',
+        'fallback',
+        'masked',
+        'final-page',
+    ])
         report.cases.push(await exercise(browser, mode));
 } finally {
     await browser.close();

@@ -221,6 +221,19 @@ button.secondary {
 .starter-collaborator-picker {
     margin-block-start: 8px;
 }
+.starter-mobile-contact-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+.starter-mobile-contact-row > input {
+    flex: 1;
+    min-width: 0;
+}
+.starter-mobile-contact-row > button {
+    flex: none;
+    margin: 0;
+}
 .starter-collaborator-options > button {
     display: block;
     width: 100%;

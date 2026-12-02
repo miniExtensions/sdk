@@ -143,7 +143,10 @@ async function checkCase(browser, { origin, api, assets }, example) {
                 window.gridPhoneProof = trace;
                 window.fetch = async (input, options) => {
                     const url = new URL(
-                        typeof input === 'string' ? input : input.url
+                        typeof input === 'string' || input instanceof URL
+                            ? input
+                            : input.url,
+                        location.href
                     );
                     const route = url.searchParams.get('route') ?? url.pathname;
                     trace.routes.push(route);

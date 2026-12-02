@@ -2016,6 +2016,19 @@ describe('read-only Portal Grid column widths', () => {
             })
         );
 
+    const recordWidthWrites = (window: Window) => {
+        const write = window.localStorage.setItem.bind(window.localStorage);
+        const writes: [string, string][] = [];
+        Object.defineProperty(window.localStorage, 'setItem', {
+            configurable: true,
+            value(key: string, value: string) {
+                writes.push([key, String(value)]);
+                write(key, value);
+            },
+        });
+        return writes;
+    };
+
     it('stores the connected Detail header width once on release and restores it after reloading', async (test) => {
         const { page, returned } = widthFixture();
         const fixture = await mount(test, returned, page, undefined, 2, 1000);
@@ -2056,15 +2069,7 @@ describe('read-only Portal Grid column widths', () => {
         assert.equal(handle.tabIndex, 0);
         assert.equal(handle.getAttribute('aria-orientation'), 'vertical');
         assert.equal(window.localStorage.getItem(widthKey), null);
-        const write = window.localStorage.setItem.bind(window.localStorage);
-        const writes: [string, string][] = [];
-        Object.defineProperty(window.localStorage, 'setItem', {
-            configurable: true,
-            value(key: string, value: string) {
-                writes.push([key, String(value)]);
-                write(key, value);
-            },
-        });
+        const writes = recordWidthWrites(window);
         let detailWidth = 200;
         for (const [index, header] of headers.entries()) {
             Object.defineProperty(header, 'clientWidth', {
@@ -2113,6 +2118,108 @@ describe('read-only Portal Grid column widths', () => {
         assert.equal(restoredColumn?.style.width, '287px');
         assert.deepEqual(writes, [[widthKey, '287']]);
         assert.deepEqual(rows(), expectedRows);
+        assert.deepEqual(fixture.routes, [
+            'fetchRecordsForLinkedTableOnPortal',
+            'fetchRecordsForLinkedTableOnPortal',
+        ]);
+        assert.deepEqual(fixture.saves, []);
+        assert.deepEqual(fixture.failures, []);
+    });
+
+    it('retires a drag before an undelivered scroller resize and ignores the retired observer', async (test) => {
+        const { page, returned } = widthFixture();
+        const observations: {
+            notify(): void;
+            target?: unknown;
+            disconnected: boolean;
+        }[] = [];
+        let scrollerWidth = 900;
+        let scrollerMeasurements = 0;
+        const fixture = await mount(
+            test,
+            returned,
+            page,
+            (_snapshot, { window }) => {
+                if (observations.length > 0) return;
+                const scroller = window.document.querySelector('.table-scroll');
+                assert.ok(scroller);
+                window.localStorage.setItem(widthKey, '287');
+                Object.defineProperty(scroller, 'getBoundingClientRect', {
+                    value() {
+                        scrollerMeasurements++;
+                        return new window.DOMRect(0, 0, scrollerWidth, 100);
+                    },
+                });
+                Object.defineProperty(window, 'ResizeObserver', {
+                    value: function TestResizeObserver(notify: () => void) {
+                        const observation: (typeof observations)[number] = {
+                            notify,
+                            disconnected: false,
+                        };
+                        observations.push(observation);
+                        return {
+                            observe(target: unknown) {
+                                observation.target = target;
+                            },
+                            disconnect() {
+                                observation.disconnected = true;
+                            },
+                        };
+                    },
+                });
+            },
+            2,
+            1000
+        );
+        const { window } = fixture;
+        const document = window.document;
+        const table = document.querySelector('table');
+        const handle = document.querySelector(detailHandle);
+        assert.ok(table && handle instanceof window.HTMLElement);
+        assert.equal(observations.length, 1);
+        const oldObserver = observations[0]!;
+        assert.equal(oldObserver.target, table.parentElement);
+        const writes = recordWidthWrites(window);
+        const columnWidths = () =>
+            [...table.querySelectorAll('col')].map((col) => col.style.width);
+        for (const [index, header] of table.querySelectorAll('th').entries()) {
+            Object.defineProperty(header, 'clientWidth', {
+                get: () =>
+                    Number.parseFloat(columnWidths()[index] ?? '') ||
+                    scrollerWidth / 3,
+            });
+        }
+        scrollerWidth = 840;
+        oldObserver.notify();
+        assert.deepEqual(columnWidths(), ['280px', '287px', '280px']);
+
+        pointer(window, handle, 'pointerdown', 200);
+        pointer(window, document, 'pointermove', 240);
+        assert.deepEqual(columnWidths(), ['280px', '327px', '280px']);
+        scrollerWidth = 720;
+        // The pointer release precedes the observer notification.
+        pointer(window, document, 'pointerup', 240);
+        assert.deepEqual(columnWidths(), ['240px', '287px', '240px']);
+        assert.equal(document.activeElement, handle);
+        assert.deepEqual(writes, []);
+        assert.deepEqual(fixture.routes, [
+            'fetchRecordsForLinkedTableOnPortal',
+        ]);
+
+        await fixture.click('Load records');
+        assert.equal(oldObserver.disconnected, true);
+        assert.equal(handle.isConnected, false);
+        assert.equal(observations.length, 2);
+        const currentObserver = observations[1]!;
+        assert.equal(currentObserver.target, oldObserver.target);
+        const beforeStale = scrollerMeasurements;
+        scrollerWidth = 690;
+        oldObserver.notify();
+        assert.equal(scrollerMeasurements, beforeStale);
+        currentObserver.notify();
+        assert.equal(scrollerMeasurements, beforeStale + 1);
+        assert.equal(window.localStorage.getItem(widthKey), '287');
+        assert.deepEqual(writes, []);
         assert.deepEqual(fixture.routes, [
             'fetchRecordsForLinkedTableOnPortal',
             'fetchRecordsForLinkedTableOnPortal',

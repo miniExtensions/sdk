@@ -935,6 +935,9 @@ const mountGridColumnWidths = (
 ): (() => void) => {
     const document = table.ownerDocument;
     const view = document.defaultView;
+    const container = table.parentElement!;
+    const measureContainer = () => container.getBoundingClientRect().width;
+    let containerWidth = measureContainer();
     const group = element('colgroup');
     const sizes = headers.map(() => element('col'));
     group.append(...sizes);
@@ -990,7 +993,10 @@ const mountGridColumnWidths = (
         header.replaceChildren(caption, handle);
         return handle;
     });
-    const updateValues = (values: readonly number[]): void => {
+    const updateValues = (): void => {
+        const values = headers.map(
+            (header, index) => header.clientWidth || widths?.[index] || 200
+        );
         const total = values.reduce((sum, width) => sum + width, 0);
         handles.forEach((handle, index) => {
             const width = Math.round(values[index]!);
@@ -1001,13 +1007,12 @@ const mountGridColumnWidths = (
             handle.setAttribute('aria-valuetext', `${width} px`);
         });
     };
-    const apply = (values: readonly number[] | null): void => {
+    const setLayout = (values: readonly number[] | null): void => {
         widths = values;
         if (values === null) {
             group.remove();
             table.classList.remove('portal-grid-fixed-widths');
             table.style.removeProperty('width');
-            updateValues(readWidths());
             return;
         }
         for (const [index, width] of values.entries())
@@ -1015,15 +1020,22 @@ const mountGridColumnWidths = (
         table.style.width = `${values.reduce((sum, width) => sum + width, 0)}px`;
         table.classList.add('portal-grid-fixed-widths');
         if (!group.parentElement) table.prepend(group);
-        updateValues(values);
     };
-    const admitted = (index: number): boolean =>
+    const apply = (values: readonly number[] | null): void => {
+        setLayout(values);
+        updateValues();
+    };
+    const ownsTable = (): boolean =>
         !retired &&
         table.isConnected &&
-        handles[index]!.parentElement === headers[index] &&
-        table.contains(handles[index]!) &&
+        table.parentElement === container &&
         isCurrent();
+    const admitted = (index: number): boolean =>
+        ownsTable() &&
+        handles[index]!.parentElement === headers[index] &&
+        table.contains(handles[index]!);
     const begin = (index: number, cleanup: () => void): void => {
+        refreshContainer();
         gesture = {
             index,
             previous: widths,
@@ -1033,6 +1045,7 @@ const mountGridColumnWidths = (
         };
     };
     const resize = (delta: number): void => {
+        refreshContainer();
         if (!gesture) return;
         const { index, measuring } = gesture;
         gesture.width = Math.max(minimums[index]!, gesture.width + delta);
@@ -1041,6 +1054,8 @@ const mountGridColumnWidths = (
         apply(next);
     };
     const end = (save: boolean): void => {
+        // A release can arrive before ResizeObserver delivers the size change.
+        if (save) refreshContainer();
         const completed = gesture;
         if (completed === null) return;
         gesture = null;
@@ -1060,6 +1075,7 @@ const mountGridColumnWidths = (
         }
         const next = [...measuring];
         next[index] = settled;
+        stored[index] = settled;
         apply(next);
         try {
             view?.localStorage.setItem(keys[index]!, String(settled));
@@ -1175,17 +1191,38 @@ const mountGridColumnWidths = (
             return null;
         }
     });
-    if (stored.some((width) => width !== null)) {
-        apply(
-            readWidths().map((width, index) =>
-                Math.max(minimums[index]!, stored[index] ?? width)
-            )
-        );
-    } else {
-        updateValues(readWidths());
-    }
+    const restoreWidths = (): void => {
+        const scrollLeft = container.scrollLeft;
+        // Read the unsaved widths from the natural layout at this size, then
+        // overlay the saved widths without replacing any focused elements.
+        if (widths !== null) setLayout(null);
+        if (stored.some((width) => width !== null)) {
+            setLayout(
+                readWidths().map((width, index) =>
+                    Math.max(minimums[index]!, stored[index] ?? width)
+                )
+            );
+            container.scrollLeft = scrollLeft;
+        }
+        updateValues();
+    };
+    const refreshContainer = (): void => {
+        if (!ownsTable()) return;
+        const measured = measureContainer();
+        // Applying the widths can change the scroller's block size.
+        if (measured === containerWidth) return;
+        containerWidth = measured;
+        end(false);
+        restoreWidths();
+    };
+    restoreWidths();
+    const observer = view?.ResizeObserver
+        ? new view.ResizeObserver(refreshContainer)
+        : undefined;
+    observer?.observe(container);
     return () => {
         retired = true;
+        observer?.disconnect();
         end(false);
         for (const handle of handles) handle.remove();
     };

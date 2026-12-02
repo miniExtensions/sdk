@@ -309,12 +309,9 @@ function SelectControl(props: ControlProps): ReactNode {
         !disabled &&
         props.maxSelections != null
     ) {
-        const listedNames = new Set([
-            ...lookup.keys(),
-            ...props.availableChoices.map((choice) => choice.name),
-        ]);
+        const listedNames = new Set(listChoices.map((choice) => choice.name));
         const removableChoices = [...listChoices];
-        // Retired values still count toward the cap and need a way to be removed.
+        // Saved choices outside the current offer still count toward the cap.
         for (const choice of selected) {
             if (listedNames.has(choice.name)) continue;
             listedNames.add(choice.name);

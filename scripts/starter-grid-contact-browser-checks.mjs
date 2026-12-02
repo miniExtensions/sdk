@@ -87,6 +87,12 @@ const emailCases = [
         value: '<img src=x> ' + address,
         text: '<img src=x> ' + address,
     },
+    {
+        mode: 'mobile-list',
+        value: address,
+        text: address,
+        mobileList: true,
+    },
 ];
 
 const phone = {
@@ -192,11 +198,13 @@ function fixture(example, { fieldId, rowId, name, type }) {
 
 async function checkCase(browser, { origin, api, assets }, example, profile) {
     const { name, rowId, scheme } = profile;
-    const rowSelector = `tr[data-record-id="${rowId}"]`;
+    const rowSelector = example.mobileList
+        ? `ul[data-portal-record-list] > li[data-record-id="${rowId}"]`
+        : `tr[data-record-id="${rowId}"]`;
     const linkSelector = `a[href^="${scheme}"]`;
     const href = example.href ?? (example.link ? scheme + example.value : null);
     const context = await browser.newContext({
-        viewport: { width: 1280, height: 800 },
+        viewport: { width: example.mobileList ? 375 : 1280, height: 800 },
         serviceWorkers: 'block',
     });
     const refused = [];
@@ -292,15 +300,21 @@ async function checkCase(browser, { origin, api, assets }, example, profile) {
                 () => window.gridContactProof.rowClicks++
             )
         );
-        const headers = await row
-            .locator('xpath=ancestor::table')
-            .locator('thead th')
-            .allTextContents();
-        const index = headers.indexOf(name);
-        assert.equal(index, example.mode === 'hidden' ? -1 : 0);
-        const neighbor = row
-            .locator('td')
-            .nth(headers.indexOf('Adjacent draft'));
+        let contact, neighbor;
+        if (example.mobileList) {
+            assert.equal(await screen.locator('table').count(), 0);
+            contact = row.locator(`[data-field-id="${profile.fieldId}"] dd`);
+            neighbor = row.locator(`[data-field-id="${adjacent}"] dd`);
+        } else {
+            const headers = await row
+                .locator('xpath=ancestor::table')
+                .locator('thead th')
+                .allTextContents();
+            const index = headers.indexOf(name);
+            assert.equal(index, example.mode === 'hidden' ? -1 : 0);
+            contact = index < 0 ? null : row.locator('td').nth(index);
+            neighbor = row.locator('td').nth(headers.indexOf('Adjacent draft'));
+        }
         const plainText = (cell) =>
             cell.evaluate((node) =>
                 [...node.childNodes]
@@ -311,7 +325,6 @@ async function checkCase(browser, { origin, api, assets }, example, profile) {
         const adjacentText = await plainText(neighbor);
         assert.equal(adjacentText, draft);
 
-        const contact = index < 0 ? null : row.locator('td').nth(index);
         const link = row.locator(linkSelector);
         assert.equal(await link.count(), href === null ? 0 : 1);
         let anchor, retired, retainedLink;

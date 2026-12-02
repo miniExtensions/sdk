@@ -105,6 +105,257 @@ const kanbanPage = (offset = null) => {
     return result;
 };
 
+function readOnlyPagingPortal(layout, language, custom) {
+    const portal = editablePortal();
+    portal.language = language;
+    const config = portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig;
+    Object.assign(config, {
+        layout,
+        disableInlineEdit: true,
+        allowCreatingRecords: false,
+        allowUsersToUnlinkRecords: false,
+    });
+    if (custom !== undefined) config.customNoRecordsFoundMessage = custom;
+    for (const view of config.customViews)
+        view.config.disableEditingForCustomView = true;
+    return portal;
+}
+
+const portalEmptyNotice = '[data-portal-empty-records]';
+
+async function checkTerminalEmptyPages(mount) {
+    const french = 'Pas de Enregistrements';
+    const cases = [
+        { custom: 'Nothing assigned yet', expected: 'Nothing assigned yet' },
+        { expected: french },
+        { custom: '   ', expected: french },
+        { later: true },
+    ];
+    for (const layout of ['grid', 'list']) {
+        for (const { custom, expected, later } of cases) {
+            const nextReply = deferred();
+            const cursor = later ? 'page_2' : 'opaque:/empty?token=next+page==';
+            const pages = [page([], cursor), nextReply.promise];
+            const h = await mount({
+                portal: readOnlyPagingPortal(
+                    layout,
+                    later ? 'en' : 'fr',
+                    custom
+                ),
+                handlers: { list: () => pages.shift() },
+            });
+            try {
+                const root = h.view.node;
+                const next = button(root, 'Next page');
+                const noticeText = () => {
+                    assert.doesNotMatch(
+                        root.textContent,
+                        /No matching records\./
+                    );
+                    return [...root.querySelectorAll(portalEmptyNotice)].map(
+                        (node) => node.textContent
+                    );
+                };
+                await h.click('Load records');
+                assert.deepEqual(noticeText(), []);
+                assert.equal(next.disabled, false);
+                next.click();
+                await waitFor(() => h.calls.length === 2);
+                assert.deepEqual(noticeText(), []);
+                nextReply.resolve(
+                    page(later ? [record('rec_later', 'Later')] : [])
+                );
+                await h.settle();
+                assert.deepEqual(noticeText(), expected ? [expected] : []);
+                assert.deepEqual(rowIds(root), later ? ['rec_later'] : []);
+                assert.equal(next.disabled, true);
+                assert.deepEqual(
+                    h.calls.map(({ operation, input }) => [
+                        operation,
+                        input.airtableOffset,
+                    ]),
+                    [
+                        ['list', null],
+                        ['list', cursor],
+                    ]
+                );
+                assert.deepEqual(h.handoffs, []);
+                assert.deepEqual(h.failures, []);
+                assert.deepEqual(h.networkAttempts, []);
+            } finally {
+                await h.dispose();
+            }
+        }
+    }
+}
+
+async function checkTerminalEmptyOwnership(mount) {
+    const custom = '  <strong>Nothing assigned yet</strong>  ';
+    const olderCursor = 'opaque:/old?token=next+page==';
+    const currentCursor = 'opaque:/current?token=next+page==';
+    const finalCursor = 'opaque:/final?token=next+page==';
+
+    const failedFirst = deferred();
+    const freshFirst = deferred();
+    const lateNext = deferred();
+    const failedNext = deferred();
+    const pages = [
+        failedFirst.promise,
+        page([]),
+        freshFirst.promise,
+        lateNext.promise,
+        page([], currentCursor),
+        failedNext.promise,
+        page([record('rec_later', 'Later')], finalCursor),
+        page([]),
+    ];
+    const h = await mount({
+        portal: readOnlyPagingPortal('grid', 'fr', custom),
+        handlers: {
+            list: async () => {
+                assert(
+                    pages.length > 0,
+                    'Unexpected automatic collection read.'
+                );
+                return pages.shift();
+            },
+        },
+    });
+    try {
+        const root = h.view.node;
+        const first = button(root, 'Load records');
+        const next = button(root, 'Next page');
+        const assertNoNotice = () => {
+            assert.equal(root.querySelectorAll(portalEmptyNotice).length, 0);
+            assert.doesNotMatch(
+                root.textContent,
+                /No matching records\.|Pas de Enregistrements|Nothing assigned yet/
+            );
+        };
+        assertNoNotice();
+        assert.equal(h.calls.length, 0);
+        first.click();
+        await waitFor(() => h.calls.length === 1);
+        assertNoNotice();
+        failedFirst.reject(new Error('Synthetic first-page failure.'));
+        await h.settle();
+        assertNoNotice();
+        assert.equal(next.disabled, true);
+
+        await h.click('Load records');
+        const notice = root.querySelector(portalEmptyNotice);
+        assert(notice, 'The accepted terminal empty page has one notice.');
+        assert.equal(root.querySelectorAll(portalEmptyNotice).length, 1);
+        assert.equal(notice.textContent, custom);
+        assert.equal(notice.children.length, 0, 'Custom copy is literal text.');
+        assert.equal(next.disabled, true);
+
+        first.click();
+        await waitFor(() => h.calls.length === 3);
+        assertNoNotice();
+        freshFirst.resolve(page([], olderCursor));
+        await h.settle();
+        assertNoNotice();
+        assert.equal(next.disabled, false);
+        next.click();
+        await waitFor(() => h.calls.length === 4);
+        assertNoNotice();
+
+        const view = root.querySelectorAll('.toolbar select')[1];
+        view.value = 'view_other';
+        change(h.window, view);
+        assertNoNotice();
+        assert.equal(next.disabled, true);
+        assert.equal(h.calls.length, 4);
+        first.click();
+        await waitFor(() => !next.disabled);
+        lateNext.resolve(page([]));
+        await h.settle();
+        assertNoNotice();
+        assert.equal(next.disabled, false);
+
+        next.click();
+        await waitFor(() => h.calls.length === 6);
+        assertNoNotice();
+        failedNext.reject(new Error('Synthetic next-page failure.'));
+        await h.settle();
+        assertNoNotice();
+        assert.equal(next.disabled, true);
+        await h.click('Load records');
+        await h.click('Next page');
+        assert.deepEqual(rowIds(root), ['rec_later']);
+        assertNoNotice();
+        assert.equal(next.disabled, true);
+        assert.deepEqual(
+            h.calls.map(({ operation, input }) => [
+                operation,
+                input.selectedCustomViewId,
+                input.airtableOffset,
+            ]),
+            [
+                null,
+                null,
+                null,
+                olderCursor,
+                null,
+                currentCursor,
+                null,
+                finalCursor,
+            ].map((offset, index) => [
+                'list',
+                index < 4 ? 'view_example' : 'view_other',
+                offset,
+            ])
+        );
+        assert.deepEqual(h.calls.at(-1).input.alreadyLoadedRecordIds, [
+            'rec_later',
+        ]);
+        assert.deepEqual(
+            h.failures.map(({ message }) => message),
+            ['Synthetic first-page failure.', 'Synthetic next-page failure.']
+        );
+        assert.deepEqual(h.handoffs, []);
+        assert.deepEqual(h.networkAttempts, []);
+    } finally {
+        await h.dispose();
+    }
+
+    for (const portal of [editablePortal(), kanbanPortal()]) {
+        const config =
+            portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig;
+        config.customNoRecordsFoundMessage = custom;
+        if (config.layout === 'kanban')
+            config.customViews[0].config.disableEditingForCustomView = true;
+        const h = await mount({
+            portal,
+            handlers: { list: () => page([], olderCursor) },
+        });
+        try {
+            await h.click('Load records');
+            assert.equal(
+                h.view.node.querySelectorAll(portalEmptyNotice).length,
+                0
+            );
+            assert.equal(
+                [...h.view.node.querySelectorAll('p')].filter(
+                    (node) => node.textContent === 'No matching records.'
+                ).length,
+                1
+            );
+            assert.equal(button(h.view.node, 'Next page').disabled, false);
+            assert.deepEqual(
+                h.calls.map(({ operation }) => operation),
+                ['list']
+            );
+            assert.deepEqual(h.handoffs, []);
+            assert.deepEqual(h.failures, []);
+            assert.deepEqual(h.networkAttempts, []);
+        } finally {
+            await h.dispose();
+        }
+    }
+}
+
 const linkedCellFixture = () => {
     const portal = editablePortal();
     portal.payload.linkedRecordFieldIdToDetailFields.fld_children = [
@@ -2760,7 +3011,7 @@ export async function checkBrowserPortalExample({
         );
 
         await check(
-            'failed/cancelled next pages require a fresh first read, and retirement drops child responses',
+            'paged emptiness follows accepted ownership, and failure or retirement blocks stale pages and children',
             async () => {
                 for (const cancelled of [false, true]) {
                     const late = deferred();
@@ -2823,6 +3074,8 @@ export async function checkBrowserPortalExample({
                     true
                 );
                 await h.dispose();
+                await checkTerminalEmptyPages(mount);
+                await checkTerminalEmptyOwnership(mount);
             }
         );
 

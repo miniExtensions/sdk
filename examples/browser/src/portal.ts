@@ -261,6 +261,25 @@ const websiteOpenLabels = {
     ca: 'Obre l’enllaç',
 } satisfies Record<PortalLoadedResult['language'], string>;
 
+// Portal translations for the native no_values_text('records') presentation.
+const emptyRecordsLabels = {
+    en: 'No Records',
+    es: 'Sin Registros',
+    fr: 'Pas de Enregistrements',
+    vi: 'Không có Bản ghi',
+    nl: 'Geen Records',
+    de: 'Keine Datensätze',
+    ja: 'いいえレコード',
+    ko: '아니요 기록',
+    pt: 'Sem Registros',
+    cs: 'Žádné záznamy',
+    he: 'אין רשומות',
+    it: 'Nessun Record',
+    ka: 'არცერთი ჩანაწერები',
+    'zh-Hans': '没有记录',
+    ca: 'Sense Registres',
+} satisfies Record<PortalLoadedResult['language'], string>;
+
 const websiteLinkClass = 'portal-grid-website-link';
 const gridButtonLinkClass = 'portal-grid-physical-button-link';
 
@@ -921,6 +940,9 @@ export const createPortalView = (options: {
     card.append(eligibilityMessage);
     const actions = element('div', undefined, 'actions');
     const results = element('div', undefined, 'table-scroll');
+    const emptyRecords = element('p', undefined, 'hint');
+    emptyRecords.dataset.portalEmptyRecords = '';
+    emptyRecords.setAttribute('role', 'status');
     const sorting = element('section');
     const filtering = element('section');
     const cleanupPanel = element('section');
@@ -1020,6 +1042,7 @@ export const createPortalView = (options: {
         collection = null;
         childTitles = null;
         readRequired = true;
+        emptyRecords.remove();
         revokeRecordLinks();
         next.disabled = true;
         create.disabled = true;
@@ -2284,7 +2307,8 @@ export const createPortalView = (options: {
         const tbody = element('tbody');
         const view = selectedView();
         const allowEditing = view?.config?.disableEditingForCustomView !== true;
-        const isGrid = (layoutSetting('layout') ?? 'grid') === 'grid';
+        const layout = layoutSetting('layout') ?? 'grid';
+        const isGrid = layout === 'grid';
         const allowGridInlineEditing =
             allowEditing && layoutSetting('disableInlineEdit') !== true;
         const isReadOnlyGrid = isGrid && !allowGridInlineEditing;
@@ -3011,8 +3035,34 @@ export const createPortalView = (options: {
             ),
             table
         );
-        if (data.recordIds.length === 0)
-            results.append(element('p', 'No matching records.', 'hint'));
+        if (data.recordIds.length === 0) {
+            const settings = config();
+            const canEditRecords =
+                allowEditing &&
+                (configuredChildId(settings, false) != null ||
+                    (directRelationship() &&
+                        layoutSetting('allowUsersToUnlinkRecords') === true));
+            const readOnlyGridOrList =
+                (isReadOnlyGrid || layout === 'list') &&
+                !canEditRecords &&
+                creatingChildId() == null;
+            if (!readOnlyGridOrList) {
+                results.append(element('p', 'No matching records.', 'hint'));
+            } else if (
+                renderedCollection !== null &&
+                !readRequired &&
+                data.airtableOffset === null
+            ) {
+                const message = settings?.customNoRecordsFoundMessage;
+                emptyRecords.textContent =
+                    typeof message === 'string' && message.trim() !== ''
+                        ? message
+                        : Object.hasOwn(emptyRecordsLabels, page.language)
+                          ? emptyRecordsLabels[page.language]
+                          : emptyRecordsLabels.en;
+                results.append(emptyRecords);
+            }
+        }
         next.disabled = readRequired || data.airtableOffset == null;
         if (
             (options.recovery?.journal.unknown(options.recovery.owner).length ??

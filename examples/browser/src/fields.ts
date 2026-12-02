@@ -1996,10 +1996,6 @@ const rootNumberOptions = (schema: RuntimeFieldSchema) => {
             miniExtConfig != null &&
             'showThousandsSeparator' in miniExtConfig &&
             miniExtConfig.showThousandsSeparator === true,
-        required:
-            miniExtConfig != null &&
-            'required' in miniExtConfig &&
-            miniExtConfig.required === true,
     };
 };
 
@@ -2101,9 +2097,7 @@ function mountRootNumber(
         const draft = input.value;
         lastInput = draft;
         invalidDraft =
-            draft === '-' ||
-            (draft === '' && options.required) ||
-            !isLocalizedNumericInputValid(draft, options);
+            draft === '-' || !isLocalizedNumericInputValid(draft, options);
         if (invalidDraft) {
             render();
             return;

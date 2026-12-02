@@ -163,7 +163,8 @@ const edit = (
 const mountMain = async (
     test: TestContext,
     form: FormLoadedResult,
-    fieldId = 'fld_title'
+    fieldId = 'fld_title',
+    acceptEditSave = false
 ) => {
     const saves: SaveFormInput[] = [];
     const routes: string[] = [];
@@ -175,7 +176,19 @@ const mountMain = async (
         if (route === 'fetchExtensionForEndUser')
             return new Response(JSON.stringify(form));
         if (route === 'saveForm') {
-            saves.push(JSON.parse(String(init?.body)));
+            const save = JSON.parse(String(init?.body)) as SaveFormInput;
+            saves.push(save);
+            if (acceptEditSave) {
+                const record = save.formRecord;
+                assert.equal(record.type, 'edit');
+                return Response.json({
+                    type: 'saved',
+                    tableId: record.tableId,
+                    context: { type: 'direct-url' },
+                    loggedInUserRecord: null,
+                    record: { id: record.recordId, fields: record.data },
+                });
+            }
             return new Response(
                 JSON.stringify({
                     type: 'error',
@@ -386,7 +399,7 @@ const commaNumber = {
     allowNegativeNumbers: true,
 };
 
-const twoPageNumberForm = (): FormLoadedResult => {
+const twoPageNumberForm = (required: boolean): FormLoadedResult => {
     const { form, schema } = numberForm('none', false, 10, 2);
     const amount = {
         ...schema,
@@ -397,6 +410,7 @@ const twoPageNumberForm = (): FormLoadedResult => {
         },
         miniExtConfig: {
             ...commaNumber,
+            required,
             enableSectionHeader: true,
             headerSectionTitle: 'Validation',
         },
@@ -470,12 +484,21 @@ const twoPageNumberForm = (): FormLoadedResult => {
     return form;
 };
 
-for (const [entry, canonical] of [
-    ['12,50', 12.5],
-    ['12', 12],
+for (const [entry, canonical, required] of [
+    ['12,50', 12.5, false],
+    ['12', 12, false],
+    ['12,50', 12.5, true],
 ] as const) {
-    it(`reaches Finish from a fresh root Edit with ${entry} and saves numeric ${canonical} once`, async (test) => {
-        const h = await mountMain(test, twoPageNumberForm(), 'fld_amount');
+    const scenario = required
+        ? 'after a required Amount clear'
+        : 'from a fresh root Edit';
+    it(`reaches Finish ${scenario} with ${entry} and saves numeric ${canonical} once`, async (test) => {
+        const h = await mountMain(
+            test,
+            twoPageNumberForm(required),
+            'fld_amount',
+            true
+        );
         const form = h.input.closest('form');
         assert.ok(form);
         const visible = (node: { closest(selectors: string): unknown }) =>
@@ -508,8 +531,50 @@ for (const [entry, canonical] of [
         assert.equal(h.input.getAttribute('aria-invalid'), 'true');
         button('Next').click();
         assert.equal(visible(adjacent), false);
+        const requiredAlert = () =>
+            form.querySelector('[aria-label="Form pages"] [role="alert"]');
+        if (required) {
+            assert.ok(requiredAlert()?.closest('[hidden]'));
+            enter(h.input, '');
+            const next = button('Next');
+            next.focus();
+            next.click();
+            const alert = requiredAlert();
+            assert.ok(alert && visible(alert));
+            assert.equal(
+                alert.querySelector('h3')?.textContent,
+                'Veuillez corriger les champs suivants:'
+            );
+            const links = [...alert.querySelectorAll('li a[href]')];
+            assert.deepEqual(
+                links.map((link) => link.textContent),
+                ['Amount']
+            );
+            const [link] = links;
+            assert.ok(link);
+            assert.equal(link.getAttribute('href'), '#');
+            assert.equal(
+                link.closest('li')?.textContent,
+                'Amount (Le champ est obligatoire)'
+            );
+            const url = h.window.location.href;
+            const click = new h.window.MouseEvent('click', {
+                bubbles: true,
+                cancelable: true,
+            });
+            link.dispatchEvent(click);
+            assert.ok(click.defaultPrevented);
+            assert.ok(h.window.document.activeElement === h.input);
+            assert.equal(h.input.value, '');
+            assert.equal(h.input.getAttribute('aria-invalid'), 'false');
+            assert.equal(h.window.location.href, url);
+            assert.equal(visible(adjacent), false);
+            assert.deepEqual(h.routes, ['fetchExtensionForEndUser']);
+            assert.equal(h.saves.length, 0);
+        }
         enter(h.input, entry);
         assert.equal(h.input.getAttribute('aria-invalid'), 'false');
+        if (required) assert.ok(requiredAlert()?.closest('[hidden]'));
         assert.equal(h.input.value, entry === '12' ? '12,00' : entry);
         button('Next').click();
         await waitFor(() => visible(adjacent));
@@ -518,7 +583,12 @@ for (const [entry, canonical] of [
         assert.deepEqual(h.routes, ['fetchExtensionForEndUser']);
         assert.equal(h.saves.length, 0);
         button('Save').click();
-        await waitFor(() => h.saves.length === 1);
+        await waitFor(
+            () =>
+                h.window.document.getElementById('status')?.textContent ===
+                'Saved record rec_numeric_validation.'
+        );
+        assert.equal(h.saves.length, 1);
         assert.deepEqual(h.routes, ['fetchExtensionForEndUser', 'saveForm']);
         assert.deepEqual(h.saves[0]?.formRecord, {
             type: 'edit',
@@ -593,7 +663,7 @@ it('rejects whole invalid Number input, clears its blocker on repair and writes 
     assert.deepEqual(h.saves, []);
 });
 
-it('checks required and negative Number policy before committing a draft', async (test) => {
+it('enforces negative Number policy and binds a required clear as null', async (test) => {
     const h = await mountBinding(
         test,
         'none',
@@ -602,15 +672,21 @@ it('checks required and negative Number policy before committing a draft', async
         { ...commaNumber, allowNegativeNumbers: false, required: true },
         { precision: 2 }
     );
-    for (const value of ['-1,25', '']) {
-        edit(h.window, h.input, value);
-        assert.equal(h.control.invalidInput?.(), h.input);
-        assert.equal(h.binding.getSnapshot().value, 10);
-        assert.deepEqual(h.writes, []);
-    }
+    edit(h.window, h.input, '-1,25');
+    assert.equal(h.control.invalidInput?.(), h.input);
+    assert.equal(h.binding.getSnapshot().value, 10);
+    assert.deepEqual(h.writes, []);
+    edit(h.window, h.input, '');
+    assert.ok(
+        h.control.invalidInput?.() === null,
+        'A clear must not report invalid syntax.'
+    );
+    assert.equal(h.control.read(), null);
+    assert.deepEqual(h.writes, [null]);
     edit(h.window, h.input, '12');
-    assert.equal(h.binding.getSnapshot().value, 12);
     assert.equal(h.control.invalidInput?.(), null);
+    assert.equal(h.control.read(), 12);
+    assert.deepEqual(h.writes, [null, 12]);
 });
 
 it('rejects a stale root Number edit after replacement, permission loss, masking or retirement', async (test) => {

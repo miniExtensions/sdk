@@ -568,6 +568,7 @@ const browserStarterFiles = [
     'src/ratingPresentation.ts',
     'src/customFieldRenderer.ts',
     'src/portal.ts',
+    'src/portalChildTitle.ts',
     'src/portalDuplicate.ts',
     'src/confirmation.ts',
     'src/loginSignupCopy.ts',

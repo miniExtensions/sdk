@@ -134,6 +134,26 @@ const websiteOpenLabels = {
 } satisfies Record<PortalLoadedResult['language'], string>;
 
 const websiteLinkClass = 'portal-grid-website-link';
+const gridButtonLinkClass = 'portal-grid-physical-button-link';
+
+const gridButtonTarget = (
+    config: RuntimeLinkedRecordDetailField['miniExtConfig']
+) => {
+    const target =
+        config && 'openLinkType' in config ? config.openLinkType : undefined;
+    if (target === undefined) return '_blank';
+    return target === '_blank' || target === '_self' || target === '_parent'
+        ? target
+        : null;
+};
+
+const gridButtonHref = (value: string): string | null => {
+    if (!value.startsWith('/')) return getValidFormUrlHref(value);
+    return value.startsWith('//') ||
+        /[\s\\\u0000-\u001f\u007f]|%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(value)
+        ? null
+        : value;
+};
 
 const portalCollaboratorDisplayValue = (
     value: AirtableValue
@@ -157,8 +177,11 @@ const portalCollaboratorDisplayValue = (
 // Keep native value access lazy so a concealed value is never formatted first.
 const portalCellSummary = (
     displayConfig: unknown,
-    format: (websiteCaption?: string | null) => string | HTMLAnchorElement,
-    isCurrent: () => boolean,
+    format: (
+        websiteCaption: string | null | undefined,
+        isPresentationCurrent: () => boolean
+    ) => string | HTMLAnchorElement,
+    isCurrent: (includeCriteriaEditorEpoch?: boolean) => boolean,
     allowWebsiteButton: boolean
 ): string | HTMLAnchorElement => {
     const unavailable = 'Value unavailable';
@@ -173,8 +196,8 @@ const portalCellSummary = (
     const sameFlags = (before: unknown[], after: unknown[]) =>
         before.every((flag, index) => Object.is(flag, after[index]));
     try {
-        const policy = () => {
-            if (!isCurrent()) return null;
+        const policy = (includeCriteriaEditorEpoch = true) => {
+            if (!isCurrent(includeCriteriaEditorEpoch)) return null;
             if (displayConfig == null)
                 return {
                     type: 'plain',
@@ -189,7 +212,7 @@ const portalCellSummary = (
                         (flag) =>
                             flag !== undefined && typeof flag !== 'boolean'
                     ) ||
-                !isCurrent()
+                !isCurrent(includeCriteriaEditorEpoch)
             )
                 return null;
             if (flags[0] === true || flags[1] === true)
@@ -200,7 +223,10 @@ const portalCellSummary = (
                 (flags[4] === undefined || flags[4] === false)
             ) {
                 const caption = displayConfig.validUrlButtonLabel;
-                if (!sameFlags(flags, readFlags(displayConfig)) || !isCurrent())
+                if (
+                    !sameFlags(flags, readFlags(displayConfig)) ||
+                    !isCurrent(includeCriteriaEditorEpoch)
+                )
                     return null;
                 return {
                     type: 'website-button',
@@ -221,16 +247,18 @@ const portalCellSummary = (
         if (before === null || before.type === 'unavailable')
             return unavailable;
         if (before.type === 'masked') return mask;
-        const content = format(before.caption);
+        const samePresentation = (after: ReturnType<typeof policy>) =>
+            after !== null &&
+            before.type === after.type &&
+            before.caption === after.caption &&
+            sameFlags(before.flags, after.flags);
+        const content = format(before.caption, () =>
+            samePresentation(policy(false))
+        );
         const after = policy();
         if (after === null || after.type === 'unavailable') return unavailable;
         if (after.type === 'masked') return mask;
-        if (
-            before.type !== after.type ||
-            before.caption !== after.caption ||
-            !sameFlags(before.flags, after.flags)
-        )
-            return unavailable;
+        if (!samePresentation(after)) return unavailable;
         return content;
     } catch {
         return unavailable;
@@ -650,9 +678,9 @@ export const createPortalView = (options: {
         cleanupPanel.replaceChildren();
     };
     let rowOpeners = new Map<string, PortalFormOpener>();
-    const revokeWebsiteLinks = (): void => {
+    const revokeRecordLinks = (): void => {
         for (const link of results.querySelectorAll<HTMLAnchorElement>(
-            `a.${websiteLinkClass}[href]`
+            `a.${websiteLinkClass}[href], a.${gridButtonLinkClass}[href]`
         )) {
             link.removeAttribute('href');
             link.inert = true;
@@ -663,7 +691,7 @@ export const createPortalView = (options: {
         const previous = collection;
         collection = null;
         readRequired = true;
-        revokeWebsiteLinks();
+        revokeRecordLinks();
         next.disabled = true;
         create.disabled = true;
         retireCriteriaEditors();
@@ -959,7 +987,7 @@ export const createPortalView = (options: {
         // Cleanup is not an empty successful read and grants no actions.
         criteriaReadRequired = true;
         readRequired = true;
-        revokeWebsiteLinks();
+        revokeRecordLinks();
         next.disabled = true;
         create.disabled = true;
         closeEditor();
@@ -1765,7 +1793,7 @@ export const createPortalView = (options: {
     const renderRecords = (): void => {
         rowOpeners = new Map();
         const openers = new Map<string, PortalFormOpener>();
-        revokeWebsiteLinks();
+        revokeRecordLinks();
         results.replaceChildren();
         if (!selectionAvailable()) return;
         const linkedTableId = tableId();
@@ -1879,7 +1907,7 @@ export const createPortalView = (options: {
                 const cell = portalSummaryCell(
                     portalCellSummary(
                         column.displayConfig,
-                        (websiteCaption) => {
+                        (websiteCaption, isPresentationCurrent) => {
                             const value = record.fields[column.fieldId];
                             const config = recordField.config;
                             if (websiteCaption !== undefined) {
@@ -1901,6 +1929,75 @@ export const createPortalView = (options: {
                                     event.stopPropagation()
                                 );
                                 return link;
+                            }
+                            if (
+                                isGrid &&
+                                recordField.isComputed === true &&
+                                config.type === AirtableFieldType.BUTTON
+                            ) {
+                                const target = gridButtonTarget(
+                                    column.displayConfig
+                                );
+                                if (target !== null) {
+                                    if (value == null) return '';
+                                    if (
+                                        !isObject(value) ||
+                                        !('label' in value) ||
+                                        typeof value.label !== 'string'
+                                    )
+                                        return 'Value unavailable';
+                                    const { label } = value;
+                                    const url =
+                                        'url' in value ? value.url : null;
+                                    const href =
+                                        typeof url === 'string'
+                                            ? gridButtonHref(url)
+                                            : null;
+                                    if (href === null) return label;
+                                    const link = element(
+                                        'a',
+                                        label,
+                                        gridButtonLinkClass
+                                    );
+                                    link.setAttribute('href', href);
+                                    link.target = target;
+                                    link.rel = 'noopener noreferrer';
+                                    const validate = (event: Event) => {
+                                        event.stopPropagation();
+                                        try {
+                                            if (
+                                                rowIsCurrent() &&
+                                                row.contains(link) &&
+                                                !readRequired &&
+                                                !needsRefresh &&
+                                                link.getAttribute('href') ===
+                                                    href &&
+                                                isPresentationCurrent() &&
+                                                gridButtonTarget(
+                                                    column.displayConfig
+                                                ) === target &&
+                                                record.fields[
+                                                    column.fieldId
+                                                ] === value &&
+                                                value.label === label &&
+                                                'url' in value &&
+                                                value.url === url
+                                            )
+                                                return;
+                                        } catch {
+                                            // A stale or invalid presentation does not navigate.
+                                        }
+                                        link.removeAttribute('href');
+                                        event.preventDefault();
+                                    };
+                                    for (const event of [
+                                        'click',
+                                        'auxclick',
+                                        'contextmenu',
+                                    ])
+                                        link.addEventListener(event, validate);
+                                    return link;
+                                }
                             }
                             if (
                                 config.type ===
@@ -2085,13 +2182,14 @@ export const createPortalView = (options: {
                                 return readOnlyBarcodeText(value);
                             return displayValue(value);
                         },
-                        () => {
+                        (includeCriteriaEditorEpoch) => {
                             const current = renderedData.detailFields.filter(
                                 (detail) => detail.fieldId === column.fieldId
                             );
                             return (
-                                summaryIsCurrent() &&
+                                summaryIsCurrent(includeCriteriaEditorEpoch) &&
                                 current.length === 1 &&
+                                current[0]?.isHidden !== true &&
                                 current[0]?.miniExtConfig ===
                                     column.displayConfig
                             );
@@ -2512,7 +2610,7 @@ export const createPortalView = (options: {
                     // The helper owns failure/cancellation recovery. Keep any
                     // last accepted next-page rows for display only.
                     if (collection === owner) {
-                        revokeWebsiteLinks();
+                        revokeRecordLinks();
                         next.disabled = true;
                         create.disabled = true;
                     }

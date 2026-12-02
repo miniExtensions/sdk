@@ -38,6 +38,7 @@ const starterFiles = [
     'src/fields.ts',
     'src/ratingPresentation.ts',
     'src/portal.ts',
+    'src/portalChildTitle.ts',
     'src/portalDuplicate.ts',
     'src/dom.ts',
     'src/drafts.ts',

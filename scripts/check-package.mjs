@@ -499,6 +499,7 @@ import {
 } from './form-visibility-recipe-checks.mjs';
 import { checkBrowserPortalExample } from './browser-portal-example-checks.mjs';
 import { checkBrowserGridRichTextExample } from './browser-grid-rich-text-example-checks.mjs';
+import { checkBrowserPortalChildTitleExample } from './browser-portal-child-title-example-checks.mjs';
 import { checkBrowserSelectExample } from './browser-select-example-checks.mjs';
 import { checkSectionProjectionRecipe } from './section-projection-recipe-checks.mjs';
 import { checkFormPageReviewRecipe } from './form-page-review-recipe-checks.mjs';
@@ -567,6 +568,7 @@ const browserStarterFiles = [
     'src/ratingPresentation.ts',
     'src/customFieldRenderer.ts',
     'src/portal.ts',
+    'src/portalChildTitle.ts',
     'src/portalDuplicate.ts',
     'src/confirmation.ts',
     'src/loginSignupCopy.ts',
@@ -4865,6 +4867,15 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
             );
         }
         if (example === 'browser') {
+            const childTitles = await checkBrowserPortalChildTitleExample({
+                generatedDirectory: join(directory, '.generated'),
+                happyDomModulePath: require.resolve('happy-dom'),
+            });
+            assert.equal(childTitles.length, 13);
+            console.log(
+                'Installed browser starter Portal child titles:',
+                JSON.stringify(childTitles)
+            );
             const gridRichTextStarter = await checkBrowserGridRichTextExample({
                 generatedDirectory: join(directory, '.generated'),
                 happyDomModulePath: require.resolve('happy-dom'),

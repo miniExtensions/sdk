@@ -139,6 +139,152 @@ const linkedCellFixture = () => {
     return { portal, loaded };
 };
 
+const checkReadOnlyGridNumberSummaries = async (mount) => {
+    const cases = [
+        {
+            name: 'read-only Grid',
+            values: [0, 1234.5, -12.345, null, undefined],
+            expected: ['0,00', '1 234,50', '-12,35', '', ''],
+        },
+        {
+            name: 'read-only custom Grid without grouping',
+            layout: { disableInlineEdit: false },
+            view: {
+                viewBehavior: 'custom',
+                layout: 'grid',
+                disableInlineEdit: true,
+            },
+            display: { showThousandsSeparator: false },
+            expected: ['1234,50'],
+        },
+        {
+            name: 'Grid view with editing disabled',
+            layout: { disableInlineEdit: false },
+            view: { disableEditingForCustomView: true },
+            expected: ['1 234,50'],
+        },
+        {
+            name: 'editable Grid',
+            layout: { disableInlineEdit: false },
+            editable: true,
+            expected: ['1234.5'],
+        },
+        {
+            name: 'individually read-only Number in an editable custom Grid',
+            view: { viewBehavior: 'custom', layout: 'grid' },
+            child: { readOnly: true },
+            expected: ['1234.5'],
+        },
+        {
+            name: 'read-only List',
+            layout: { layout: 'list' },
+            expected: ['1234.5'],
+        },
+        {
+            name: 'computed Number',
+            isComputed: true,
+            expected: ['1234.5'],
+        },
+        {
+            name: 'masked Number',
+            display: { obscurePassword: true },
+            expected: ['••••••••'],
+        },
+        {
+            name: 'Percent',
+            type: 'percent',
+            values: [0.375],
+            expected: ['37.50%'],
+        },
+    ];
+    for (const example of cases) {
+        const portal = editablePortal();
+        const config =
+            portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig;
+        Object.assign(
+            config,
+            { layout: 'grid', disableInlineEdit: true },
+            example.layout
+        );
+        Object.assign(config.customViews[0].config, example.view);
+        const [adjacent, number] =
+            portal.payload.linkedRecordFieldIdToDetailFields.fld_children;
+        const type = example.type ?? 'number';
+        const records = (example.values ?? [1234.5]).map((value, index) =>
+            record(`rec_number_${index}`, `Unchanged neighbor ${index}`, value)
+        );
+        const loaded = page(records, null, {
+            customViewDetailFields: {
+                fld_children: [
+                    adjacent,
+                    {
+                        ...number,
+                        miniExtConfig: {
+                            numberSeparator: 'space-comma',
+                            showThousandsSeparator: true,
+                            ...example.display,
+                        },
+                        childFormField: {
+                            idOrName: { type: 'id', id: number.fieldId },
+                            config: {
+                                type,
+                                config: {
+                                    numberSeparator: 'period-comma',
+                                    showThousandsSeparator: false,
+                                    ...example.child,
+                                },
+                            },
+                        },
+                    },
+                ],
+            },
+        });
+        Object.assign(
+            loaded.tableIdsToLinkedTableStates.tbl_children.airtableFields[1],
+            {
+                isComputed: example.isComputed === true,
+                config: { type, options: { precision: 2 } },
+            }
+        );
+        const original = structuredClone({ portal, loaded });
+        const h = await mount({ portal, handlers: { list: () => loaded } });
+        try {
+            let submits = 0;
+            h.view.node.addEventListener('submit', () => submits++);
+            await h.click('Load records');
+            const rows = [...h.view.node.querySelectorAll('tbody tr')];
+            assert.deepEqual(
+                rows.map((row) => {
+                    const [title, amount] = row.querySelectorAll('td');
+                    return [
+                        row.dataset.recordId,
+                        title.firstChild?.textContent ?? '',
+                        amount.textContent,
+                    ];
+                }),
+                records.map(({ id, fields }, index) => [
+                    id,
+                    fields.fld_title,
+                    example.expected[index] +
+                        (example.editable ? 'Edit cell' : ''),
+                ]),
+                example.name
+            );
+            assert.deepEqual(
+                h.calls.map(({ operation }) => operation),
+                ['list']
+            );
+            assert.deepEqual(h.handoffs, []);
+            assert.deepEqual(h.failures, []);
+            assert.deepEqual(h.networkAttempts, []);
+            assert.deepEqual({ portal, loaded }, original);
+            assert.equal(submits, 0);
+        } finally {
+            await h.dispose();
+        }
+    }
+};
+
 const checkSingleSelectSummaries = async (mount) => {
     const cases = [
         { name: 'captions on', captions: true },
@@ -1885,8 +2031,9 @@ export async function checkBrowserPortalExample({
         );
 
         await check(
-            'installed starter row summaries preserve masks and allow only admitted read-only Website links without writes',
+            'installed starter row summaries preserve masks and scope Number formatting and Website links to their admitted cells',
             async () => {
+                await checkReadOnlyGridNumberSummaries(mount);
                 const address = 'https://example.com/project-website';
                 const caption = 'Open project website';
                 const websiteButton = {

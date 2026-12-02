@@ -69,6 +69,12 @@ label {
     clip-path: inset(50%);
     white-space: nowrap;
 }
+.starter-country-phone-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 8rem) minmax(0, 1fr);
+    gap: 8px;
+    margin-top: 6px;
+}
 .starter-single-select-list {
     display: grid;
     gap: 8px;

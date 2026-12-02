@@ -9,6 +9,7 @@ import {
     htmlDescriptionBrowserStyle,
     htmlDescriptionBrowserImagePath,
     htmlDescriptionBrowserImageSource,
+    htmlDescriptionFrameOrigin,
     htmlDescriptionEditorReferenceBrowserSource,
     htmlDescriptionEditorReferenceBrowserStyle,
     prepareHTMLDescriptionEditorReference,
@@ -178,7 +179,7 @@ export async function prepareHTMLDescriptionNativeFixtures({
     allowed.set(
         '/html-description.html',
         Buffer.from(
-            `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'"><title>Standalone complete HTML descriptions</title><link rel="stylesheet" href="/html-description.css"><link rel="stylesheet" href="/html-description-fixture.css"></head><body><div id="root"></div><script type="module" src="/html-description.js"></script></body></html>`
+            `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; frame-src ${htmlDescriptionFrameOrigin}; connect-src 'none'; base-uri 'none'; form-action 'none'"><title>Standalone complete HTML descriptions</title><link rel="stylesheet" href="/html-description.css"><link rel="stylesheet" href="/html-description-fixture.css"></head><body><div id="root"></div><script type="module" src="/html-description.js"></script></body></html>`
         )
     );
 

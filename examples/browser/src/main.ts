@@ -13,6 +13,7 @@ import {
     type MiniExtensionsClient,
     type PortalLoadedResult,
     type RuntimeSession,
+    type RuntimeLanguage,
     type SaveFormInput,
     type AirtableValue,
     type RuntimeQuery,
@@ -28,6 +29,7 @@ import {
 } from '@miniextensions/sdk/auth';
 import {
     composeFormFieldVisibility,
+    sanitizeQuillHTML,
     createFormFieldBindings,
     createFormPageOwner,
     FormPageError,
@@ -105,6 +107,7 @@ import {
     requestConfirmation,
     type ConfirmationOptions,
 } from './confirmation.js';
+import { missingLoginRecordCopy } from './loginSignupCopy.js';
 
 import { createRememberedSession } from './rememberedSession.js';
 import {
@@ -199,7 +202,27 @@ let connection: {
 let request: AbortController | null = null;
 const pendingChildDeleteCancels = new WeakMap<AbortSignal, () => boolean>();
 let disposeFormControls = (): void => {};
-let outerEditNavigation: DOMPortalSidePanelNavigation | null = null;
+const adjacentEditLabels = {
+    en: ['Previous record', 'Next record'],
+    es: ['Anterior', 'Siguiente'],
+    fr: ['Précédent', 'Suivant'],
+    vi: ['Trước', 'Kế tiếp'],
+    nl: ['Vorige', 'Volgende'],
+    de: ['Vorherige', 'Nächster'],
+    ja: ['前', '次へ'],
+    ko: ['이전', '다음'],
+    pt: ['Anterior', 'Próximo'],
+    cs: ['Předchozí', 'Další'],
+    he: ['קודם', 'הבא'],
+    it: ['Precedente', 'Avanti'],
+    ka: ['წინა', 'შემდეგი'],
+    'zh-Hans': ['上一个', '下一步'],
+    ca: ['Anterior', 'Següent'],
+} satisfies Record<RuntimeLanguage, readonly [string, string]>;
+let outerEditNavigation: {
+    language: RuntimeLanguage;
+    controls: DOMPortalSidePanelNavigation;
+} | null = null;
 let refreshOuterEditFrame = (): void => {};
 let updateFormActivity = (): void => {};
 const sessionKey = (client: MiniExtensionsClient): string =>
@@ -292,15 +315,17 @@ const sessionSummary = (): void => {
             : `Visitor ${activeVisitor} · ${count === 0 ? 'Anonymous' : 'Authenticated session'} · ${visitor.remembered ? 'remembering opted in for this tab' : 'memory only'}${visitor.pendingSessionCleanup.size > 0 ? ' · storage cleanup pending' : ''}`;
 };
 
+type RequestContext = {
+    visitor: Visitor;
+    client: MiniExtensionsClient;
+    signal: AbortSignal;
+    current(): boolean;
+};
+
 /** Every response must still belong to its visitor, session and connection. */
 const run = async (
     description: string,
-    action: (context: {
-        visitor: Visitor;
-        client: MiniExtensionsClient;
-        signal: AbortSignal;
-        current(): boolean;
-    }) => Promise<void>,
+    action: (context: RequestContext) => Promise<void>,
     ownsUI: () => boolean = () => true,
     ownsBusyLease: () => boolean = ownsUI
 ): Promise<void> => {
@@ -675,10 +700,61 @@ const renderPassword = (
     screenNode.append(card);
 };
 
+const missingLoginRecordErrors = {
+    en: 'Could not find record.',
+    es: 'No se pudo encontrar el registro.',
+    fr: 'Impossible de trouver l’enregistrement.',
+    vi: 'Không thể tìm thấy bản ghi.',
+    nl: 'Kon record niet vinden.',
+    de: 'Datensatz konnte nicht gefunden werden.',
+    ja: 'レコードが見つかりませんでした。',
+    ko: '레코드를 찾을 수 없습니다.',
+    pt: 'Não foi possível encontrar o registro.',
+    cs: 'Záznam se nepodařilo najít.',
+    he: 'לא ניתן למצוא רשומה.',
+    it: 'Impossibile trovare il record.',
+    ka: 'ჩანაწერი ვერ მოიძებნა.',
+    'zh-Hans': '找不到记录。',
+    ca: "No s'ha pogut trobar el registre.",
+} satisfies Record<RuntimeLanguage, string>;
+
 const renderLogin = (page: LoginPageResult): void => {
     const visitor = visitors[activeVisitor];
+    const revision = visitor.revision;
     const card = element('form', undefined, 'card');
-    card.append(element('h2', 'Visitor login'));
+    const ownsLoginCard = () =>
+        card.isConnected &&
+        visitors[activeVisitor] === visitor &&
+        visitor.revision === revision &&
+        visitor.screen === page;
+    const publicFields = page.payload.publicFields;
+    const copy =
+        publicFields.type === 'form' && visitor.verification == null
+            ? publicFields.state
+            : null;
+    const heading =
+        copy?.enableLoginPageTitle === true &&
+        typeof copy.loginPageTitle === 'string' &&
+        copy.loginPageTitle.trim()
+            ? copy.loginPageTitle
+            : 'Visitor login';
+    card.append(element('h2', heading));
+    if (
+        copy?.enableLoginPageSubtitle === true &&
+        typeof copy.loginPageSubtitle === 'string' &&
+        copy.loginPageSubtitle.trim()
+    ) {
+        const html = sanitizeQuillHTML(copy.loginPageSubtitle);
+        if (html !== '') {
+            const instructions = element(
+                'div',
+                undefined,
+                'starter-form-login-instructions'
+            );
+            instructions.innerHTML = html;
+            card.append(instructions);
+        }
+    }
     const controls = new Map<string, HTMLInputElement>();
     const fields = element('div', undefined, 'fields');
     for (const name of page.payload.loginFieldNames) {
@@ -699,7 +775,13 @@ const renderLogin = (page: LoginPageResult): void => {
     }
     card.append(fields);
     const actions = element('div', undefined, 'actions');
-    const submit = element('button', 'Log in and use session');
+    const submitLabel =
+        copy?.enableLoginPageCustomSubmitButtonLabel === true &&
+        typeof copy.loginPageSubmitButtonLabel === 'string' &&
+        copy.loginPageSubmitButtonLabel.trim()
+            ? copy.loginPageSubmitButtonLabel
+            : 'Log in and use session';
+    const submit = element('button', submitLabel);
     submit.type = 'submit';
     actions.append(submit);
     const credentials = () =>
@@ -713,96 +795,179 @@ const renderLogin = (page: LoginPageResult): void => {
         if (codeInput != null) codeInput.value = '';
         codeForm?.remove();
     };
-    if (settings(page.payload.publicFields).ifRecordDoesNotExist === 'signUp') {
-        actions.append(
-            button('Sign up', () => {
-                void run(
-                    'Creating a visitor account…',
-                    async ({ visitor: owner, client, signal, current }) => {
-                        if (
-                            !card.isConnected ||
-                            owner !== visitor ||
-                            owner.screen !== page
-                        )
-                            return;
-                        const signUpCredentials = credentials();
-                        retireVerification(owner);
-                        const result = await client.auth.signUp(
-                            {
-                                extensionId: page.extensionId,
-                                signUpCredentials,
-                            },
-                            { signal }
-                        );
-                        if (current())
-                            status(
-                                result.ok
-                                    ? 'Sign-up accepted. Use the configured login flow to continue.'
-                                    : 'Sign-up was not accepted.',
-                                !result.ok
-                            );
-                    }
-                );
-            })
+    const canSignUp =
+        settings(page.payload.publicFields).ifRecordDoesNotExist === 'signUp';
+    type MissingSignupAttempt = {
+        submitted: ReturnType<typeof credentials>;
+        current: () => boolean;
+    };
+    const showDefaultMissingRecord = () =>
+        status('No matching login record was found.', true);
+    const loginWithCredentials = async (
+        { visitor: owner, client, signal, current }: RequestContext,
+        loginCredentials: ReturnType<typeof credentials>,
+        onMissing = showDefaultMissingRecord
+    ): Promise<(() => void) | undefined> => {
+        const flow = owner.authentication?.flow;
+        const result =
+            flow?.screen === 'login_page'
+                ? await flow.login({ loginCredentials }, { signal })
+                : await client.auth.login(
+                      { extensionId: page.extensionId, loginCredentials },
+                      { signal }
+                  );
+        if (!current() || !ownsLoginCard()) return;
+        if (result.type === 'found-record')
+            return applyLogin(
+                owner,
+                page,
+                'encryptedLoginToken' in result
+                    ? result.encryptedLoginToken
+                    : '',
+                signal,
+                'grant' in result ? result.grant : undefined
+            );
+        if (result.type === 'no-record') {
+            onMissing();
+            return;
+        }
+        owner.verification = {
+            loginPage: page,
+            verificationId:
+                'verificationId' in result ? result.verificationId : '',
+            ...('challenge' in result ? { challenge: result.challenge } : {}),
+        };
+        render();
+        status(
+            `A verification ${result.verificationType === 'email' ? 'email' : 'message'} was sent to ${getLoginVerificationDestination(page, result)}.`
         );
-    }
+    };
+    let signupRequiresDecision = false;
+    let signupDecisionPending = false;
+    const signUp = async (attempt?: MissingSignupAttempt): Promise<void> => {
+        let continueLoading: (() => void) | undefined;
+        await run('Creating a visitor account…', async (context) => {
+            const { visitor: owner, client, signal, current } = context;
+            const ownsSignup = () =>
+                current() && ownsLoginCard() && (attempt?.current() ?? true);
+            if (
+                owner !== visitor ||
+                !ownsSignup() ||
+                (attempt === undefined && signupRequiresDecision)
+            )
+                return;
+            const signUpCredentials = attempt?.submitted ?? credentials();
+            retireVerification(owner);
+            const result = await client.auth.signUp(
+                {
+                    extensionId: page.extensionId,
+                    signUpCredentials,
+                },
+                { signal }
+            );
+            if (!ownsSignup()) return;
+            if (result.ok && attempt !== undefined) {
+                status('Checking visitor login…');
+                continueLoading = await loginWithCredentials(
+                    { ...context, current: ownsSignup },
+                    attempt.submitted
+                );
+                return;
+            }
+            status(
+                result.ok
+                    ? 'Sign-up accepted. Use the configured login flow to continue.'
+                    : 'Sign-up was not accepted.',
+                !result.ok
+            );
+        });
+        continueLoading?.();
+    };
+    const signUpButton = canSignUp
+        ? button('Sign up', () => {
+              if (ownsLoginCard() && !signupRequiresDecision) void signUp();
+          })
+        : null;
+    if (signUpButton != null) actions.append(signUpButton);
     card.append(actions);
     card.addEventListener('submit', (event) => {
         event.preventDefault();
+        if (!ownsLoginCard() || signupDecisionPending) return;
         let continueLoading: (() => void) | undefined;
-        void run(
-            'Checking visitor login…',
-            async ({ visitor: owner, client, signal, current }) => {
-                if (
-                    !card.isConnected ||
-                    owner !== visitor ||
-                    owner.screen !== page
-                )
-                    return;
-                const loginCredentials = credentials();
-                retireVerification(owner);
-                const flow = owner.authentication?.flow;
-                const result =
-                    flow?.screen === 'login_page'
-                        ? await flow.login({ loginCredentials }, { signal })
-                        : await client.auth.login(
-                              {
-                                  extensionId: page.extensionId,
-                                  loginCredentials,
-                              },
-                              { signal }
-                          );
-                if (!current()) return;
-                if (result.type === 'found-record')
-                    continueLoading = applyLogin(
-                        owner,
-                        page,
-                        'encryptedLoginToken' in result
-                            ? result.encryptedLoginToken
-                            : '',
-                        signal,
-                        'grant' in result ? result.grant : undefined
-                    );
-                else if (result.type === 'no-record')
-                    status('No matching login record was found.', true);
-                else {
-                    owner.verification = {
-                        loginPage: page,
-                        verificationId:
-                            'verificationId' in result
-                                ? result.verificationId
-                                : '',
-                        ...('challenge' in result
-                            ? { challenge: result.challenge }
-                            : {}),
+        let missingRecord: MissingSignupAttempt | undefined;
+        void run('Checking visitor login…', async (context) => {
+            const { visitor: owner, current } = context;
+            if (owner !== visitor || !ownsLoginCard()) return;
+            const loginCredentials = credentials();
+            retireVerification(owner);
+            continueLoading = await loginWithCredentials(
+                context,
+                loginCredentials,
+                () => {
+                    if (copy?.ifRecordDoesNotExist === 'errorMessage') {
+                        const message =
+                            copy.customErrorMessageIfRecordDoesNotExist;
+                        const fallback = Object.hasOwn(
+                            missingLoginRecordErrors,
+                            page.language
+                        )
+                            ? missingLoginRecordErrors[page.language]
+                            : missingLoginRecordErrors.en;
+                        status(
+                            copy.enableCustomErrorMessage === true &&
+                                typeof message === 'string' &&
+                                message.trim()
+                                ? message
+                                : fallback,
+                            true
+                        );
+                        return;
+                    }
+                    showDefaultMissingRecord();
+                    if (
+                        page.payload.publicFields.type !== 'form' ||
+                        signUpButton == null
+                    )
+                        return;
+                    // Back returns to this Login card without making the
+                    // separate signup action a shortcut around the decision.
+                    signupRequiresDecision = true;
+                    signupDecisionPending = true;
+                    signUpButton.disabled = true;
+                    missingRecord = {
+                        submitted: loginCredentials,
+                        current,
                     };
-                    render();
-                    status(
-                        `A verification ${result.verificationType === 'email' ? 'email' : 'message'} was sent to ${getLoginVerificationDestination(page, result)}.`
-                    );
                 }
+            );
+        }).then(async () => {
+            if (missingRecord === undefined) {
+                continueLoading?.();
+                return;
             }
-        ).then(() => continueLoading?.());
+            const { submitted, current } = missingRecord;
+            const ownsAttempt = () => ownsLoginCard() && current();
+            let confirmed = false;
+            if (ownsAttempt()) {
+                const primary = page.payload.loginFieldNames[0];
+                const value =
+                    primary === undefined ? '' : (submitted[primary] ?? '');
+                const masked =
+                    primary !== undefined &&
+                    value !== '' &&
+                    shouldMaskLoginFieldInput(
+                        page.payload.fieldNamesToSchemas[primary]
+                    );
+                confirmed = await confirmCurrent(
+                    missingLoginRecordCopy(
+                        page.language,
+                        masked ? '••••••••' : value
+                    )
+                );
+            }
+            signupDecisionPending = false;
+            if (confirmed && ownsAttempt()) await signUp(missingRecord);
+        });
     });
     screenNode.append(card);
     const verification = visitor.verification;
@@ -944,6 +1109,12 @@ const renderForm = (page: FormLoadedResult): void => {
             element('p', formQueries.diagnostic, 'child-query-diagnostic')
         );
     card.noValidate = true; // Display the server's complete validation result.
+    if (presentOuterForm && recordId != null && opening?.recordTitle != null) {
+        const recordTitle = element('h2', opening.recordTitle);
+        recordTitle.dataset.portalChildRecordTitle = '';
+        recordTitle.title = opening.recordTitle;
+        card.append(recordTitle);
+    }
     card.append(element('h2', page.payload.extensionName ?? 'Custom Form'));
     const navigationSlot = adjacentEdit == null ? null : element('div');
     if (navigationSlot) card.append(navigationSlot);
@@ -1268,16 +1439,28 @@ const renderForm = (page: FormLoadedResult): void => {
     };
     // The controller's accepted-render fence must be live before its first snapshot.
     attachForm();
-    if (adjacentEdit != null && outerPanel != null && navigationSlot != null) {
-        const controls = (outerEditNavigation ??=
-            createDOMPortalSidePanelNavigation({
-                document,
-                labels: {
-                    previous: 'Previous record',
-                    next: 'Next record',
-                    group: 'Adjacent records',
-                },
-            }));
+    if (
+        adjacentEdit != null &&
+        opening != null &&
+        outerPanel != null &&
+        navigationSlot != null
+    ) {
+        const portalLanguage = opening.root.language;
+        const language = Object.hasOwn(adjacentEditLabels, portalLanguage)
+            ? portalLanguage
+            : 'en';
+        if (outerEditNavigation?.language !== language) {
+            outerEditNavigation?.controls.dispose();
+            const [previous, next] = adjacentEditLabels[language];
+            outerEditNavigation = {
+                language,
+                controls: createDOMPortalSidePanelNavigation({
+                    document,
+                    labels: { previous, next, group: 'Adjacent records' },
+                }),
+            };
+        }
+        const { controls } = outerEditNavigation;
         const session = String(loadVersion);
         const isCurrent = (intent: PortalSidePanelNavigationRequest) =>
             currentBack() &&
@@ -1336,7 +1519,7 @@ const renderForm = (page: FormLoadedResult): void => {
         };
         refreshOuterEditFrame();
     } else {
-        outerEditNavigation?.clear();
+        outerEditNavigation?.controls.clear();
     }
     const bindingOwner =
         formClient == null || !ownsForm()
@@ -1770,7 +1953,9 @@ const renderForm = (page: FormLoadedResult): void => {
                         () =>
                             ownsRetainedPanelDraft() &&
                             !ownsForm() &&
-                            editedFields.has(fieldId)
+                            editedFields.has(fieldId),
+                        page.language,
+                        page.payload.formRecord.type === 'edit'
                     );
         controls.set(fieldId, control);
         if (manualPages) {
@@ -3542,10 +3727,16 @@ const renderForm = (page: FormLoadedResult): void => {
                             )
                             ? bindingOwner.field(error.fieldId).getSnapshot()
                             : undefined;
+                        const showDetails =
+                            field != null &&
+                            (controls
+                                .get(error.fieldId)
+                                ?.canPresentValidationDetails?.(field) ??
+                                canPresentFieldValidation(field));
                         errors.append(
                             element(
                                 'li',
-                                canPresentFieldValidation(field)
+                                showDetails
                                     ? `${field!.field!.title}: ${error.errorMessage}`
                                     : 'A field needs attention before saving.'
                             )
@@ -3920,7 +4111,7 @@ const render = (): void => {
     if (visitor.outerFormOpening?.page !== page)
         visitor.outerFormOpening = null;
     if (visitor.outerFormOpening?.navigation == null)
-        outerEditNavigation?.clear();
+        outerEditNavigation?.controls.clear();
     const restoration = visitor.restorationError;
     if (restoration) {
         const card = element('section', undefined, 'card');

@@ -319,6 +319,112 @@ it('renders enabled tabs in Type/Draw/Upload order and the exact upload accept l
     );
 });
 
+it('moves focus without switching the Signature draft until a tab is activated', async (t) => {
+    const f = await fixture(t, all);
+    const type = f.button('Type');
+    const draw = f.button('Draw');
+    const upload = f.button('Upload');
+    const tabs = [type, draw, upload];
+    const panelFor = (tab: typeof type) => {
+        const id = tab.getAttribute('aria-controls');
+        assert.ok(id);
+        const panel = f.window.document.getElementById(id);
+        assert.ok(panel instanceof f.window.HTMLElement);
+        assert.equal(panel.getAttribute('role'), 'tabpanel');
+        assert.equal(panel.getAttribute('aria-labelledby'), tab.id);
+        return panel;
+    };
+    const assertTabs = (selected: number, stop: number) => {
+        assert.deepEqual(
+            tabs.map((tab) => tab.getAttribute('aria-selected')),
+            tabs.map((_, index) => String(index === selected))
+        );
+        assert.deepEqual(
+            tabs.map((tab) => tab.tabIndex),
+            tabs.map((_, index) => (index === stop ? 0 : -1))
+        );
+        assert.deepEqual(
+            tabs.map((tab) => panelFor(tab).hidden),
+            tabs.map((_, index) => index !== selected)
+        );
+    };
+    const arrow = async (key: string) => {
+        const event = new f.window.KeyboardEvent('keydown', {
+            key,
+            bubbles: true,
+            cancelable: true,
+        });
+        await act(async () =>
+            f.window.document.activeElement?.dispatchEvent(event)
+        );
+        assert.equal(event.defaultPrevented, true);
+    };
+    const typed = f.container.querySelector('input[type=text]');
+    assert.ok(typed instanceof f.window.HTMLInputElement);
+    assertTabs(0, 0);
+    await f.type('Keyboard draft');
+    await act(async () => type.focus());
+    await arrow('ArrowRight');
+    assert.equal(f.window.document.activeElement, draw);
+    assertTabs(0, 1);
+    await arrow('ArrowLeft');
+    await arrow('ArrowLeft');
+    assert.equal(f.window.document.activeElement, upload);
+    assertTabs(0, 2);
+    assert.equal(typed.value, 'Keyboard draft');
+    assert.equal(f.container.querySelector('input[type=text]'), typed);
+    assert.equal(f.container.querySelector('input[type=file],canvas'), null);
+
+    await f.click('Upload');
+    assertTabs(2, 2);
+    const file = f.container.querySelector('input[type=file]');
+    assert.ok(file instanceof f.window.HTMLInputElement);
+    assert.equal(f.container.querySelector('input[type=text],canvas'), null);
+    await arrow('ArrowRight');
+    assert.equal(f.window.document.activeElement, type);
+    assertTabs(2, 0);
+    await act(async () => file.focus());
+    assertTabs(2, 2);
+    assert.deepEqual(f.pending, []);
+    assert.deepEqual(f.writes, []);
+    assert.deepEqual(f.recoveries, []);
+    assert.equal(f.submits, 0);
+});
+
+it('keeps one valid tab stop when a focused method is disabled and reenabled', async (t) => {
+    const f = await fixture(t, all);
+    const focused = f.button('Draw');
+    await act(async () => focused.focus());
+    assert.equal(focused.tabIndex, 0);
+    await f.update({ config: { ...all, allowDrawnSignature: false } });
+    assert.equal(f.container.querySelectorAll('[role=tab]').length, 2);
+    assert.equal(f.button('Type').tabIndex, 0);
+    const type = f.button('Type');
+    const event = new f.window.KeyboardEvent('keydown', {
+        key: 'ArrowRight',
+        bubbles: true,
+        cancelable: true,
+    });
+    await act(async () => {
+        type.focus();
+        type.dispatchEvent(event);
+    });
+    assert.equal(event.defaultPrevented, true);
+    assert.equal(f.window.document.activeElement, f.button('Upload'));
+    assert.equal(type.getAttribute('aria-selected'), 'true');
+    await f.update({ config: uploadOnly });
+    assert.equal(
+        f.container.querySelector('[role=tablist], [role=tabpanel]'),
+        null
+    );
+    assert.ok(f.container.querySelector('input[type=file]'));
+    await f.update({ config: all });
+    assert.equal(f.button('Upload').getAttribute('aria-selected'), 'true');
+    assert.equal(f.button('Upload').tabIndex, 0);
+    assert.equal(f.button('Draw').tabIndex, -1);
+    assert.equal(f.button('Type').tabIndex, -1);
+});
+
 it('renders no producer or actions when all methods are disabled', async (t) => {
     const f = await fixture(t, {
         allowDrawnSignature: false,

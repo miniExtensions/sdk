@@ -227,7 +227,10 @@ export {
     type FormPageErrorReason,
 } from './pages.js';
 export type { FormPageProblem } from './pageValidation.js';
-export { checkIfPageUrlIsValid as checkIfFormUrlIsValid } from './pageUrlValidation.js';
+export {
+    checkIfPageUrlIsValid as checkIfFormUrlIsValid,
+    getValidUrlHref as getValidFormUrlHref,
+} from './pageUrlValidation.js';
 
 export {
     createFormProgressStorage,
@@ -359,6 +362,7 @@ export {
     type FormDisplayField,
     type FormPresentationIdentity,
 } from './header.js';
+export { sanitizeQuillHTML } from '../react/html/sanitizeHTML.js';
 
 export {
     compileSelectConditions,

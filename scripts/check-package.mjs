@@ -227,6 +227,7 @@ import {
 } from './rich-text-consumer-checks.mjs';
 import {
     checkAiTextConsumer,
+    checkBrowserAiTextExample,
     aiTextReactTypedConsumer,
     aiTextNodeTypedConsumer,
     aiTextConsumerCheckCount,
@@ -245,6 +246,7 @@ import {
 } from './readonly-attachments-react-consumer-checks.mjs';
 import {
     checkLookupConsumer,
+    checkBrowserPlainTextLookupExample,
     lookupReactTypedConsumer,
 } from './lookup-consumer-checks.mjs';
 import {
@@ -496,6 +498,8 @@ import {
     checkBrowserEditHideEmptyExample,
 } from './form-visibility-recipe-checks.mjs';
 import { checkBrowserPortalExample } from './browser-portal-example-checks.mjs';
+import { checkBrowserGridRichTextExample } from './browser-grid-rich-text-example-checks.mjs';
+import { checkBrowserPortalChildTitleExample } from './browser-portal-child-title-example-checks.mjs';
 import { checkBrowserSelectExample } from './browser-select-example-checks.mjs';
 import { checkSectionProjectionRecipe } from './section-projection-recipe-checks.mjs';
 import { checkFormPageReviewRecipe } from './form-page-review-recipe-checks.mjs';
@@ -561,10 +565,13 @@ const browserStarterFiles = [
     'src/privacy.ts',
     'src/linkedChildPanel.ts',
     'src/fields.ts',
+    'src/ratingPresentation.ts',
     'src/customFieldRenderer.ts',
     'src/portal.ts',
+    'src/portalChildTitle.ts',
     'src/portalDuplicate.ts',
     'src/confirmation.ts',
+    'src/loginSignupCopy.ts',
     'src/review.ts',
     'src/linkedReview.ts',
     'src/linkedPickerPresentation.ts',
@@ -3428,7 +3435,7 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
             happyDomModulePath: require.resolve('happy-dom'),
         }
     );
-    assert.equal(linkedRecordsRendererProof.checks, 10);
+    assert.equal(linkedRecordsRendererProof.checks, 12);
     console.log(
         `Installed bounded Linked Records renderer, Form/Grid/List declarations, CSS and example: ${linkedRecordsRendererProof.checks} ESM/CJS groups passed.`
     );
@@ -4860,6 +4867,37 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
             );
         }
         if (example === 'browser') {
+            const childTitles = await checkBrowserPortalChildTitleExample({
+                generatedDirectory: join(directory, '.generated'),
+                happyDomModulePath: require.resolve('happy-dom'),
+            });
+            assert.equal(childTitles.length, 13);
+            console.log(
+                'Installed browser starter Portal child titles:',
+                JSON.stringify(childTitles)
+            );
+            const gridRichTextStarter = await checkBrowserGridRichTextExample({
+                generatedDirectory: join(directory, '.generated'),
+                happyDomModulePath: require.resolve('happy-dom'),
+            });
+            assert.equal(gridRichTextStarter.length, 9);
+            console.log(
+                'Installed browser starter Grid Rich Text:',
+                JSON.stringify(gridRichTextStarter)
+            );
+            const lookupStarter = await checkBrowserPlainTextLookupExample({
+                generatedDirectory: join(directory, '.generated'),
+                happyDomModulePath: require.resolve('happy-dom'),
+            });
+            assert.equal(lookupStarter.length, 10);
+            const aiTextStarter = await checkBrowserAiTextExample({
+                generatedDirectory: join(directory, '.generated'),
+                happyDomModulePath: require.resolve('happy-dom'),
+            });
+            assert.equal(aiTextStarter.length, 4);
+            console.log(
+                'Installed browser starter AI Text: four root Form cases passed, including scoped Save validation and the French empty answer.'
+            );
             await checkDurationBindingConsumer({
                 consumerDirectory: temporaryDirectory,
                 starterDirectory: directory,
@@ -5073,7 +5111,7 @@ export function Fields({binding, attachment}: {binding: FormFieldBinding; attach
         typescriptBin: require.resolve('typescript/bin/tsc'),
     });
     await stop();
-    assert.equal(nativePagesProof.tests, 140);
+    assert.equal(nativePagesProof.tests, 144);
     assert.equal(nativePagesProof.hydrationProfiles, 4);
     assert.equal(nativePagesProof.hydrationChecks, 52);
     assert.equal(nativePagesProof.cleanup, 'completed');

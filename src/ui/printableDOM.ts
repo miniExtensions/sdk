@@ -37,19 +37,71 @@ function preparationScope(options: PrintableDOMOptions) {
     };
 }
 
-function isFailedOptionalCollaboratorPhoto(image: HTMLImageElement): boolean {
+function hasVisiblePrintPersonLabel(
+    label: Element | null | undefined,
+    root: HTMLElement
+) {
     if (
-        !image.complete ||
-        image.naturalWidth !== 0 ||
-        !image.matches(
+        !label?.textContent?.trim() ||
+        label.childElementCount ||
+        !root.contains(label)
+    )
+        return false;
+    const view = label.ownerDocument.defaultView;
+    if (!view) return false;
+    const visibility = view.getComputedStyle(label).visibility;
+    if (visibility === 'hidden' || visibility === 'collapse') return false;
+    for (
+        let element: Element | null = label;
+        element;
+        element = element.parentElement
+    ) {
+        const style = view.getComputedStyle(element);
+        // Preparation strips the capture root's inline opacity and the SDK
+        // staging attributes from the printed copy.
+        const staged =
+            element === root && root.hasAttribute('data-mx-sdk-print-source');
+        if (
+            element.hasAttribute('hidden') ||
+            (!staged && element.getAttribute('aria-hidden') === 'true') ||
+            style.display === 'none' ||
+            style.contentVisibility === 'hidden' ||
+            (style.opacity === '0' &&
+                !(element === root && root.style.opacity === '0'))
+        )
+            return false;
+        if (element === root) break;
+    }
+    return true;
+}
+
+function isFailedOptionalBadgePhoto(
+    image: HTMLImageElement,
+    root: HTMLElement
+): boolean {
+    if (!image.complete || image.naturalWidth !== 0) return false;
+    if (
+        image.matches(
             '.mx-sdk-collaborator-badge > .mx-sdk-collaborator-badge-avatar > img.mx-sdk-collaborator-avatar[alt=""]'
+        )
+    ) {
+        const label = image.parentElement?.parentElement?.querySelector(
+            ':scope > .mx-sdk-collaborator-badge-body > .mx-sdk-collaborator-name'
+        );
+        return Boolean(
+            label?.textContent?.trim() && !label.closest('[hidden]')
+        );
+    }
+    if (
+        !image.matches(
+            'ul.mx-sdk-print-people > li.mx-sdk-print-person > div > img[data-mx-sdk-print-person-avatar][alt=""][role="presentation"]:not([aria-label], [aria-labelledby], [title])'
         )
     )
         return false;
     const label = image.parentElement?.parentElement?.querySelector(
-        ':scope > .mx-sdk-collaborator-badge-body > .mx-sdk-collaborator-name'
+        ':scope > div.mx-sdk-print-person-body > span.mx-sdk-print-person-label'
     );
-    return Boolean(label?.textContent?.trim() && !label.closest('[hidden]'));
+    return hasVisiblePrintPersonLabel(label, root);
 }
 
 /** Await retained content and identify settled badge photos to omit from print. */
@@ -87,7 +139,7 @@ async function waitForContent(
                         (image) =>
                             !image.complete ||
                             (image.naturalWidth === 0 &&
-                                !isFailedOptionalCollaboratorPhoto(image))
+                                !isFailedOptionalBadgePhoto(image, root))
                     )
                 )
                     return;
@@ -112,7 +164,7 @@ async function waitForContent(
     const failedPhotos = new Set<HTMLImageElement>();
     for (const image of root.querySelectorAll('img')) {
         scope.check();
-        if (isFailedOptionalCollaboratorPhoto(image)) failedPhotos.add(image);
+        if (isFailedOptionalBadgePhoto(image, root)) failedPhotos.add(image);
         else if (typeof image.decode === 'function')
             await abortable(image.decode(), scope.signal);
     }
@@ -258,6 +310,8 @@ export async function preparePrintableDOM(
         body.style.cssText = host.body.style.cssText;
         const bodyDirection = host.body.getAttribute('dir');
         if (bodyDirection !== null) body.setAttribute('dir', bodyDirection);
+        const bodyLanguage = host.body.getAttribute('lang');
+        if (bodyLanguage !== null) body.setAttribute('lang', bodyLanguage);
         document.title = options.title ?? host.title;
         const base = document.createElement('base');
         base.href = host.baseURI;

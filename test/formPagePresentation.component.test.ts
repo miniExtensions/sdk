@@ -75,7 +75,7 @@ const reviewProps = (
     ...patch,
 });
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, embedded = false) {
     const window = new Window({
         url: 'https://form-pages.example.test/',
         settings: {
@@ -119,7 +119,12 @@ async function fixture(t: TestContext) {
     });
     const opener = window.document.createElement('button');
     opener.textContent = 'Open Review';
-    window.document.body.append(form, opener, host);
+    const shell = embedded ? window.document.createElement('div') : null;
+    const shadow = shell?.attachShadow({ mode: 'open' });
+    if (shell && shadow) {
+        window.document.body.append(opener, shell);
+        shadow.append(form, host);
+    } else window.document.body.append(form, opener, host);
     opener.focus();
     const { createRoot } = await import('react-dom/client');
     const root = createRoot(host as unknown as HTMLElement);
@@ -155,6 +160,7 @@ async function fixture(t: TestContext) {
     };
     return {
         window,
+        scope: shadow ?? window.document,
         host,
         opener,
         render,
@@ -507,6 +513,147 @@ it('focuses each accepted keyboard navigation heading through the composed page 
     assert.equal(f.submits(), 0);
 });
 
+it('hands off accepted keyboard page navigation within the Form shadow root', async (t) => {
+    const f = await fixture(t, true);
+    const formId = 'embedded-pages';
+    const titledPages = [
+        { ...pages[0]!, title: 'Profile' },
+        pages[1]!,
+        pages[3]!,
+        { ...pages[3]!, title: 'Finish' },
+    ];
+    const intents: string[] = [];
+    const draft = 'Unsaved answer';
+    let moveOutside = false;
+    const navigation = createNativeFormPages({
+        pages: titledPages,
+        owner: 'session',
+        configuration: 'form',
+        multiple: true,
+        reviewItems: [],
+        isCurrent: () => true,
+        onNext({ pageIndex, advance }) {
+            intents.push(`next:${pageIndex}`);
+            if (moveOutside) {
+                f.opener.focus();
+                f.opener.blur();
+            }
+            advance();
+        },
+        onBack: (pageIndex) => intents.push(`back:${pageIndex}`),
+    });
+    function Form() {
+        const snapshot = useSyncExternalStore(
+            navigation.subscribe,
+            navigation.getSnapshot
+        );
+        return h(CompleteFormComposition, {
+            formId,
+            onSubmit: (event) => {
+                const { submitter } = event.nativeEvent as SubmitEvent;
+                assert.equal(Object.is(submitter, f.button('Next')), true);
+                snapshot.actions.next();
+            },
+            items: [
+                {
+                    kind: 'field',
+                    key: 'answer',
+                    node: h('input', { form: formId, defaultValue: draft }),
+                },
+            ],
+            pageNavigation: snapshot,
+            back: snapshot.isFirstPage
+                ? undefined
+                : { label: 'Back', onClick: snapshot.actions.back },
+            primary: snapshot.isLastPage
+                ? {
+                      kind: 'terminal',
+                      mode: 'save',
+                      label: 'Save',
+                      canSubmit: true,
+                      saving: false,
+                  }
+                : { kind: 'next', label: 'Next' },
+        });
+    }
+    async function activate(label: string) {
+        const button = f.button(label);
+        button.focus();
+        assert.equal(f.scope.activeElement === button, true);
+        await act(async () => {
+            button.dispatchEvent(
+                new f.window.MouseEvent('click', {
+                    bubbles: true,
+                    cancelable: true,
+                    detail: 0,
+                })
+            );
+            // Happy DOM does not submit the detached Form inside this shadow
+            // root. Supply the native submitter explicitly for the focus test.
+            if (label === 'Next')
+                f.host.querySelector('form')!.dispatchEvent(
+                    new f.window.SubmitEvent('submit', {
+                        bubbles: true,
+                        cancelable: true,
+                        submitter: button,
+                    })
+                );
+        });
+    }
+    function expectHeading(title: string) {
+        const heading = f.host.querySelector('h2');
+        assert.equal(heading?.textContent, title);
+        assert.equal(heading?.tabIndex, -1);
+        assert.equal(
+            f.scope.activeElement === heading,
+            true,
+            `${title} heading focus (local ${f.scope.activeElement?.tagName}, document ${f.window.document.activeElement?.tagName})`
+        );
+    }
+
+    await f.render(h(Form));
+    await activate('Next');
+    expectHeading('Contact');
+    await activate('Next');
+    expectHeading('Details');
+    const next = f.button('Next');
+    await activate('Next');
+    expectHeading('Finish');
+    assert.equal(next.isConnected, false);
+    assert.equal(f.button('Save').type, 'submit');
+    await activate('Back');
+    expectHeading('Details');
+    await activate('Back');
+    expectHeading('Contact');
+    const back = f.button('Back');
+    await activate('Back');
+    expectHeading('Profile');
+    assert.equal(back.isConnected, false);
+    assert.equal(f.host.querySelector('input')?.value, draft);
+
+    await activate('Next');
+    await activate('Next');
+    const replaced = f.button('Next');
+    moveOutside = true;
+    await activate('Next');
+    assert.equal(replaced.isConnected, false);
+    assert.equal(f.host.querySelector('h2')?.textContent, 'Finish');
+    assert.equal(f.scope.activeElement, null);
+    assert.equal(f.window.document.activeElement?.tagName, 'BODY');
+    assert.deepEqual(intents, [
+        'next:0',
+        'next:1',
+        'next:2',
+        'back:2',
+        'back:1',
+        'back:0',
+        'next:0',
+        'next:1',
+        'next:2',
+    ]);
+    assert.equal(f.submits(), 0);
+});
+
 it('uses only visible titled pages for progress and delegates preview title selection', async (t) => {
     const f = await fixture(t);
     let selections = 0;
@@ -765,48 +912,106 @@ it('traps modal keyboard focus and returns it to the connected invoker on close'
     assert.equal(f.window.document.activeElement, f.opener);
 });
 
-it('dismisses only the top Review and preserves its invoker when a lower Review unmounts', async (t) => {
+it('dismisses only the top Review on a fresh Escape and preserves invokers across stacked closes', async (t) => {
     const f = await fixture(t);
-    let outerDismissals = 0;
-    let innerDismissals = 0;
+    const dismissals: string[] = [];
+    const unexpectedAction = () => {
+        assert.fail('Escape must not invoke Edit or Confirm');
+    };
     const outer = reviewProps({
         title: 'Outer Review',
-        onDismiss: () => outerDismissals++,
+        editLabel: 'Edit Outer',
+        onDismiss: () => dismissals.push('outer'),
+        onEdit: unexpectedAction,
+        onConfirm: unexpectedAction,
     });
     const inner = reviewProps({
         title: 'Inner Review',
-        onDismiss: () => innerDismissals++,
+        editLabel: 'Edit Inner',
+        onDismiss: () => dismissals.push('inner'),
+        onEdit: unexpectedAction,
+        onConfirm: unexpectedAction,
     });
-    await f.render(
-        h(
-            Fragment,
-            null,
-            h(CompleteFormReview, { ...outer, key: 'outer' }),
-            h(CompleteFormReview, { ...inner, key: 'inner' })
-        )
-    );
-    const dialogs = f.host.querySelectorAll('dialog');
-    assert.equal(dialogs.length, 2);
+    const render = (outerOpen: boolean, innerOpen: boolean) =>
+        f.render(
+            h(
+                Fragment,
+                null,
+                outerOpen
+                    ? h(CompleteFormReview, { ...outer, key: 'outer' })
+                    : null,
+                innerOpen
+                    ? h(CompleteFormReview, { ...inner, key: 'inner' })
+                    : null
+            )
+        );
+    const escape = async (type: 'keydown' | 'keyup', repeat = false) => {
+        const event = new f.window.KeyboardEvent(type, {
+            key: 'Escape',
+            repeat,
+            bubbles: true,
+            cancelable: true,
+        });
+        await act(async () => {
+            f.window.document.activeElement?.dispatchEvent(event);
+        });
+        return event;
+    };
+
+    await render(true, false);
+    const lower = f.host.querySelector('dialog[open]');
+    const answer = lower?.querySelector('dd');
+    const lowerEdit = f.button('Edit Outer');
+    assert.ok(lower && answer);
+    assert.equal(answer.textContent, 'First value');
+    assert.equal(f.window.document.activeElement, lowerEdit);
+    await render(true, true);
+    assert.equal(f.host.querySelectorAll('dialog[open]').length, 2);
     const labels = [...f.host.querySelectorAll('dd')].map((dd) =>
         dd.getAttribute('aria-labelledby')
     );
     assert.equal(new Set(labels).size, 2);
-    await act(async () => {
-        f.window.document.activeElement?.dispatchEvent(
-            new f.window.KeyboardEvent('keydown', {
-                key: 'Escape',
-                bubbles: true,
-                cancelable: true,
-            })
-        );
-    });
-    assert.equal(innerDismissals, 1);
-    assert.equal(outerDismissals, 0);
-    await f.render(
-        h(Fragment, null, h(CompleteFormReview, { ...inner, key: 'inner' }))
-    );
+    assert.equal(f.window.document.activeElement, f.button('Edit Inner'));
+
+    let escapedKeydowns = 0;
+    const observe = () => escapedKeydowns++;
+    const eventTarget = f.window as unknown as EventTarget;
+    eventTarget.addEventListener('keydown', observe, true);
+    t.after(() => eventTarget.removeEventListener('keydown', observe, true));
+
+    assert.equal((await escape('keydown')).defaultPrevented, true);
+    assert.deepEqual(dismissals, ['inner']);
+    await render(true, false);
+    assert.equal(f.window.document.activeElement, lowerEdit);
+
+    assert.equal((await escape('keydown', true)).defaultPrevented, true);
+    assert.deepEqual(dismissals, ['inner']);
+    assert.equal(f.host.querySelectorAll('dialog[open]').length, 1);
+    assert.equal(f.host.querySelector('dialog[open]'), lower);
+    assert.equal(lower.querySelector('dd'), answer);
+    assert.equal(answer.textContent, 'First value');
+    assert.equal(f.button('Edit Outer'), lowerEdit);
+    assert.equal(lowerEdit.isConnected, true);
+    assert.equal(f.window.document.activeElement, lowerEdit);
+
+    await escape('keyup');
+    assert.equal((await escape('keydown')).defaultPrevented, true);
+    assert.deepEqual(dismissals, ['inner', 'outer']);
+    assert.equal(escapedKeydowns, 0);
+    await render(false, false);
+    assert.equal(f.host.querySelector('dialog'), null);
+    assert.equal(f.window.document.activeElement, f.opener);
+
+    await render(true, false);
+    await render(true, true);
+    const retainedEdit = f.button('Edit Inner');
+    await render(false, true);
+    assert.equal(f.button('Edit Inner'), retainedEdit);
+    assert.equal(f.window.document.activeElement, retainedEdit);
     await f.render(null);
     assert.equal(f.window.document.activeElement, f.opener);
+    assert.deepEqual(dismissals, ['inner', 'outer']);
+    assert.equal(f.submits(), 0);
 });
 
 it('outside dismissal does not invoke Edit or Confirm', async (t) => {

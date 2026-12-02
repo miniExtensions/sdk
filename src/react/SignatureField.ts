@@ -5,6 +5,7 @@ import {
     useLayoutEffect,
     useRef,
     useState,
+    type FocusEvent,
     type ReactElement,
 } from 'react';
 import type { AirtableAttachment } from '../runtime/types.js';
@@ -105,6 +106,12 @@ function SignatureSession(props: SignatureFieldProps) {
         enabled[0] ?? 'draw'
     );
     const active = enabled.includes(selected) ? selected : enabled[0];
+    const [focusedMethod, setFocusedMethod] = useState<SignatureMethod | null>(
+        null
+    );
+    const methodTabs = useRef<
+        Partial<Record<SignatureMethod, HTMLElement | null>>
+    >({});
     const [typed, setTyped] = useState('');
     const [file, setFile] = useState<File | null>(null);
     const [emptyCanvas, setEmptyCanvas] = useState(true);
@@ -130,6 +137,11 @@ function SignatureSession(props: SignatureFieldProps) {
         const previousMethods = committed.current.enabled;
         committed.current = { props, active, enabled };
         mounted.current = true;
+        if (
+            focusedMethod != null &&
+            (enabled.length < 2 || !enabled.includes(focusedMethod))
+        )
+            setFocusedMethod(null);
         if (
             operation.current != null &&
             !enabled.includes(operation.current.authority.method)
@@ -344,6 +356,20 @@ function SignatureSession(props: SignatureFieldProps) {
             },
             label
         );
+    const tabId = (method: SignatureMethod) => `${instance}-${method}-tab`;
+    const panelId = (method: SignatureMethod) => `${instance}-${method}-panel`;
+    const panelProps = (method: SignatureMethod) =>
+        enabled.length > 1
+            ? {
+                  id: panelId(method),
+                  role: 'tabpanel',
+                  'aria-labelledby': tabId(method),
+              }
+            : undefined;
+    const tabStop =
+        focusedMethod != null && enabled.includes(focusedMethod)
+            ? focusedMethod
+            : active;
     return h(
         'div',
         {
@@ -365,6 +391,14 @@ function SignatureSession(props: SignatureFieldProps) {
                               role: 'tablist',
                               className: 'mx-sdk-signature-tabs',
                               'aria-label': messages.methodLabel,
+                              onBlur: (event: FocusEvent<HTMLDivElement>) => {
+                                  if (
+                                      !event.currentTarget.contains(
+                                          event.relatedTarget
+                                      )
+                                  )
+                                      setFocusedMethod(null);
+                              },
                           },
                           ...enabled.map((method) =>
                               h(
@@ -373,7 +407,39 @@ function SignatureSession(props: SignatureFieldProps) {
                                       key: method,
                                       type: 'button',
                                       role: 'tab',
+                                      id: tabId(method),
+                                      ref: (node) => {
+                                          methodTabs.current[method] = node;
+                                      },
                                       'aria-selected': method === active,
+                                      'aria-controls': panelId(method),
+                                      tabIndex: method === tabStop ? 0 : -1,
+                                      onFocus: () => setFocusedMethod(method),
+                                      onKeyDown: (event) => {
+                                          if (
+                                              event.defaultPrevented ||
+                                              event.altKey ||
+                                              event.ctrlKey ||
+                                              event.metaKey ||
+                                              event.shiftKey ||
+                                              (event.key !== 'ArrowLeft' &&
+                                                  event.key !== 'ArrowRight')
+                                          )
+                                              return;
+                                          event.preventDefault();
+                                          const step =
+                                              event.key === 'ArrowRight'
+                                                  ? 1
+                                                  : -1;
+                                          const next =
+                                              (enabled.indexOf(method) +
+                                                  step +
+                                                  enabled.length) %
+                                              enabled.length;
+                                          methodTabs.current[
+                                              enabled[next]
+                                          ]?.focus();
+                                      },
                                       onClick: () => {
                                           setSelected(method);
                                           setError(null);
@@ -386,7 +452,7 @@ function SignatureSession(props: SignatureFieldProps) {
                   active === 'type' &&
                       h(
                           'div',
-                          null,
+                          panelProps('type'),
                           h('input', {
                               id: props.id,
                               type: 'text',
@@ -413,7 +479,11 @@ function SignatureSession(props: SignatureFieldProps) {
                   active === 'draw' &&
                       h(
                           'div',
-                          { className: 'mx-sdk-signature-draw' },
+                          {
+                              ...panelProps('draw'),
+                              className: 'mx-sdk-signature-draw',
+                              tabIndex: enabled.length > 1 ? 0 : undefined,
+                          },
                           emptyCanvas && h('p', null, messages.signHere),
                           h(SignatureCanvas, {
                               ref: canvas,
@@ -428,7 +498,10 @@ function SignatureSession(props: SignatureFieldProps) {
                   active === 'upload' &&
                       h(
                           'div',
-                          { className: 'mx-sdk-signature-upload' },
+                          {
+                              ...panelProps('upload'),
+                              className: 'mx-sdk-signature-upload',
+                          },
                           h('input', {
                               ref: input,
                               id: props.id,
@@ -452,6 +525,16 @@ function SignatureSession(props: SignatureFieldProps) {
                                   : messages.imageHelp
                           )
                       ),
+                  enabled.length > 1 &&
+                      enabled
+                          .filter((method) => method !== active)
+                          .map((method) =>
+                              h('div', {
+                                  ...panelProps(method),
+                                  key: method,
+                                  hidden: true,
+                              })
+                          ),
                   (uncertain || error != null) &&
                       h(
                           'p',

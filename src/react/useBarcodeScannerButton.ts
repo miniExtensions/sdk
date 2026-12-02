@@ -98,14 +98,16 @@ export function useBarcodeScannerButton(options: BarcodeScannerButtonOptions) {
     });
     useCommittedEffect(() => {
         const previous = policy.current;
+        const ownerChanged = !Object.is(previous.owner, options.ownerKey);
         policy.current = {
             hide: options.hideButton,
             owner: options.ownerKey,
             loop: options.runInLoop,
         };
+        if (ownerChanged) lastScan.current = 0;
         if (
             previous.hide !== options.hideButton ||
-            !Object.is(previous.owner, options.ownerKey) ||
+            ownerChanged ||
             previous.loop !== options.runInLoop
         ) {
             retire();

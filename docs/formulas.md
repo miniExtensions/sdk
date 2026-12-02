@@ -224,6 +224,46 @@ References can use a field name or ID. Record values may be keyed by either. If
 both are present, the current engine prefers the name-keyed value. Linked-record
 primary values prefer field IDs, with name-keyed fallback.
 
+When assigning `runner.context`, the SDK uses `context.airtableFields` to
+interpret bare references containing `+`, `-`, `*`, or `/`. An exact field
+name or ID keeps its original meaning. For example, `Net-Price` still reads the
+field named `Net-Price` when it exists. Otherwise, the same spelling subtracts
+`Price` from `Net`, and `Price*Quantity` multiplies the two fields. Use
+`{Net-Price}` for an explicit field lookup, or `{Net}-{Price}` to always subtract.
+If an entire bare token does not match a field, the SDK interprets its arithmetic
+without matching field names partway through that token. Put braces around a
+literal operand in such an expression, as in `Price+{Net-Price}`.
+
+Use `extractIdentifiersFromFormula(source, context.airtableFields)` to get the
+dependencies selected for a schema, or `extractIdentifiersFromExpr(runner.expr)`
+after assigning that context. Reassign the context after changing field names or
+IDs. A previously captured AST continues to represent the parse at the time it
+was captured. For arithmetic, the one-argument extractor and direct Lexer/Parser
+calls keep their original grammar. Before context is available, the runner uses the
+original parse when it is valid. A compact-only expression can be parsed before
+context and is checked again when a schema is assigned. A failed assignment
+keeps the previous binding. If a formula already parsed with the original
+grammar and its arithmetic interpretation is invalid, the runner keeps the
+original parse and evaluation-time lookup. Runners using a custom
+`resolveFieldReference` keep the original grammar because that resolver can
+provide names absent from SDK metadata.
+
+Inside a function, a comma after a bare field can separate arguments, as in
+`IF(Stock, 1, 0)` or `IF(Stock,1,0)`. Schema-aware parsing keeps an exact
+legacy comma-bearing name or ID, including a previously resolved arithmetic
+operand. An existing separator inside a compact arithmetic run preserves its
+arithmetic scope, as in `IF(Stock+{Level},Price*Qty , 0)`. Use braces to make a comma-bearing
+reference explicit, or write `IF({Stock},{Price}*{Qty},0)` to multiply the two
+fields even when the schema contains a field named `Qty,0`. The schema-less
+extractor keeps a compact identifier that already parsed, so use the schema
+overload when you need the same dependencies as the bound runner.
+
+Schema-aware evaluation also recognizes compact equality between two bare
+field references, as in `Packed=Ordered`. An exact field name or ID with that
+spelling keeps its literal meaning. Use `{Packed}={Ordered}` to make equality
+explicit. The one-argument dependency extractor keeps `Packed=Ordered` as a
+single reference.
+
 Linked-record labels require supplied linked-table metadata and records. The
 engine uses record IDs when that context is unavailable. It performs no network
 request to fill missing data.

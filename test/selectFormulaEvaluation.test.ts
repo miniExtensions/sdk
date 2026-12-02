@@ -197,6 +197,71 @@ describe('portable Select formula evaluation', () => {
         assert.equal(result.matches(null), true);
         assert.equal(converted, 2);
     });
+    it('loads and reads only the schema-selected references in a compact rule', () => {
+        const literal = {
+            id: 'literal',
+            name: 'Price*Quantity',
+            config: { type: 'number', options: { precision: 0 } },
+        } as const;
+        const linked = {
+            id: 'price',
+            name: 'Price',
+            config: {
+                type: 'multipleRecordLinks',
+                options: { linkedTableId: 'tbl_price' },
+            },
+        } as const;
+        const quantity = {
+            id: 'quantity',
+            name: 'Quantity',
+            config: literal.config,
+        };
+        const price = { ...linked, config: literal.config };
+        const schema: InterpreterContext['airtableFields'] = [
+            linked,
+            quantity,
+            literal,
+        ];
+        const recordContext: InterpreterContext = {
+            ...context,
+            airtableFields: schema,
+            linkedTableLoadingStates: { tbl_price: { type: 'loading' } },
+        };
+        const resolved: string[] = [];
+        const result = createSelectFormulaEvaluation({
+            enabled: true,
+            context: recordContext,
+            formulaForChoice: (expected: number) =>
+                `Price*Quantity = ${expected}`,
+            interpreterOptions: {
+                resolveFieldReference(reference) {
+                    resolved.push(String(reference));
+                    const value =
+                        reference === literal.name
+                            ? 73
+                            : reference === price.name
+                              ? 4
+                              : 3;
+                    return { nativeValue: value, toPrimitive: () => value };
+                },
+            },
+        });
+        if (result.type !== 'evaluate') throw new Error('missing evaluator');
+        assert.equal(result.matches(73), true);
+        assert.deepEqual(resolved, ['Price*Quantity']);
+
+        schema.pop();
+        assert.equal(result.matches(12), false);
+        assert.deepEqual(resolved, ['Price*Quantity']);
+
+        schema[0] = price;
+        assert.equal(result.matches(12), true);
+        assert.deepEqual(resolved, ['Price*Quantity', 'Price', 'Quantity']);
+        schema.pop();
+        assert.throws(() => result.matches(12), /Unknown field Quantity/);
+        assert.deepEqual(resolved, ['Price*Quantity', 'Price', 'Quantity']);
+    });
+
     it('throws an unknown field only when its option is visited', () => {
         const result = createSelectFormulaEvaluation({
             enabled: true,

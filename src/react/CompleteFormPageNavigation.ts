@@ -1,13 +1,13 @@
 import {
+    Component,
     createElement as h,
     createContext,
     useContext,
-    useEffect,
-    useLayoutEffect,
     useRef,
     type Context,
     type MouseEventHandler,
     type ReactElement,
+    type RefObject,
 } from 'react';
 import { CompleteQuillHTMLRenderer } from './html/CompleteQuillHTMLRenderer.js';
 
@@ -32,12 +32,10 @@ export type CompleteFormPageNavigationProps = {
 };
 
 export type FormPageKeyboardFocus =
-    | { button: HTMLButtonElement; direction: 'next' }
-    | {
-          button: HTMLButtonElement;
-          direction: 'back';
-          fields: HTMLDivElement | null;
-      }
+    | ({ button: HTMLButtonElement; root: Node } & (
+          | { direction: 'next' }
+          | { direction: 'back'; fields: HTMLDivElement | null }
+      ))
     | null;
 
 export const FormPageKeyboardFocusContext: Context<FormPageKeyboardFocus> =
@@ -74,6 +72,84 @@ function firstEditableAnswer(fields: HTMLDivElement | null) {
     });
 }
 
+type FormPageFocusProps = {
+    activePage: FormPageNavigationDescriptor | undefined;
+    activePageIndex: number;
+    canSelectTitle: boolean;
+    heading: RefObject<HTMLHeadingElement | null>;
+    keyboardFocus: FormPageKeyboardFocus;
+    children?: ReactElement | null;
+};
+
+function activeInRoot(root: Node) {
+    return 'activeElement' in root ? root.activeElement : null;
+}
+
+class FormPageFocus extends Component<FormPageFocusProps> {
+    getSnapshotBeforeUpdate(before: FormPageFocusProps): boolean | null {
+        const { activePage, activePageIndex, canSelectTitle, keyboardFocus } =
+            this.props;
+        if (
+            !keyboardFocus ||
+            keyboardFocus === before.keyboardFocus ||
+            !activePage ||
+            activePage.hidden ||
+            canSelectTitle
+        )
+            return null;
+        const movedInRequestedDirection =
+            keyboardFocus.direction === 'back'
+                ? activePageIndex < before.activePageIndex
+                : activePageIndex > before.activePageIndex;
+        // A rejected request cannot be reused by a later page publication.
+        if (!movedInRequestedDirection) return null;
+        return activeInRoot(keyboardFocus.root) === keyboardFocus.button;
+    }
+
+    componentDidUpdate(
+        _before: FormPageFocusProps,
+        _state: unknown,
+        ownedBeforeUpdate: boolean | null
+    ) {
+        const { activePage, activePageIndex, heading, keyboardFocus } =
+            this.props;
+        if (!keyboardFocus || ownedBeforeUpdate == null) return;
+        const { button, root } = keyboardFocus;
+        const document = button.ownerDocument;
+        const active = activeInRoot(root);
+        // Next can become Save, and Back disappears on the first page. In
+        // shadow DOM, fallback focus only counts if this commit removed the
+        // previously focused button without giving focus to another control.
+        const documentFallback =
+            root === document &&
+            active === document.body &&
+            (keyboardFocus.direction === 'next' || !button.isConnected);
+        const removedFocusedButton =
+            root !== document &&
+            active == null &&
+            ownedBeforeUpdate &&
+            !button.isConnected &&
+            (document.activeElement === document.body ||
+                ('host' in root && document.activeElement === root.host));
+        if (active !== button && !documentFallback && !removedFocusedButton)
+            return;
+        const destination =
+            heading.current ??
+            (keyboardFocus.direction === 'back' &&
+            activePageIndex === 0 &&
+            activePage?.title == null &&
+            activePage?.description == null
+                ? firstEditableAnswer(keyboardFocus.fields)
+                : undefined);
+        if (destination?.isConnected && destination.getRootNode() === root)
+            destination.focus({ preventScroll: true });
+    }
+
+    render() {
+        return this.props.children;
+    }
+}
+
 /** Complete progress, current title and HTML description without a second page index. */
 export function CompleteFormPageNavigation({
     pages,
@@ -89,55 +165,21 @@ export function CompleteFormPageNavigation({
     const activePage = pages[activePageIndex];
     const keyboardFocus = useContext(FormPageKeyboardFocusContext);
     const heading = useRef<HTMLHeadingElement>(null);
-    const previous = useRef({ activePageIndex, keyboardFocus });
     const canSelectTitle =
         onSelectTitle != null && (activePage?.fieldIds.length ?? 0) > 0;
-    const useCommitEffect =
-        typeof document === 'undefined' ? useEffect : useLayoutEffect;
-    useCommitEffect(() => {
-        const before = previous.current;
-        previous.current = { activePageIndex, keyboardFocus };
-        const movedInRequestedDirection =
-            keyboardFocus?.direction === 'back'
-                ? activePageIndex < before.activePageIndex
-                : activePageIndex > before.activePageIndex;
-        // Consume the request on this commit, even when validation keeps the
-        // current page. A later page or visibility update cannot reuse it.
-        if (
-            !keyboardFocus ||
-            keyboardFocus === before.keyboardFocus ||
-            !movedInRequestedDirection ||
-            !activePage ||
-            activePage.hidden ||
-            canSelectTitle
-        )
-            return;
-        const document = keyboardFocus.button.ownerDocument;
-        const active = document.activeElement;
-        // Next can become Save, and Back disappears on the first page.
-        if (
-            active === keyboardFocus.button ||
-            (active === document.body &&
-                (keyboardFocus.direction === 'next' ||
-                    !keyboardFocus.button.isConnected))
-        ) {
-            const destination =
-                heading.current ??
-                (keyboardFocus.direction === 'back' &&
-                activePageIndex === 0 &&
-                activePage.title == null &&
-                activePage.description == null
-                    ? firstEditableAnswer(keyboardFocus.fields)
-                    : undefined);
-            destination?.focus({ preventScroll: true });
-        }
-    }, [activePageIndex, activePage, canSelectTitle, keyboardFocus]);
+    const focusProps = {
+        activePage,
+        activePageIndex,
+        canSelectTitle,
+        heading,
+        keyboardFocus,
+    };
 
     if (
         !activePage ||
         (activePage.title == null && activePage.description == null)
     )
-        return null;
+        return h(FormPageFocus, focusProps);
     const visibleSections = pages
         .map((page, index) => ({ page, index }))
         .filter(
@@ -148,7 +190,7 @@ export function CompleteFormPageNavigation({
         ({ index }) => index <= activePageIndex
     ).length;
     const totalSteps = visibleSections.length;
-    return h(
+    const presentation = h(
         'div',
         {
             className: ['mx-sdk-form-pages', className]
@@ -216,6 +258,7 @@ export function CompleteFormPageNavigation({
               )
             : null
     );
+    return h(FormPageFocus, focusProps, presentation);
 }
 
 export type FormPageNavigationButtonProps = {

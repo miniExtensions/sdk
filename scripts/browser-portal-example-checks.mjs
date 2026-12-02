@@ -105,6 +105,257 @@ const kanbanPage = (offset = null) => {
     return result;
 };
 
+function readOnlyPagingPortal(layout, language, custom) {
+    const portal = editablePortal();
+    portal.language = language;
+    const config = portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig;
+    Object.assign(config, {
+        layout,
+        disableInlineEdit: true,
+        allowCreatingRecords: false,
+        allowUsersToUnlinkRecords: false,
+    });
+    if (custom !== undefined) config.customNoRecordsFoundMessage = custom;
+    for (const view of config.customViews)
+        view.config.disableEditingForCustomView = true;
+    return portal;
+}
+
+const portalEmptyNotice = '[data-portal-empty-records]';
+
+async function checkTerminalEmptyPages(mount) {
+    const french = 'Pas de Enregistrements';
+    const cases = [
+        { custom: 'Nothing assigned yet', expected: 'Nothing assigned yet' },
+        { expected: french },
+        { custom: '   ', expected: french },
+        { later: true },
+    ];
+    for (const layout of ['grid', 'list']) {
+        for (const { custom, expected, later } of cases) {
+            const nextReply = deferred();
+            const cursor = later ? 'page_2' : 'opaque:/empty?token=next+page==';
+            const pages = [page([], cursor), nextReply.promise];
+            const h = await mount({
+                portal: readOnlyPagingPortal(
+                    layout,
+                    later ? 'en' : 'fr',
+                    custom
+                ),
+                handlers: { list: () => pages.shift() },
+            });
+            try {
+                const root = h.view.node;
+                const next = button(root, 'Next page');
+                const noticeText = () => {
+                    assert.doesNotMatch(
+                        root.textContent,
+                        /No matching records\./
+                    );
+                    return [...root.querySelectorAll(portalEmptyNotice)].map(
+                        (node) => node.textContent
+                    );
+                };
+                await h.click('Load records');
+                assert.deepEqual(noticeText(), []);
+                assert.equal(next.disabled, false);
+                next.click();
+                await waitFor(() => h.calls.length === 2);
+                assert.deepEqual(noticeText(), []);
+                nextReply.resolve(
+                    page(later ? [record('rec_later', 'Later')] : [])
+                );
+                await h.settle();
+                assert.deepEqual(noticeText(), expected ? [expected] : []);
+                assert.deepEqual(rowIds(root), later ? ['rec_later'] : []);
+                assert.equal(next.disabled, true);
+                assert.deepEqual(
+                    h.calls.map(({ operation, input }) => [
+                        operation,
+                        input.airtableOffset,
+                    ]),
+                    [
+                        ['list', null],
+                        ['list', cursor],
+                    ]
+                );
+                assert.deepEqual(h.handoffs, []);
+                assert.deepEqual(h.failures, []);
+                assert.deepEqual(h.networkAttempts, []);
+            } finally {
+                await h.dispose();
+            }
+        }
+    }
+}
+
+async function checkTerminalEmptyOwnership(mount) {
+    const custom = '  <strong>Nothing assigned yet</strong>  ';
+    const olderCursor = 'opaque:/old?token=next+page==';
+    const currentCursor = 'opaque:/current?token=next+page==';
+    const finalCursor = 'opaque:/final?token=next+page==';
+
+    const failedFirst = deferred();
+    const freshFirst = deferred();
+    const lateNext = deferred();
+    const failedNext = deferred();
+    const pages = [
+        failedFirst.promise,
+        page([]),
+        freshFirst.promise,
+        lateNext.promise,
+        page([], currentCursor),
+        failedNext.promise,
+        page([record('rec_later', 'Later')], finalCursor),
+        page([]),
+    ];
+    const h = await mount({
+        portal: readOnlyPagingPortal('grid', 'fr', custom),
+        handlers: {
+            list: async () => {
+                assert(
+                    pages.length > 0,
+                    'Unexpected automatic collection read.'
+                );
+                return pages.shift();
+            },
+        },
+    });
+    try {
+        const root = h.view.node;
+        const first = button(root, 'Load records');
+        const next = button(root, 'Next page');
+        const assertNoNotice = () => {
+            assert.equal(root.querySelectorAll(portalEmptyNotice).length, 0);
+            assert.doesNotMatch(
+                root.textContent,
+                /No matching records\.|Pas de Enregistrements|Nothing assigned yet/
+            );
+        };
+        assertNoNotice();
+        assert.equal(h.calls.length, 0);
+        first.click();
+        await waitFor(() => h.calls.length === 1);
+        assertNoNotice();
+        failedFirst.reject(new Error('Synthetic first-page failure.'));
+        await h.settle();
+        assertNoNotice();
+        assert.equal(next.disabled, true);
+
+        await h.click('Load records');
+        const notice = root.querySelector(portalEmptyNotice);
+        assert(notice, 'The accepted terminal empty page has one notice.');
+        assert.equal(root.querySelectorAll(portalEmptyNotice).length, 1);
+        assert.equal(notice.textContent, custom);
+        assert.equal(notice.children.length, 0, 'Custom copy is literal text.');
+        assert.equal(next.disabled, true);
+
+        first.click();
+        await waitFor(() => h.calls.length === 3);
+        assertNoNotice();
+        freshFirst.resolve(page([], olderCursor));
+        await h.settle();
+        assertNoNotice();
+        assert.equal(next.disabled, false);
+        next.click();
+        await waitFor(() => h.calls.length === 4);
+        assertNoNotice();
+
+        const view = root.querySelectorAll('.toolbar select')[1];
+        view.value = 'view_other';
+        change(h.window, view);
+        assertNoNotice();
+        assert.equal(next.disabled, true);
+        assert.equal(h.calls.length, 4);
+        first.click();
+        await waitFor(() => !next.disabled);
+        lateNext.resolve(page([]));
+        await h.settle();
+        assertNoNotice();
+        assert.equal(next.disabled, false);
+
+        next.click();
+        await waitFor(() => h.calls.length === 6);
+        assertNoNotice();
+        failedNext.reject(new Error('Synthetic next-page failure.'));
+        await h.settle();
+        assertNoNotice();
+        assert.equal(next.disabled, true);
+        await h.click('Load records');
+        await h.click('Next page');
+        assert.deepEqual(rowIds(root), ['rec_later']);
+        assertNoNotice();
+        assert.equal(next.disabled, true);
+        assert.deepEqual(
+            h.calls.map(({ operation, input }) => [
+                operation,
+                input.selectedCustomViewId,
+                input.airtableOffset,
+            ]),
+            [
+                null,
+                null,
+                null,
+                olderCursor,
+                null,
+                currentCursor,
+                null,
+                finalCursor,
+            ].map((offset, index) => [
+                'list',
+                index < 4 ? 'view_example' : 'view_other',
+                offset,
+            ])
+        );
+        assert.deepEqual(h.calls.at(-1).input.alreadyLoadedRecordIds, [
+            'rec_later',
+        ]);
+        assert.deepEqual(
+            h.failures.map(({ message }) => message),
+            ['Synthetic first-page failure.', 'Synthetic next-page failure.']
+        );
+        assert.deepEqual(h.handoffs, []);
+        assert.deepEqual(h.networkAttempts, []);
+    } finally {
+        await h.dispose();
+    }
+
+    for (const portal of [editablePortal(), kanbanPortal()]) {
+        const config =
+            portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig;
+        config.customNoRecordsFoundMessage = custom;
+        if (config.layout === 'kanban')
+            config.customViews[0].config.disableEditingForCustomView = true;
+        const h = await mount({
+            portal,
+            handlers: { list: () => page([], olderCursor) },
+        });
+        try {
+            await h.click('Load records');
+            assert.equal(
+                h.view.node.querySelectorAll(portalEmptyNotice).length,
+                0
+            );
+            assert.equal(
+                [...h.view.node.querySelectorAll('p')].filter(
+                    (node) => node.textContent === 'No matching records.'
+                ).length,
+                1
+            );
+            assert.equal(button(h.view.node, 'Next page').disabled, false);
+            assert.deepEqual(
+                h.calls.map(({ operation }) => operation),
+                ['list']
+            );
+            assert.deepEqual(h.handoffs, []);
+            assert.deepEqual(h.failures, []);
+            assert.deepEqual(h.networkAttempts, []);
+        } finally {
+            await h.dispose();
+        }
+    }
+}
+
 const linkedCellFixture = () => {
     const portal = editablePortal();
     portal.payload.linkedRecordFieldIdToDetailFields.fld_children = [
@@ -137,6 +388,152 @@ const linkedCellFixture = () => {
     loaded.tableIdsToLinkedTableStates.tbl_children.recordIdsToAirtableRecords.rec_one.fields.fld_links =
         [];
     return { portal, loaded };
+};
+
+const checkReadOnlyGridNumberSummaries = async (mount) => {
+    const cases = [
+        {
+            name: 'read-only Grid',
+            values: [0, 1234.5, -12.345, null, undefined],
+            expected: ['0,00', '1 234,50', '-12,35', '', ''],
+        },
+        {
+            name: 'read-only custom Grid without grouping',
+            layout: { disableInlineEdit: false },
+            view: {
+                viewBehavior: 'custom',
+                layout: 'grid',
+                disableInlineEdit: true,
+            },
+            display: { showThousandsSeparator: false },
+            expected: ['1234,50'],
+        },
+        {
+            name: 'Grid view with editing disabled',
+            layout: { disableInlineEdit: false },
+            view: { disableEditingForCustomView: true },
+            expected: ['1 234,50'],
+        },
+        {
+            name: 'editable Grid',
+            layout: { disableInlineEdit: false },
+            editable: true,
+            expected: ['1234.5'],
+        },
+        {
+            name: 'individually read-only Number in an editable custom Grid',
+            view: { viewBehavior: 'custom', layout: 'grid' },
+            child: { readOnly: true },
+            expected: ['1234.5'],
+        },
+        {
+            name: 'read-only List',
+            layout: { layout: 'list' },
+            expected: ['1234.5'],
+        },
+        {
+            name: 'computed Number',
+            isComputed: true,
+            expected: ['1234.5'],
+        },
+        {
+            name: 'masked Number',
+            display: { obscurePassword: true },
+            expected: ['••••••••'],
+        },
+        {
+            name: 'Percent',
+            type: 'percent',
+            values: [0.375],
+            expected: ['37.50%'],
+        },
+    ];
+    for (const example of cases) {
+        const portal = editablePortal();
+        const config =
+            portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig;
+        Object.assign(
+            config,
+            { layout: 'grid', disableInlineEdit: true },
+            example.layout
+        );
+        Object.assign(config.customViews[0].config, example.view);
+        const [adjacent, number] =
+            portal.payload.linkedRecordFieldIdToDetailFields.fld_children;
+        const type = example.type ?? 'number';
+        const records = (example.values ?? [1234.5]).map((value, index) =>
+            record(`rec_number_${index}`, `Unchanged neighbor ${index}`, value)
+        );
+        const loaded = page(records, null, {
+            customViewDetailFields: {
+                fld_children: [
+                    adjacent,
+                    {
+                        ...number,
+                        miniExtConfig: {
+                            numberSeparator: 'space-comma',
+                            showThousandsSeparator: true,
+                            ...example.display,
+                        },
+                        childFormField: {
+                            idOrName: { type: 'id', id: number.fieldId },
+                            config: {
+                                type,
+                                config: {
+                                    numberSeparator: 'period-comma',
+                                    showThousandsSeparator: false,
+                                    ...example.child,
+                                },
+                            },
+                        },
+                    },
+                ],
+            },
+        });
+        Object.assign(
+            loaded.tableIdsToLinkedTableStates.tbl_children.airtableFields[1],
+            {
+                isComputed: example.isComputed === true,
+                config: { type, options: { precision: 2 } },
+            }
+        );
+        const original = structuredClone({ portal, loaded });
+        const h = await mount({ portal, handlers: { list: () => loaded } });
+        try {
+            let submits = 0;
+            h.view.node.addEventListener('submit', () => submits++);
+            await h.click('Load records');
+            const rows = [...h.view.node.querySelectorAll('tbody tr')];
+            assert.deepEqual(
+                rows.map((row) => {
+                    const [title, amount] = row.querySelectorAll('td');
+                    return [
+                        row.dataset.recordId,
+                        title.firstChild?.textContent ?? '',
+                        amount.textContent,
+                    ];
+                }),
+                records.map(({ id, fields }, index) => [
+                    id,
+                    fields.fld_title,
+                    example.expected[index] +
+                        (example.editable ? 'Edit cell' : ''),
+                ]),
+                example.name
+            );
+            assert.deepEqual(
+                h.calls.map(({ operation }) => operation),
+                ['list']
+            );
+            assert.deepEqual(h.handoffs, []);
+            assert.deepEqual(h.failures, []);
+            assert.deepEqual(h.networkAttempts, []);
+            assert.deepEqual({ portal, loaded }, original);
+            assert.equal(submits, 0);
+        } finally {
+            await h.dispose();
+        }
+    }
 };
 
 const checkSingleSelectSummaries = async (mount) => {
@@ -1007,6 +1404,131 @@ export async function checkBrowserPortalExample({
     });
     try {
         await check(
+            'formats read-only physical Barcode cells as literal text in the installed starter',
+            async () => {
+                const portal = makePortal();
+                Object.assign(
+                    portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig,
+                    {
+                        allowEditingRecords: false,
+                        allowCreatingRecords: false,
+                        allowUsersToUnlinkRecords: false,
+                    }
+                );
+                const markup = '<em>部品 & lot</em>';
+                const cases = [
+                    [
+                        'leading_zeroes',
+                        { text: '00001234', type: 'ean13' },
+                        '00001234',
+                    ],
+                    ['unicode', { text: '部品-A/07' }, '部品-A/07'],
+                    ['markup', { text: markup }, markup],
+                    ['symbology_only', { type: 'pdf417' }, ''],
+                    ['empty_object', {}, ''],
+                    ['empty_text', { text: '' }, ''],
+                    ['null', null, ''],
+                    ['omitted', undefined, ''],
+                    [
+                        'malformed',
+                        { text: 123, secret: 'hidden payload' },
+                        'Unavailable',
+                    ],
+                ];
+                const [title] =
+                    portal.payload.linkedRecordFieldIdToDetailFields
+                        .fld_children;
+                const loaded = page(
+                    cases.map(([name, value]) => ({
+                        id: `rec_${name}`,
+                        fields: {
+                            fld_title: `Keep ${name}`,
+                            ...(value === undefined
+                                ? {}
+                                : { fldBarcode: value }),
+                        },
+                    })),
+                    null,
+                    {
+                        customViewDetailFields: {
+                            fld_children: [
+                                title,
+                                {
+                                    fieldId: 'fldBarcode',
+                                    fieldName: 'Barcode',
+                                    titleOverride: null,
+                                    isHidden: false,
+                                    fieldIsInEditingChildForm: false,
+                                    childFormField: null,
+                                },
+                            ],
+                        },
+                    }
+                );
+                loaded.tableIdsToLinkedTableStates.tbl_children.airtableFields[1] =
+                    {
+                        id: 'fldBarcode',
+                        name: 'Barcode',
+                        isComputed: false,
+                        config: { type: 'barcode', options: null },
+                    };
+                const original = structuredClone({ portal, loaded });
+                const h = await mount({
+                    portal,
+                    handlers: { list: () => loaded },
+                });
+                let submits = 0;
+                h.view.node.addEventListener('submit', (event) => {
+                    submits++;
+                    event.preventDefault();
+                });
+                try {
+                    assert.deepEqual(h.calls, []);
+                    await h.click('Load records');
+                    assert.deepEqual(
+                        h.calls.map(({ operation, input }) => [
+                            operation,
+                            input.portalFieldId,
+                        ]),
+                        [['list', 'fld_children']]
+                    );
+                    const table = h.view.node.querySelector('table');
+                    assert(table);
+                    assert.deepEqual(
+                        rowIds(table),
+                        cases.map(([name]) => `rec_${name}`)
+                    );
+                    assert.deepEqual(
+                        [...table.querySelectorAll('tbody td:first-child')].map(
+                            (cell) => cell.textContent
+                        ),
+                        cases.map(([name]) => `Keep ${name}`)
+                    );
+                    const barcodeCells = [
+                        ...table.querySelectorAll('tbody td:nth-child(2)'),
+                    ];
+                    assert.deepEqual(
+                        barcodeCells.map((cell) => cell.textContent),
+                        cases.map(([, , expected]) => expected)
+                    );
+                    assert(
+                        barcodeCells.every((cell) => cell.children.length === 0)
+                    );
+                    assert.equal(
+                        h.view.node.querySelector('dialog, video, form'),
+                        null
+                    );
+                    assert.deepEqual(h.handoffs, []);
+                    assert.deepEqual(h.failures, []);
+                    assert.deepEqual(h.networkAttempts, []);
+                    assert.equal(submits, 0);
+                    assert.deepEqual({ portal, loaded }, original);
+                } finally {
+                    await h.dispose();
+                }
+            }
+        );
+        await check(
             'formats physical DateTime columns across daylight saving in the installed starter',
             async () => {
                 const portal = editablePortal();
@@ -1760,8 +2282,16 @@ export async function checkBrowserPortalExample({
         );
 
         await check(
-            'installed starter row summaries use both mask flags across native types and refuse malformed display flags without writes',
+            'installed starter row summaries preserve masks and scope Number formatting and Website links to their admitted cells',
             async () => {
+                await checkReadOnlyGridNumberSummaries(mount);
+                const address = 'https://example.com/project-website';
+                const caption = 'Open project website';
+                const websiteButton = {
+                    readOnly: true,
+                    displayAsButton: true,
+                    validUrlButtonLabel: caption,
+                };
                 const cases = [
                     {
                         config: { obscurePassword: true },
@@ -1824,35 +2354,107 @@ export async function checkBrowserPortalExample({
                         numeric: true,
                         expected: '42',
                     },
+                    {
+                        config: {
+                            ...websiteButton,
+                            validUrlButtonLabel: `  ${caption}  `,
+                        },
+                        value: address,
+                        website: true,
+                        href: address,
+                        expected: caption,
+                        refresh: true,
+                    },
+                    {
+                        config: { ...websiteButton, validUrlButtonLabel: ' ' },
+                        value: address,
+                        website: true,
+                        href: address,
+                        expected: 'Open link',
+                    },
+                    {
+                        config: { readOnly: true, displayAsButton: true },
+                        language: 'fr',
+                        value: address,
+                        website: true,
+                        href: address,
+                        expected: 'Ouvrir le lien',
+                    },
+                    {
+                        config: { readOnly: true },
+                        value: address,
+                        website: true,
+                        expected: address,
+                    },
+                    {
+                        config: { ...websiteButton, obscurePassword: true },
+                        value: address,
+                        website: true,
+                        expected: '••••••••',
+                    },
+                    {
+                        config: websiteButton,
+                        value: 'not a website',
+                        website: true,
+                        expected: 'Value unavailable',
+                    },
                 ];
                 for (const example of cases) {
                     const portal = editablePortal();
+                    if (example.language !== undefined)
+                        portal.language = example.language;
                     const detail =
                         portal.payload.linkedRecordFieldIdToDetailFields
                             .fld_children[0];
                     detail.miniExtConfig = example.config;
+                    const fieldType = example.website
+                        ? 'url'
+                        : example.numeric
+                          ? 'number'
+                          : 'singleLineText';
                     detail.childFormField = {
                         idOrName: { type: 'id', id: 'fld_title' },
                         config: {
-                            type: example.numeric ? 'number' : 'singleLineText',
-                            config: {},
+                            type: fieldType,
+                            config: example.website ? { readOnly: true } : {},
                         },
                     };
                     const loaded = page([record('rec_one', example.value, 0)]);
                     if (example.numeric)
                         loaded.tableIdsToLinkedTableStates.tbl_children.airtableFields[0].config =
                             { type: 'number', options: { precision: 0 } };
+                    if (example.website)
+                        loaded.tableIdsToLinkedTableStates.tbl_children.airtableFields[0].config =
+                            { type: 'url', options: null };
                     const untouched = structuredClone({ portal, loaded });
+                    let listReads = 0;
                     const h = await mount({
                         portal,
-                        handlers: { list: () => loaded },
+                        handlers: {
+                            list: () => {
+                                if (++listReads === 2 && example.refresh)
+                                    throw new Error(
+                                        'Synthetic failed Portal refresh'
+                                    );
+                                return loaded;
+                            },
+                        },
                     });
                     await h.click('Load records');
                     const cell = h.view.node.querySelector('tbody td');
                     assert.equal(
                         cell.textContent,
-                        `${example.expected}Edit cell`
+                        example.website
+                            ? example.expected
+                            : `${example.expected}Edit cell`
                     );
+                    const link = cell.querySelector('a[href]');
+                    if (example.href) {
+                        assert.equal(link.getAttribute('href'), example.href);
+                        assert.equal(link.target, '_blank');
+                        assert.equal(link.rel, 'noopener noreferrer');
+                        assert.equal(link.tabIndex, 0);
+                    } else assert.equal(link, null);
                     assert.equal(cell.title, '');
                     if (example.value === 'Private text')
                         assert.equal(
@@ -1869,7 +2471,209 @@ export async function checkBrowserPortalExample({
                         'Display must preserve native values and child configuration.'
                     );
                     assert.deepEqual(h.failures, []);
+                    if (example.refresh) {
+                        await h.click('Load records');
+                        assert.equal(h.failures.length, 1);
+                        assert.equal(
+                            h.failures[0].message,
+                            'Synthetic failed Portal refresh'
+                        );
+                        assert.equal(link.isConnected, true);
+                        assert.equal(link.getAttribute('href'), null);
+                        assert.equal(link.getAttribute('tabindex'), null);
+                        assert.equal(link.inert, true);
+                        assert.equal(cell.querySelector('a[href]'), null);
+                        await h.click('Load records');
+                        const fresh =
+                            h.view.node.querySelector('tbody td a[href]');
+                        assert.ok(fresh && fresh !== link);
+                        assert.equal(fresh.textContent, example.expected);
+                        assert.equal(fresh.getAttribute('href'), example.href);
+                        assert.equal(fresh.inert, false);
+                        assert.equal(fresh.tabIndex, 0);
+                        assert.equal(link.isConnected, false);
+                        assert.equal(link.getAttribute('href'), null);
+                        assert.equal(h.failures.length, 1);
+                        assert.deepEqual(
+                            h.calls.map(({ operation }) => operation),
+                            ['list', 'list', 'list']
+                        );
+                        assert.deepEqual(h.handoffs, []);
+                        assert.deepEqual(h.networkAttempts, []);
+                        assert.deepEqual({ portal, loaded }, untouched);
+                    }
                     await h.dispose();
+                }
+            }
+        );
+
+        await check(
+            'read-only Grid column preferences repaint only the accepted view',
+            async () => {
+                const portal = editablePortal();
+                const config =
+                    portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig;
+                config.disableInlineEdit = true;
+                config.showHideFieldsButton = true;
+                const accepted = page([
+                    record('rec_B', 'Accepted B', 'Accepted detail B'),
+                    record('rec_A', 'Accepted A', ''),
+                ]);
+                const fields =
+                    accepted.tableIdsToLinkedTableStates.tbl_children
+                        .airtableFields;
+                fields[0].isPrimaryField = true;
+                fields[1].config = { type: 'singleLineText', options: null };
+                const details =
+                    portal.payload.linkedRecordFieldIdToDetailFields
+                        .fld_children;
+                details.find(
+                    (field) => field.fieldId === fields[0].id
+                ).titleOverride = 'Accepted title column';
+                details.find(
+                    (field) => field.fieldId === fields[1].id
+                ).titleOverride = 'Detail';
+                const h = await mount({
+                    portal,
+                    handlers: { list: () => structuredClone(accepted) },
+                });
+                const { node } = h.view;
+                const view = node.querySelectorAll('select')[1];
+                const headers = () =>
+                    [...node.querySelectorAll('th')].map(
+                        (cell) => cell.textContent
+                    );
+                const full = ['Accepted title column', 'Detail', 'Actions'];
+                const compact = ['Accepted title column', 'Actions'];
+                await h.click('Load records');
+                assert.deepEqual(headers(), full);
+                const opener = button(node, 'Hide Columns');
+                opener.click();
+                const dialog = node.querySelector('dialog[open]');
+                assert(dialog);
+                assert.equal(dialog.getAttribute('aria-label'), 'Hide Columns');
+                const switches = [
+                    ...dialog.querySelectorAll('[role="switch"]'),
+                ];
+                assert.deepEqual(
+                    switches.map((choice) => choice.getAttribute('aria-label')),
+                    ['Detail']
+                );
+                const [detail] = switches;
+                assert.equal(h.window.document.activeElement === detail, true);
+                detail.click();
+                assert.equal(h.window.document.activeElement === detail, true);
+                assert.equal(detail.getAttribute('aria-checked'), 'false');
+                assert.deepEqual(headers(), compact);
+                dialog.dispatchEvent(
+                    new h.window.Event('cancel', { cancelable: true })
+                );
+                assert.equal(h.window.document.activeElement === opener, true);
+                assert.equal(dialog.open, false);
+                opener.click();
+                view.value = 'view_other';
+                change(h.window, view);
+                assert.equal(opener.isConnected, false);
+                assert.equal(dialog.isConnected, false);
+                await h.click('Load records');
+                assert.deepEqual(headers(), full);
+                const replacement = button(node, 'Hide Columns');
+                replacement.focus();
+                detail.click();
+                button(dialog, 'Close').click();
+                assert.equal(
+                    h.window.document.activeElement === replacement,
+                    true
+                );
+                assert.deepEqual(headers(), full);
+                view.value = 'view_example';
+                change(h.window, view);
+                await h.click('Load records');
+                assert.deepEqual(headers(), compact);
+                button(node, 'Hide Columns').click();
+                const currentDialog = node.querySelector('dialog[open]');
+                currentDialog.querySelector('[role="switch"]').click();
+                assert.deepEqual(headers(), full);
+                assert.deepEqual(rowIds(node), ['rec_B', 'rec_A']);
+                assert.deepEqual(
+                    [...node.querySelectorAll('tbody tr')].map(
+                        (row) => row.cells[1].textContent
+                    ),
+                    ['Accepted detail B', '']
+                );
+                assert.deepEqual(
+                    h.calls.map(({ operation, input }) => [
+                        operation,
+                        input.selectedCustomViewId,
+                    ]),
+                    [
+                        ['list', 'view_example'],
+                        ['list', 'view_other'],
+                        ['list', 'view_example'],
+                    ]
+                );
+                assert.deepEqual(h.handoffs, []);
+                assert.deepEqual(h.networkAttempts, []);
+                assert.deepEqual(h.failures, []);
+                await h.dispose();
+
+                for (const primary of [
+                    'missing configured',
+                    'ambiguous physical',
+                    'duplicate descriptor',
+                ]) {
+                    const unavailable = structuredClone(portal);
+                    const data = structuredClone(accepted);
+                    const field =
+                        unavailable.payload.fieldIdsToSchemas.fld_children;
+                    const table = data.tableIdsToLinkedTableStates.tbl_children;
+                    if (primary === 'missing configured')
+                        field.miniExtConfig.customPrimaryField = 'fld_missing';
+                    else if (primary === 'ambiguous physical')
+                        table.airtableFields[1].isPrimaryField = true;
+                    else {
+                        const raw =
+                            unavailable.payload
+                                .linkedRecordFieldIdToDetailFields.fld_children;
+                        raw.push({
+                            ...raw.find(
+                                (detail) => detail.fieldId === fields[0].id
+                            ),
+                            isHidden: true,
+                        });
+                    }
+                    const unavailableGrid = await mount({
+                        portal: unavailable,
+                        handlers: { list: () => data },
+                    });
+                    const root = unavailableGrid.view.node;
+                    await unavailableGrid.click('Load records');
+                    assert.deepEqual(rowIds(root), ['rec_B', 'rec_A'], primary);
+                    assert.deepEqual(
+                        [...root.querySelectorAll('th')].map(
+                            (header) => header.textContent
+                        ),
+                        primary === 'duplicate descriptor'
+                            ? ['Detail', 'Actions']
+                            : full,
+                        primary
+                    );
+                    assert.equal(
+                        buttons(root, 'Hide Columns').length,
+                        0,
+                        primary
+                    );
+                    assert.equal(
+                        unavailableGrid.window.localStorage.length,
+                        0,
+                        primary
+                    );
+                    assert.deepEqual(
+                        unavailableGrid.calls.map(({ operation }) => operation),
+                        ['list']
+                    );
+                    assert.deepEqual(unavailableGrid.failures, []);
+                    await unavailableGrid.dispose();
                 }
             }
         );
@@ -2378,7 +3182,7 @@ export async function checkBrowserPortalExample({
         );
 
         await check(
-            'failed/cancelled next pages require a fresh first read, and retirement drops child responses',
+            'paged emptiness follows accepted ownership, and failure or retirement blocks stale pages and children',
             async () => {
                 for (const cancelled of [false, true]) {
                     const late = deferred();
@@ -2441,6 +3245,8 @@ export async function checkBrowserPortalExample({
                     true
                 );
                 await h.dispose();
+                await checkTerminalEmptyPages(mount);
+                await checkTerminalEmptyOwnership(mount);
             }
         );
 

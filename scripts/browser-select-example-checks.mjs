@@ -399,8 +399,279 @@ export async function checkBrowserSelectExample({
         Window,
         outfile,
     });
-    return { checks: scenarios.length + portalChecks + projectionChecks };
+    await checkPackedSingleSelectList({ consumer, Window });
+    return { checks: scenarios.length + portalChecks + projectionChecks + 1 };
 }
+
+const checkPackedSingleSelectList = async ({ consumer, Window }) => {
+    const outfile = join(consumer, '.generated', 'select-list-fields.mjs');
+    const bundle = await build({
+        absWorkingDir: consumer,
+        entryPoints: [join(consumer, 'src/fields.ts')],
+        bundle: true,
+        platform: 'browser',
+        format: 'esm',
+        outfile,
+        logLevel: 'silent',
+        metafile: true,
+    });
+    await assertBrowserInputs(bundle.metafile, consumer);
+    const { mountBoundFormField } = await import(pathToFileURL(outfile).href);
+    const require = createRequire(join(consumer, 'package.json'));
+    const { createFormFieldBindings } = require('@miniextensions/sdk/forms');
+    const window = new Window({ url: 'https://example.test' });
+    const globals = {
+        document: window.document,
+        HTMLElement: window.HTMLElement,
+        HTMLInputElement: window.HTMLInputElement,
+        HTMLSelectElement: window.HTMLSelectElement,
+    };
+    const previous = Object.keys(globals).map((key) => [
+        key,
+        Object.getOwnPropertyDescriptor(globalThis, key),
+    ]);
+    Object.assign(globalThis, globals);
+    const longLabel =
+        'Arrange an afternoon delivery with a call before arriving at the address';
+    const loaded = makeSelectForm({
+        single: true,
+        config: {
+            type: 'list',
+            allowAddingNewOptions: false,
+            enableConditionalOptions: true,
+            conditionsForOptions: [
+                {
+                    id: 'display_standard',
+                    config: {
+                        optionForConditions: 'sel_todo',
+                        name: 'Standard',
+                        conditionsForOption: {
+                            logicalOperator: 'and',
+                            conditions: [
+                                {
+                                    id: 'available_standard',
+                                    type: 'singleCondition',
+                                    setting: {
+                                        type: 'contains',
+                                        fieldType: 'singleLineText',
+                                        idOrName: {
+                                            type: 'id',
+                                            id: 'fld_name',
+                                        },
+                                        value: 'standard',
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                },
+                {
+                    id: 'display_delivery',
+                    config: {
+                        optionForConditions: 'sel_progress',
+                        name: longLabel,
+                        conditionsForOption: {
+                            logicalOperator: 'and',
+                            conditions: [
+                                {
+                                    id: 'available_delivery',
+                                    type: 'singleCondition',
+                                    setting: {
+                                        type: 'contains',
+                                        fieldType: 'singleLineText',
+                                        idOrName: {
+                                            type: 'id',
+                                            id: 'fld_name',
+                                        },
+                                        value: 'allowed',
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                },
+            ],
+        },
+    });
+    const schema = loaded.payload.fieldIdsToSchemas.fld_colors;
+    schema.airtableField.config.options.choices = [
+        { id: 'sel_todo', name: 'Todo' },
+        { id: 'sel_progress', name: 'In progress' },
+    ];
+    const nameSchema = {
+        fieldType: 'singleLineText',
+        airtableField: {
+            id: 'fld_name',
+            name: 'Name',
+            isComputed: false,
+            config: { type: 'singleLineText', options: null },
+        },
+    };
+    loaded.payload.fieldIdsInForm.push('fld_name');
+    loaded.payload.fieldIdsToSchemas.fld_name = nameSchema;
+    loaded.payload.fieldNamesToSchemas.Name = nameSchema;
+    loaded.payload.formRecord.data = {
+        fld_name: 'Delivery allowed with standard',
+        fld_colors: 'Former option',
+    };
+    const requests = [];
+    const fail = (operation) => () => {
+        requests.push(operation);
+        throw new Error('The radio list fixture does not dispatch requests.');
+    };
+    const client = {
+        getSession: () => ({}),
+        forms: { save: fail('save'), addNewAirtableOption: fail('add-choice') },
+    };
+    let owner, control, nameControl;
+    try {
+        owner = createFormFieldBindings({
+            client,
+            loaded,
+            getScope: () => ({ ownerId: 'radio-list-test', revision: 0 }),
+            saveOptions: {
+                captchaVal: null,
+                isComputeMode: false,
+                context: { type: 'direct-url' },
+                searchQuery: {},
+                conditionalLinkedRecordFieldIdsToFilteringValues: {},
+            },
+        });
+        const binding = owner.field('fld_colors');
+        const name = owner.field('fld_name');
+        const revision = binding.getSnapshot().revision;
+        let changes = 0;
+        const form = window.document.createElement('form');
+        let submits = 0;
+        form.addEventListener('submit', (event) => {
+            event.preventDefault();
+            submits++;
+        });
+        control = mountBoundFormField(
+            binding,
+            schema,
+            () => changes++,
+            undefined,
+            undefined,
+            undefined,
+            true
+        );
+        nameControl = mountBoundFormField(
+            name,
+            nameSchema,
+            () => {},
+            undefined,
+            undefined,
+            undefined,
+            true
+        );
+        form.append(control.node, nameControl.node);
+        window.document.body.append(form);
+        const group = control.node.querySelector('fieldset');
+        assert.equal(group.querySelector('legend').textContent, 'Colors');
+        assert.equal(control.node.querySelector('select'), null);
+        const radios = () => [...group.querySelectorAll('input[type=radio]')];
+        const [standard, delivery] = radios();
+        const formerDraftRadios = radios().map((radio) => radio.value);
+        assert.equal(binding.getSnapshot().value, 'Former option');
+        assert.equal(binding.getSnapshot().revision, revision);
+        assert.equal(binding.getSnapshot().dirty, false);
+        assert.equal(control.read(), 'Former option');
+        assert.equal(changes, 0);
+        assert(standard.name && standard.name === delivery.name);
+        assert.notEqual(standard.id, delivery.id);
+        assert(
+            [standard, delivery].every(
+                (radio) => !radio.checked && !radio.disabled
+            )
+        );
+        delivery.focus();
+        delivery.click();
+        assert.deepEqual(
+            radios().map((radio) => radio.value),
+            ['Todo', 'In progress']
+        );
+        assert.deepEqual(
+            radios().map((radio) => radio.closest('label').textContent),
+            ['Standard', longLabel]
+        );
+        assert.equal(binding.getSnapshot().value, 'In progress');
+        assert.equal(binding.getSnapshot().revision, revision + 1);
+        assert.equal(changes, 1);
+        assert.equal(radios()[1], delivery);
+        assert.equal(window.document.activeElement, delivery);
+        assert.equal(delivery.checked, true);
+        const nameInput = nameControl.node.querySelector(
+            'input[data-field-id="fld_name"]'
+        );
+        assert(nameInput && !nameInput.disabled && !nameControl.node.hidden);
+        assert.equal(name.setValue('Keep standard').accepted, true);
+        assert.equal(
+            radios()[1],
+            delivery,
+            'The existing selection remains available to clear.'
+        );
+        delivery.click();
+        assert.equal(binding.getSnapshot().value, null);
+        assert.equal(changes, 2);
+        assert.deepEqual(
+            radios(),
+            [standard],
+            'The unavailable choice cannot be selected again.'
+        );
+        assert.equal(
+            name.setValue('Delivery allowed with standard again').accepted,
+            true
+        );
+        assert.deepEqual(
+            radios().map((radio) => radio.value),
+            ['Todo', 'In progress']
+        );
+        const retained = radios()[1];
+        standard.focus();
+        standard.click();
+        assert.equal(binding.getSnapshot().value, 'Todo');
+        assert.equal(changes, 3);
+        assert.equal(name.setValue('Only delivery allowed').accepted, true);
+        const unavailableTodoRadios = radios().map((radio) => radio.value);
+        assert.equal(standard.checked, true);
+        assert.equal(standard.disabled, false);
+        assert.equal(standard.closest('label').textContent, 'Standard');
+        assert.equal(window.document.activeElement, standard);
+        assert.equal(binding.getSnapshot().value, 'Todo');
+        assert.equal(changes, 3);
+        standard.click();
+        assert.equal(binding.getSnapshot().value, null);
+        assert.deepEqual(radios(), [retained]);
+        assert.equal(changes, 4);
+        assert.deepEqual(
+            { formerDraftRadios, unavailableTodoRadios },
+            {
+                formerDraftRadios: ['Todo', 'In progress'],
+                unavailableTodoRadios: ['Todo', 'In progress'],
+            }
+        );
+        control.destroy();
+        retained.click();
+        assert.equal(group.disabled, true);
+        assert.equal(binding.getSnapshot().value, null);
+        assert.equal(changes, 4);
+        assert.equal(submits, 0);
+        assert.deepEqual(requests, []);
+        console.log(
+            '[packed select list] exact bound In progress, one draft revision, focus, availability, maker order, removed draft preservation, clearing, and teardown passed without a submit or request'
+        );
+    } finally {
+        control?.destroy();
+        nameControl?.destroy();
+        owner?.destroy();
+        for (const [key, descriptor] of previous) {
+            if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+            else Reflect.deleteProperty(globalThis, key);
+        }
+        await window.happyDOM.close();
+    }
+};
 
 const checkPackedConditionalProjection = async ({
     consumer,

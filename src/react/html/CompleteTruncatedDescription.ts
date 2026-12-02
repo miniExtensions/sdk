@@ -100,7 +100,7 @@ type InteractiveAttributes = {
 };
 
 const interactiveSelector =
-    'a[href], button, input, select, textarea, [tabindex]';
+    'a[href], button, input, select, textarea, iframe, [tabindex]';
 
 export function CompleteTruncatedDescription({
     html,
@@ -186,16 +186,26 @@ export function CompleteTruncatedDescription({
 
         for (const element of interactiveElements) {
             const elementBounds = element.getBoundingClientRect();
-            const isClipped = elementBounds.bottom > viewportBounds.bottom;
+            const attributes =
+                clippedInteractiveAttributes.current.get(element);
+            const originalTabIndex = attributes
+                ? attributes.tabIndex
+                : element.getAttribute('tabindex');
+            // A frame newly admitted to this pass may still expose an inner
+            // control when it intersects the visible area.
+            const isClipped =
+                element.localName === 'iframe' && originalTabIndex === null
+                    ? elementBounds.top >= viewportBounds.bottom
+                    : elementBounds.bottom > viewportBounds.bottom;
             if (!isClipped) {
                 restoreInteractiveElement(element);
                 continue;
             }
 
-            if (!clippedInteractiveAttributes.current.has(element)) {
+            if (!attributes) {
                 clippedInteractiveAttributes.current.set(element, {
                     ariaHidden: element.getAttribute('aria-hidden'),
-                    tabIndex: element.getAttribute('tabindex'),
+                    tabIndex: originalTabIndex,
                 });
             }
             element.setAttribute('tabindex', '-1');

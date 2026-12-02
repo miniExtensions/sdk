@@ -1,10 +1,21 @@
 import type { PortalSidePanelNavigationRequest } from './portalSidePanelNavigationCore.js';
 
+type TargetPlacement = {
+    sessionId: string;
+    previousRecordId: string | null;
+    nextRecordId: string | null;
+    previousButton: HTMLButtonElement;
+    nextButton: HTMLButtonElement;
+    group: HTMLElement;
+    groupParent: ParentNode | null;
+    destination: HTMLButtonElement;
+};
+
 type Handoff = {
     placement: object;
     source: HTMLButtonElement;
     request: PortalSidePanelNavigationRequest;
-    destination: HTMLButtonElement | null;
+    target: TargetPlacement | null;
     succeed(): void;
     clear(): void;
     apply(): void;
@@ -29,7 +40,7 @@ export function createSidePanelNavigationFocus() {
                 placement,
                 source,
                 request,
-                destination: null,
+                target: null,
                 succeed() {
                     opened = true;
                     handoff.apply();
@@ -46,14 +57,21 @@ export function createSidePanelNavigationFocus() {
                     window?.removeEventListener('blur', handoff.clear);
                 },
                 apply() {
-                    const destination = handoff.destination;
-                    if (active !== handoff || !opened || !destination) return;
+                    const target = handoff.target;
+                    if (active !== handoff || !opened || !target) return;
                     handoff.clear();
+                    const { destination, group, groupParent } = target;
+                    const { previousButton, nextButton } = target;
                     const focused = document.activeElement;
                     if (
-                        source.isConnected &&
-                        destination.isConnected &&
+                        group.ownerDocument === document &&
+                        group.parentNode === groupParent &&
+                        previousButton.isConnected &&
+                        nextButton.isConnected &&
+                        previousButton.parentElement === group &&
+                        nextButton.parentElement === group &&
                         !destination.disabled &&
+                        (source === destination || source.disabled) &&
                         (focused === source ||
                             focused === document.body ||
                             focused === document.documentElement)
@@ -77,15 +95,24 @@ export function createSidePanelNavigationFocus() {
         },
         placed(
             placement: object,
+            sessionId: string | undefined,
             recordId: string | undefined,
             previousRecordId: string | null,
             nextRecordId: string | null,
             previousButton: HTMLButtonElement | null,
             nextButton: HTMLButtonElement | null,
-            restoreInterior = false
+            {
+                restoreInterior = false,
+                reparented = false,
+            }: { restoreInterior?: boolean; reparented?: boolean } = {}
         ) {
             const handoff = active;
-            if (!handoff || handoff.placement === placement) return;
+            if (!handoff) return;
+            const target = handoff.target;
+            if (handoff.placement === placement) {
+                if (target || reparented) handoff.clear();
+                return;
+            }
             const fromNext = handoff.request.type === 'next';
             const reverseRecord = fromNext ? previousRecordId : nextRecordId;
             const reverse = fromNext ? previousButton : nextButton;
@@ -95,17 +122,51 @@ export function createSidePanelNavigationFocus() {
                 : restoreInterior
                   ? continued
                   : null;
+            const group = handoff.source.parentElement;
             if (
-                handoff.destination !== null ||
+                !group ||
+                !sessionId ||
                 recordId !== handoff.request.recordId ||
                 reverseRecord !== handoff.request.sourceRecordId ||
+                continued !== handoff.source ||
+                !previousButton ||
+                !nextButton ||
+                previousButton.parentElement !== group ||
+                nextButton.parentElement !== group ||
                 !destination ||
                 destination.disabled
             ) {
                 handoff.clear();
                 return;
             }
-            handoff.destination = destination;
+            const groupParent = group.parentNode;
+            if (target) {
+                // A loading publication may change the owner without changing
+                // the accepted session, neighbors or physical controls.
+                if (
+                    reparented ||
+                    target.sessionId !== sessionId ||
+                    target.previousRecordId !== previousRecordId ||
+                    target.nextRecordId !== nextRecordId ||
+                    target.previousButton !== previousButton ||
+                    target.nextButton !== nextButton ||
+                    target.group !== group ||
+                    target.groupParent !== groupParent ||
+                    target.destination !== destination
+                )
+                    handoff.clear();
+                return;
+            }
+            handoff.target = {
+                sessionId,
+                previousRecordId,
+                nextRecordId,
+                previousButton,
+                nextButton,
+                group,
+                groupParent,
+                destination,
+            };
             handoff.apply();
         },
     };

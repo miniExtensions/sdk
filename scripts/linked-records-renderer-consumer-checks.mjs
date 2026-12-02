@@ -22,7 +22,386 @@ renderMultipleRecordLinksField(single);
 const invalid: FieldRendererProps<'multipleRecordLinks'>['value'] = [{id: 'rec_one', fields: {}}];
 `;
 
-/** Both module formats run through installed exports and an actual Form host. */
+async function checkPortalGridLinkedRecords({
+    react,
+    forms,
+    portals,
+    ui,
+    h,
+    act,
+    createRoot,
+    document,
+}) {
+    const { makePortal, page } = portalRecipeFixtures;
+    const fieldId = 'fldRelatedProjects';
+    const recordId = 'recProject';
+    const fieldTitle = 'Related projects';
+    const titleOverride = 'Projects alias';
+    const names = [
+        'Shared label',
+        'A long linked record label that wraps inside the grid',
+        'Shared label',
+    ];
+    const [first, second, blank, missing] = [
+        'rec00000000000001',
+        'rec00000000000002',
+        'rec00000000000003',
+        'rec00000000000004',
+    ];
+    const stored = [first, missing, second, blank, first];
+    const primary = {
+        id: 'fldLinkedTitle',
+        name: 'Name',
+        description: null,
+        isComputed: false,
+        isPrimaryField: true,
+        config: { type: 'singleLineText', options: null },
+    };
+    const adjacent = { ...primary, id: 'fldAdjacent', name: 'Adjacent' };
+    const stock = react.renderMultipleRecordLinksField;
+    const modes = [
+        'stock',
+        'readonly-cell',
+        'hide-title',
+        'hidden',
+        'display-mask',
+        'write-mask',
+        'computed',
+        'custom',
+        'list',
+        'editable',
+    ];
+
+    for (const mode of modes) {
+        const readOnlyCell = mode === 'readonly-cell';
+        const bindingConfig = readOnlyCell ? { readOnly: true } : {};
+        const field = {
+            ...primary,
+            id: fieldId,
+            name: fieldTitle,
+            isComputed: mode === 'computed',
+            isPrimaryField: false,
+            config: {
+                type: 'multipleRecordLinks',
+                options: {
+                    linkedTableId: 'tblLinkedPills',
+                    isReversed: false,
+                    prefersSingleRecordLink: false,
+                },
+            },
+        };
+        const detail = {
+            fieldId,
+            fieldName: fieldTitle,
+            titleOverride: mode === 'hide-title' ? titleOverride : null,
+            isHidden: mode === 'hidden',
+            fieldIsInEditingChildForm: false,
+            childFormField:
+                mode === 'write-mask'
+                    ? {
+                          idOrName: { type: 'id', id: fieldId },
+                          config: {
+                              type: 'multipleRecordLinks',
+                              config: { maskPasswordOnLoginScreen: true },
+                          },
+                      }
+                    : null,
+            miniExtConfig:
+                mode === 'display-mask'
+                    ? { obscurePassword: true }
+                    : mode === 'hide-title'
+                      ? { showTitle: false }
+                      : bindingConfig,
+        };
+        const portal = makePortal();
+        const config =
+            portal.payload.fieldIdsToSchemas.fld_children.miniExtConfig;
+        config.disableInlineEdit = false;
+        Object.assign(config.customViews[0].config, {
+            layout: 'grid',
+            disableInlineEdit: false,
+        });
+        const details = [detail];
+        if (mode === 'stock')
+            details.push({
+                ...detail,
+                fieldId: adjacent.id,
+                fieldName: adjacent.name,
+            });
+        portal.payload.linkedRecordFieldIdToDetailFields = {
+            fld_children: details,
+        };
+        portal.payload.initialLinkedTableStates = {};
+        const row = {
+            id: recordId,
+            fields: { [fieldId]: stored, [adjacent.id]: 'Adjacent value' },
+        };
+        const result = page([row], null, {
+            customViewDetailFields: { fld_children: details },
+            tableIdsToLinkedTableStates: {
+                tbl_children: {
+                    airtableFields:
+                        mode === 'stock' ? [field, adjacent] : [field],
+                    recordIdsToAirtableRecords: { [recordId]: row },
+                },
+                tblLinkedPills: {
+                    airtableFields: [primary],
+                    recordIdsToAirtableRecords: Object.fromEntries(
+                        [
+                            [first, names[0]],
+                            [second, names[1]],
+                            [blank, ''],
+                        ].map(([id, label]) => [
+                            id,
+                            { id, fields: { [primary.id]: label } },
+                        ])
+                    ),
+                },
+            },
+        });
+        let reads = 0;
+        let selections = 0;
+        let submits = 0;
+        const forbidden = [];
+        const reject = (name) => () => {
+            forbidden.push(name);
+            throw Error(`Unexpected ${name}`);
+        };
+        const client = {
+            getSession: () => ({ visitor: 'offline' }),
+            portals: {
+                listLinkedRecords: async () => {
+                    reads++;
+                    return structuredClone(result);
+                },
+                updateGridCell: reject('write'),
+                listLinkedRecordOptions: reject('portal options'),
+                loadChildForm: reject('child Form read'),
+            },
+            linkedRecords: { loadSelectedRecords: reject('selected read') },
+            forms: {
+                listLinkedRecordOptions: reject('Form options'),
+                save: reject('Save'),
+            },
+        };
+        const getScope = () => ({ ownerId: 'linked-grid', revision: 0 });
+        const owner = portals.createPortalListOwner({
+            client,
+            portal,
+            portalFieldId: 'fld_children',
+            criteria: {
+                selectedCustomViewId: 'view_example',
+                searchTerm: null,
+                sortFieldsByEndUser: null,
+                filtersByEndUser: null,
+                searchParamsMap: {},
+                supportsEndUserSortCleanup: true,
+                supportsEndUserFilterCleanup: true,
+            },
+            getScope,
+        });
+        let cell;
+        let scope;
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        try {
+            assert.equal(reads, 0);
+            assert.equal(
+                await owner.readFirst(owner.getSnapshot().revision, {
+                    pagesToFetch: 1,
+                    refreshLoggedInPortalRecord: false,
+                }),
+                true
+            );
+            const revision = owner.getSnapshot().revision;
+            cell =
+                readOnlyCell || mode === 'editable'
+                    ? portals.createPortalCellBinding({
+                          client,
+                          schema: {
+                              fieldType: 'multipleRecordLinks',
+                              airtableField: field,
+                              miniExtConfig: bindingConfig,
+                          },
+                          value: stored,
+                          input: {
+                              portalExtensionAccessToken:
+                                  portal.payload.extensionAccessToken,
+                              portalFieldId: 'fld_children',
+                              recordFieldId: fieldId,
+                              recordId,
+                              selectedCustomViewId: 'view_example',
+                          },
+                          getScope,
+                          isCurrent: () => owner.isCurrent(revision),
+                          recovery: {
+                              journal: new forms.RecoveryJournal(),
+                              scope: {
+                                  owner: 'linked-grid',
+                                  parentFieldId: 'fld_children',
+                                  tableId: 'tbl_children',
+                                  childExtensionId: '',
+                                  context: 'modal',
+                              },
+                              loadVersion: 1,
+                          },
+                      })
+                    : undefined;
+            scope = ui.createPortalRenderScope({
+                owner,
+                client,
+                isCurrent: () => true,
+                configurationRevision: () => 0,
+                resolveCell: () => cell,
+            });
+            const host = scope.getSnapshot().rows[0].cells[0]?.host;
+            const input = host?.getSnapshot().fields?.[0];
+            if (mode === 'stock' || readOnlyCell) {
+                assert.equal(
+                    input.context,
+                    readOnlyCell ? 'portal-cell' : 'portal-detail'
+                );
+                assert.equal(input.capability.type, 'readonly');
+                assert.deepEqual(
+                    input.linkedRecords.items.map((item) => item.state),
+                    ['resolved', 'unavailable', 'resolved', 'blank', 'resolved']
+                );
+            }
+            if (mode === 'editable') {
+                assert.equal(input.context, 'portal-cell');
+                assert.equal(input.capability.type, 'editable');
+            }
+            if (readOnlyCell) {
+                assert.equal(cell.binding.getSnapshot().canEdit, false);
+            }
+            const Screen =
+                mode === 'list' ? react.AirtableList : react.AirtableGrid;
+            const renderers = {
+                renderMultipleRecordLinksField:
+                    mode === 'custom'
+                        ? (props) => h('span', null, `Custom ${props.title}`)
+                        : stock,
+            };
+            Object.defineProperty(renderers, 'renderSingleLineTextField', {
+                value: ({ value }) => h('span', null, `Custom ${value}`),
+            });
+            const onClick = (event) => {
+                selections++;
+                event.currentTarget.focus();
+            };
+            const onSubmit = (event) => {
+                event.preventDefault();
+                submits++;
+            };
+            const layout = ({ rows }) => {
+                const contents = rows[0].cells.map((cell) =>
+                    h(
+                        'td',
+                        { key: cell.fieldId, tabIndex: -1, onClick },
+                        cell.node
+                    )
+                );
+                return h(
+                    'form',
+                    { onSubmit },
+                    h('table', null, h('tbody', null, h('tr', null, contents)))
+                );
+            };
+            await act(async () =>
+                root.render(h(Screen, { scope, renderers }, layout))
+            );
+            const pills = [
+                ...container.querySelectorAll(
+                    '.mx-sdk-portal-grid-linked-pills li'
+                ),
+            ];
+            const controls = 'button,input,select,textarea,[role="combobox"]';
+            if (mode === 'stock' || readOnlyCell || mode === 'hide-title') {
+                assert.deepEqual(
+                    pills.map((pill) => pill.textContent),
+                    names,
+                    mode
+                );
+                assert.equal(container.querySelectorAll('li').length, 3);
+                assert.equal(container.querySelector(controls), null);
+                assert.doesNotMatch(container.textContent, /unavailable/i);
+                if (mode !== 'hide-title') {
+                    assert.equal(
+                        container.querySelector('legend')?.textContent,
+                        fieldTitle
+                    );
+                } else {
+                    assert.equal(container.querySelector('legend'), null);
+                    assert.equal(
+                        container
+                            .querySelector('fieldset')
+                            .getAttribute('aria-label'),
+                        titleOverride
+                    );
+                }
+                if (mode === 'stock')
+                    assert.equal(
+                        container.querySelector('td + td')?.textContent,
+                        'Custom Adjacent value'
+                    );
+                await act(async () => pills[0].click());
+                assert.equal(
+                    document.activeElement,
+                    container.querySelector('td')
+                );
+                assert.equal(selections, 1);
+            } else {
+                assert.deepEqual(pills, []);
+                if (mode === 'hidden')
+                    assert.equal(container.querySelector('td'), null);
+                if (['hidden', 'display-mask', 'write-mask'].includes(mode)) {
+                    for (const name of names)
+                        assert.ok(!container.textContent.includes(name), mode);
+                }
+                if (mode === 'custom')
+                    assert.equal(
+                        container.querySelector('td').textContent,
+                        `Custom ${fieldTitle}`
+                    );
+                if (mode === 'list' || mode === 'computed')
+                    assert.equal(
+                        container.querySelectorAll('button:disabled').length,
+                        6
+                    );
+                if (mode === 'editable')
+                    assert.ok(container.querySelector('button:not(:disabled)'));
+            }
+            for (const id of stored)
+                assert.ok(!container.innerHTML.includes(id));
+            assert.deepEqual(
+                owner.getRecords(owner.getSnapshot().revision).records[0]
+                    .fields[fieldId],
+                stored
+            );
+            if (readOnlyCell) {
+                const binding = cell.binding.getSnapshot();
+                assert.deepEqual(binding.value, stored);
+                assert.equal(binding.dirty, false);
+            }
+            await act(async () => owner.destroy());
+            assert.equal(scope.getSnapshot().retired, true);
+            if (host) assert.equal(host.getSnapshot().status, 'retired');
+            assert.equal(container.innerHTML, '');
+            assert.equal(reads, 1);
+            assert.equal(submits, 0);
+            assert.deepEqual(forbidden, []);
+        } finally {
+            await act(async () => root.unmount());
+            scope?.destroy();
+            cell?.destroy();
+            owner.destroy();
+            container.remove();
+        }
+    }
+}
+
+/** Both module formats run through installed exports and actual Form and Portal hosts. */
 export async function checkLinkedRecordsRendererConsumer({
     consumerDirectory,
     happyDomModulePath,
@@ -60,10 +439,9 @@ export async function checkLinkedRecordsRendererConsumer({
             /\.mx-sdk-linked-records-field/
         );
         const cases = ['esm', 'cjs'].flatMap((format) =>
-            ['presentation', 'one-record', 'unlimited'].map((scenario) => ({
-                format,
-                scenario,
-            }))
+            ['presentation', 'one-record', 'unlimited', 'portal-grid'].map(
+                (scenario) => ({ format, scenario })
+            )
         );
         for (const { format, scenario } of cases) {
             const load = (name) =>
@@ -84,6 +462,20 @@ export async function checkLinkedRecordsRendererConsumer({
                 typeof react.renderMultipleRecordLinksField,
                 'function'
             );
+            if (scenario === 'portal-grid') {
+                await checkPortalGridLinkedRecords({
+                    react,
+                    forms,
+                    portals: await load('portals'),
+                    ui,
+                    h,
+                    act,
+                    createRoot,
+                    document: window.document,
+                });
+                checks++;
+                continue;
+            }
             const loaded = portalRecipeFixtures.makeForm({
                 childExtensionInfo: { accessType: { type: 'create' } },
             });

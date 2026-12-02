@@ -16,7 +16,11 @@ import {
     type UpdateGridCellInput,
 } from '../src/runtime/index.js';
 import type { PortalCollectionSnapshot } from '../src/portals/index.js';
-import { portalListPage, portalPage } from './portalFixtures.js';
+import {
+    lookupPortalPage,
+    portalListPage,
+    portalPage,
+} from './portalFixtures.js';
 
 const root = resolve(process.cwd());
 const compiler = createOwnedCompiler();
@@ -808,6 +812,281 @@ describe('Portal row summaries use returned display policy', () => {
             'fetchRecordsForLinkedTableOnPortal',
         ]);
         assert.deepEqual(returned, untouched);
+    });
+});
+
+describe('Portal Grid Checkbox Button captions', () => {
+    const list = 'fetchRecordsForLinkedTableOnPortal';
+    const update = '/api/trpc/airtable.updatePortalRecord';
+    const refresh = '/api/trpc/airtable.getUserRecord';
+    const display = {
+        checkboxStyle: 'button',
+        uncheckedStateLabel: '  Approve  ',
+        checkedStateLabel: '\tApproved ',
+    } as const;
+    const conditionalFields = {
+        logicalOperator: 'and' as const,
+        conditions: [
+            {
+                id: 'nested_empty_group',
+                type: 'groupCondition' as const,
+                logicalOperator: 'and' as const,
+                conditions: [],
+            },
+        ],
+    };
+    const emptyConditionalFields = { ...conditionalFields, conditions: [] };
+    const checkboxList = (
+        configuration: RuntimeLinkedRecordDetailField['miniExtConfig'] = display
+    ) => {
+        const returned = listPage();
+        const detail = details(returned)[0]!;
+        const type = AirtableFieldType.CHECKBOX;
+        detail.fieldName = 'Form Lock';
+        detail.miniExtConfig = configuration;
+        detail.childFormField = {
+            idOrName: { type: 'id', id: fieldId },
+            config: {
+                type,
+                config: {
+                    checkboxStyle: 'toggle',
+                    title: 'Child Form approval',
+                },
+            },
+        };
+        const table = returned.tableIdsToLinkedTableStates[tableId]!;
+        table.airtableFields = [
+            {
+                ...physicalField(),
+                name: 'Form Lock',
+                config: {
+                    type,
+                    options: { icon: 'check', color: 'greenBright' },
+                },
+            },
+        ];
+        returned.recordIds = [recordId, 'rec_checked', 'rec_unchecked'];
+        table.recordIdsToAirtableRecords = {
+            [recordId]: { id: recordId, fields: {} },
+            rec_checked: { id: 'rec_checked', fields: { [fieldId]: true } },
+            rec_unchecked: {
+                id: 'rec_unchecked',
+                fields: { [fieldId]: false },
+            },
+        };
+        return returned;
+    };
+    const cells = (node: HTMLElement) =>
+        Array.from(node.querySelectorAll('tbody tr'), (row) => {
+            const cell = row.querySelector('td');
+            assert.ok(cell);
+            return cell;
+        });
+    const captions = (node: HTMLElement) =>
+        cells(node).map((cell) =>
+            cell.firstChild?.nodeType === 3 ? cell.firstChild.textContent : ''
+        );
+
+    it('shows available captions as text and writes exact booleans only on explicit cell Save', async (test) => {
+        const unexpectedFetch = test.mock.method(globalThis, 'fetch', () =>
+            assert.fail('Unexpected external request')
+        );
+        const returned = checkboxList();
+        const original = structuredClone(returned);
+        const fixture = await mount(test, returned, undefined, undefined, 3);
+        const node: HTMLElement = fixture.view.node;
+        assert.deepEqual(captions(node), ['Approve', 'Approved', 'Approve']);
+        for (const cell of cells(node)) {
+            assert.equal(cell.closest('[aria-hidden="true"]'), null);
+            assert.deepEqual(
+                Array.from(
+                    cell.querySelectorAll('button'),
+                    (button) => button.textContent
+                ),
+                ['Edit cell']
+            );
+        }
+        assert.deepEqual(fixture.routes, [list]);
+        assert.deepEqual(fixture.saves, []);
+
+        for (const [index, next] of [true, false].entries()) {
+            const edit = node.querySelector<HTMLButtonElement>(
+                `tr[data-record-id="${recordId}"] td button`
+            );
+            assert.ok(edit);
+            edit.focus();
+            assert.equal(fixture.window.document.activeElement, edit);
+            assert.equal(fixture.saves.length, index);
+            edit.click();
+            const input = node.querySelector<HTMLInputElement>(
+                `input[data-field-id="${fieldId}"]`
+            );
+            assert.ok(input);
+            assert.equal(input.type, 'checkbox');
+            assert.equal(
+                input.closest('label')?.textContent,
+                'Child Form approval'
+            );
+            assert.equal(input.checked, !next);
+            input.focus();
+            input.click();
+            assert.equal(input.checked, next);
+            assert.equal(fixture.saves.length, index);
+            assert.deepEqual(
+                fixture.routes,
+                index === 0 ? [list] : [list, update, refresh]
+            );
+
+            await fixture.click('Save cell');
+            assert.deepEqual(fixture.failures, []);
+            assert.equal(fixture.saves.length, index + 1);
+            assert.deepEqual(fixture.saves[index], {
+                portalExtensionAccessToken:
+                    fixture.page.payload.extensionAccessToken,
+                portalFieldId: 'fld_children',
+                recordId,
+                recordFieldId: fieldId,
+                selectedCustomViewId: 'view_example',
+                value: next,
+            });
+            assert.deepEqual(captions(node), [
+                next ? 'Approved' : 'Approve',
+                'Approved',
+                'Approve',
+            ]);
+        }
+        assert.deepEqual(fixture.routes, [
+            list,
+            update,
+            refresh,
+            update,
+            refresh,
+        ]);
+        assert.equal(unexpectedFetch.mock.callCount(), 0);
+        assert.deepEqual(returned, original);
+    });
+
+    for (const { name, configuration, expected } of [
+        {
+            name: 'alternate captions',
+            configuration: {
+                ...display,
+                uncheckedStateLabel: '  Review ',
+                checkedStateLabel: ' Acceptée ',
+            },
+            expected: ['Review', 'Acceptée', 'Review'],
+        },
+        {
+            name: 'blank and missing labels',
+            configuration: {
+                checkboxStyle: 'button',
+                checkedStateLabel: ' \t ',
+            },
+            expected: ['false', 'true', 'false'],
+        },
+        {
+            name: 'default Checkmark',
+            configuration: {},
+            expected: ['', 'true', 'false'],
+        },
+        {
+            name: 'Toggle with captions present',
+            configuration: { ...display, checkboxStyle: 'toggle' },
+            expected: ['', 'true', 'false'],
+        },
+        {
+            name: 'masking takes precedence',
+            configuration: { ...display, obscurePassword: true },
+            expected: Array(3).fill('••••••••'),
+        },
+        {
+            name: 'Calendly-enabled display',
+            configuration: { ...display, enableCalendlyIntegration: true },
+            expected: ['', 'true', 'false'],
+        },
+        {
+            name: 'read-only display',
+            configuration: { ...display, readOnly: true },
+            expected: ['', 'true', 'false'],
+        },
+        {
+            name: 'active conditional display',
+            configuration: { ...display, conditionalFields },
+            expected: ['', 'true', 'false'],
+        },
+        {
+            name: 'empty conditional display',
+            configuration: {
+                ...display,
+                conditionalFields: emptyConditionalFields,
+            },
+            expected: ['Approve', 'Approved', 'Approve'],
+        },
+        {
+            name: 'hide-if-empty display with one checked row',
+            configuration: { ...display, hideFieldIfEmpty: true },
+            expected: ['', 'Approved', 'false'],
+        },
+    ] as const) {
+        it(`keeps the expected resting state for ${name}`, async (test) => {
+            const fixture = await mount(
+                test,
+                checkboxList(configuration),
+                undefined,
+                undefined,
+                3
+            );
+            assert.deepEqual(captions(fixture.view.node), expected);
+            assert.equal(fixture.buttons('Edit cell').length, 3);
+            assert.deepEqual(fixture.routes, [list]);
+            assert.deepEqual(fixture.saves, []);
+        });
+    }
+
+    for (const [name, page] of [
+        ['noneditable Grid', () => portalPage({ disableInlineEdit: true })],
+        [
+            'lookup relationship',
+            () => lookupPortalPage({ disableInlineEdit: false }),
+        ],
+    ] as const) {
+        it(`keeps existing summaries outside a direct editable Grid for ${name}`, async (test) => {
+            const fixture = await mount(
+                test,
+                checkboxList(),
+                page(),
+                undefined,
+                3
+            );
+            assert.deepEqual(captions(fixture.view.node), [
+                '',
+                'true',
+                'false',
+            ]);
+            assert.deepEqual(fixture.routes, [list]);
+            assert.deepEqual(fixture.saves, []);
+        });
+    }
+
+    it('keeps an invalid native Checkbox value literal and excludes an inadmissible field identity', async (test) => {
+        const returned = checkboxList();
+        returned.tableIdsToLinkedTableStates[
+            tableId
+        ]!.recordIdsToAirtableRecords[recordId]!.fields[fieldId] =
+            'invalid value';
+        const fixture = await mount(test, returned, undefined, undefined, 3);
+        assert.equal(captions(fixture.view.node)[0], 'invalid value');
+        // A child identity mismatch retires the visible column on the new read.
+        const field = details(returned)[0]!;
+        field.childFormField!.idOrName = { type: 'id', id: 'fld_other' };
+        await fixture.click('Load records');
+        assert.equal(fixture.buttons('Edit cell').length, 0);
+        assert.doesNotMatch(
+            fixture.view.node.textContent,
+            /Approve|invalid value/
+        );
+        assert.deepEqual(fixture.routes, [list, list]);
+        assert.deepEqual(fixture.saves, []);
     });
 });
 
@@ -1607,4 +1886,271 @@ describe('raw hidden duplicate Portal detail identities', () => {
             assert.deepEqual(input.page, untouchedPage);
         });
     }
+});
+
+describe('read-only Portal Grid Website buttons', () => {
+    const address = 'https://example.com/project-website';
+    const caption = 'Open project website';
+    const website = { type: AirtableFieldType.URL, options: null } as const;
+    const buttonConfig = {
+        readOnly: true,
+        displayAsButton: true,
+        validUrlButtonLabel: caption,
+    };
+    const websiteList = () => {
+        const returned = listPage();
+        const detail = details(returned)[0]!;
+        detail.fieldName = 'Website';
+        detail.childFormField = null;
+        detail.miniExtConfig = buttonConfig;
+        const state = returned.tableIdsToLinkedTableStates[tableId]!;
+        state.airtableFields[0] = {
+            ...physicalField(),
+            name: 'Website',
+            config: website,
+        };
+        state.recordIdsToAirtableRecords[recordId]!.fields[fieldId] = address;
+        return returned;
+    };
+    const observeSummaryRead =
+        (
+            onRead: (snapshot: PortalCollectionSnapshot) => void
+        ): SnapshotObserver =>
+        (snapshot, { view }) => {
+            const record =
+                snapshot.tableIdsToLinkedTableStates[tableId]!
+                    .recordIdsToAirtableRecords[recordId]!;
+            Object.defineProperty(record.fields, fieldId, {
+                configurable: true,
+                enumerable: true,
+                get() {
+                    if (view.node.querySelector('tbody') === null)
+                        onRead(snapshot);
+                    return address;
+                },
+            });
+        };
+
+    it('contains only the Website link click and keeps default activation and the cell surface', async (test) => {
+        const returned = websiteList();
+        const before = structuredClone(returned);
+        const fixture = await mount(
+            test,
+            returned,
+            portalPage({ disableInlineEdit: true })
+        );
+        const cell = fixture.view.node.querySelector('tbody td');
+        assert.ok(cell);
+        assert.equal(cell.textContent, caption);
+        assert.equal(cell.children.length, 1);
+        const link = cell.querySelector('a[href]');
+        assert.ok(link);
+        assert.equal(link.getAttribute('href'), address);
+        assert.equal(link.getAttribute('target'), '_blank');
+        assert.equal(link.getAttribute('rel'), 'noopener noreferrer');
+        assert.equal(link.tabIndex, 0);
+        let cellClicks = 0;
+        cell.addEventListener('click', () => cellClicks++);
+        const click = new fixture.window.Event('click', {
+            bubbles: true,
+            cancelable: true,
+        });
+        assert.equal(link.dispatchEvent(click), true);
+        assert.equal(click.defaultPrevented, false);
+        assert.equal(cellClicks, 0);
+        const focused = fixture.window.document.activeElement;
+        const markup = cell.outerHTML;
+        cell.dispatchEvent(
+            new fixture.window.Event('click', { bubbles: true })
+        );
+        assert.equal(cellClicks, 1);
+        assert.equal(fixture.window.document.activeElement, focused);
+        assert.equal(cell.outerHTML, markup);
+        assert.deepEqual(fixture.routes, [
+            'fetchRecordsForLinkedTableOnPortal',
+        ]);
+        assert.deepEqual(fixture.saves, []);
+        assert.deepEqual(fixture.failures, []);
+        assert.deepEqual(returned, before);
+    });
+
+    for (const example of [
+        {
+            language: 'fr',
+            configured: '  Open project website \t',
+            expected: caption,
+        },
+        { language: 'en', configured: '  ', expected: 'Open link' },
+        { language: 'fr', configured: undefined, expected: 'Ouvrir le lien' },
+    ] as const) {
+        it(`uses the ${example.configured?.trim() ? 'trimmed' : example.language + ' fallback'} Website caption`, async (test) => {
+            const returned = websiteList();
+            const { validUrlButtonLabel: _caption, ...config } = buttonConfig;
+            details(returned)[0]!.miniExtConfig =
+                example.configured === undefined
+                    ? config
+                    : { ...config, validUrlButtonLabel: example.configured };
+            const before = structuredClone(returned);
+            const page = portalPage({ disableInlineEdit: true });
+            page.language = example.language;
+            const fixture = await mount(test, returned, page);
+            const link = fixture.view.node.querySelector('tbody td a[href]');
+            assert.equal(link?.textContent, example.expected);
+            assert.equal(link?.getAttribute('href'), address);
+            assert.deepEqual(fixture.routes, [
+                'fetchRecordsForLinkedTableOnPortal',
+            ]);
+            assert.deepEqual(fixture.saves, []);
+            assert.deepEqual(returned, before);
+        });
+    }
+
+    const fallbacks: readonly {
+        name: string;
+        expected: string | null;
+        config?: RuntimeLinkedRecordDetailField['miniExtConfig'];
+        value?: AirtableValue;
+        physicalConfig?: RuntimeAirtableField['config'];
+        computed?: boolean;
+        hidden?: boolean;
+        list?: boolean;
+        noSummaryRead?: boolean;
+    }[] = [
+        {
+            name: 'plain Website',
+            config: { readOnly: true },
+            expected: address,
+        },
+        {
+            name: 'display mask',
+            config: { ...buttonConfig, obscurePassword: true },
+            expected: '••••••••',
+            noSummaryRead: true,
+        },
+        {
+            name: 'login mask',
+            config: { ...buttonConfig, maskPasswordOnLoginScreen: true },
+            expected: '••••••••',
+            noSummaryRead: true,
+        },
+        { name: 'hidden Website', hidden: true, expected: null },
+        { name: 'blank address', value: '', expected: 'Value unavailable' },
+        { name: 'null address', value: null, expected: 'Value unavailable' },
+        {
+            name: 'invalid address',
+            value: 'not a website',
+            expected: 'Value unavailable',
+        },
+        {
+            name: 'editable Website',
+            config: { ...buttonConfig, readOnly: false },
+            expected: 'Value unavailableEdit cell',
+        },
+        {
+            name: 'computed Website metadata',
+            computed: true,
+            expected: 'Value unavailable',
+        },
+        {
+            name: 'other scalar',
+            physicalConfig: physicalField().config,
+            expected: 'Value unavailable',
+        },
+        {
+            name: 'List configuration',
+            list: true,
+            expected: 'Value unavailable',
+        },
+        {
+            name: 'attachment mode takes precedence',
+            config: { ...buttonConfig, displayAsAttachments: true },
+            expected: 'Value unavailable',
+            noSummaryRead: true,
+        },
+        {
+            name: 'ordinary physical attachment summary',
+            config: { readOnly: true, hideAttachmentName: false },
+            physicalConfig: {
+                type: AirtableFieldType.MULTIPLE_ATTACHMENTS,
+                options: { isReversed: false },
+            },
+            value: [{ url: address, filename: 'project.pdf' }],
+            expected: 'project.pdf',
+        },
+    ];
+    for (const example of fallbacks) {
+        it(`preserves the ${example.name} presentation`, async (test) => {
+            const returned = websiteList();
+            const state = returned.tableIdsToLinkedTableStates[tableId]!;
+            const detail = details(returned)[0]!;
+            detail.miniExtConfig = example.config ?? buttonConfig;
+            detail.isHidden = example.hidden === true;
+            state.airtableFields[0]!.config = example.physicalConfig ?? website;
+            state.airtableFields[0]!.isComputed = example.computed === true;
+            if (example.value !== undefined)
+                state.recordIdsToAirtableRecords[recordId]!.fields[fieldId] =
+                    example.value;
+            const before = structuredClone(returned);
+            const page = portalPage({
+                disableInlineEdit: false,
+                ...(example.list ? { layout: 'list' } : {}),
+            });
+            let reads = 0;
+            const fixture = await mount(
+                test,
+                returned,
+                page,
+                example.noSummaryRead
+                    ? observeSummaryRead(() => reads++)
+                    : undefined
+            );
+            if (example.noSummaryRead) assert.equal(reads, 0);
+            const table: HTMLTableElement | null =
+                fixture.view.node.querySelector('table');
+            assert.ok(table);
+            assert.equal(table.querySelector('tbody a[href]'), null);
+            if (example.expected === null)
+                assert.deepEqual(
+                    Array.from(
+                        table.querySelectorAll('th'),
+                        (header) => header.textContent
+                    ),
+                    ['Actions']
+                );
+            else
+                assert.equal(
+                    table.querySelector('tbody td')?.textContent,
+                    example.expected
+                );
+            assert.deepEqual(fixture.routes, [
+                'fetchRecordsForLinkedTableOnPortal',
+            ]);
+            assert.deepEqual(fixture.saves, []);
+            assert.deepEqual(returned, before);
+        });
+    }
+
+    it('rechecks the returned button caption before publishing the link', async (test) => {
+        const returned = websiteList();
+        let reads = 0;
+        const fixture = await mount(
+            test,
+            returned,
+            portalPage({ disableInlineEdit: true }),
+            observeSummaryRead((snapshot) => {
+                reads++;
+                Object.assign(snapshot.detailFields[0]!.miniExtConfig!, {
+                    validUrlButtonLabel: 'Replacement caption',
+                });
+            })
+        );
+        assert.equal(reads, 1);
+        const cell = fixture.view.node.querySelector('tbody td');
+        assert.equal(cell?.textContent, 'Value unavailable');
+        assert.equal(cell?.querySelector('a[href]'), null);
+        assert.deepEqual(fixture.routes, [
+            'fetchRecordsForLinkedTableOnPortal',
+        ]);
+        assert.deepEqual(fixture.saves, []);
+    });
 });

@@ -96,6 +96,42 @@ jobs:
                   SDK_NATIVE_PROOF_DIR: ${{ runner.temp }}/sdk-synthetic-browser-proof
                   SDK_NATIVE_RESULT_DIR: ${{ runner.temp }}/sdk-native-browser-results
                   SDK_NATIVE_SCRATCH_DIR: ${{ runner.temp }}/sdk-native-browser-scratch
+            - name: Qualify installed root Form Created By in Chromium
+              timeout-minutes: 3
+              run: node scripts/check-starter-created-by-browser.mjs
+              env:
+                  SDK_NATIVE_PACKAGE_DIR: ${{ runner.temp }}/sdk-tested-customer-kit
+                  SDK_NATIVE_PROOF_DIR: ${{ runner.temp }}/sdk-synthetic-browser-proof
+                  SDK_NATIVE_RESULT_DIR: ${{ runner.temp }}/sdk-native-browser-results/starter-created-by
+                  SDK_NATIVE_CHROMIUM: /usr/bin/google-chrome
+                  SDK_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+            - name: Qualify installed root Form collaborator removal in Chromium
+              timeout-minutes: 3
+              run: node scripts/check-starter-collaborator-removal-browser.mjs
+              env:
+                  SDK_NATIVE_PACKAGE_DIR: ${{ runner.temp }}/sdk-tested-customer-kit
+                  SDK_NATIVE_PROOF_DIR: ${{ runner.temp }}/sdk-synthetic-browser-proof
+                  SDK_NATIVE_RESULT_DIR: ${{ runner.temp }}/sdk-native-browser-results/starter-collaborator-removal
+                  SDK_NATIVE_CHROMIUM: /usr/bin/google-chrome
+                  SDK_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+            - name: Qualify installed root Form External Sync Source in Chromium
+              timeout-minutes: 3
+              run: node scripts/check-starter-sync-source-browser.mjs
+              env:
+                  SDK_NATIVE_PACKAGE_DIR: ${{ runner.temp }}/sdk-tested-customer-kit
+                  SDK_NATIVE_PROOF_DIR: ${{ runner.temp }}/sdk-synthetic-browser-proof
+                  SDK_NATIVE_RESULT_DIR: ${{ runner.temp }}/sdk-native-browser-results/starter-sync-source
+                  SDK_NATIVE_CHROMIUM: /usr/bin/google-chrome
+                  SDK_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+            - name: Qualify installed Portal Grid Button and Phone in Chromium
+              timeout-minutes: 3
+              run: node scripts/check-starter-grid-button-browser.mjs
+              env:
+                  SDK_NATIVE_PACKAGE_DIR: ${{ runner.temp }}/sdk-tested-customer-kit
+                  SDK_NATIVE_PROOF_DIR: ${{ runner.temp }}/sdk-synthetic-browser-proof
+                  SDK_NATIVE_RESULT_DIR: ${{ runner.temp }}/sdk-native-browser-results/starter-grid-button
+                  SDK_NATIVE_CHROMIUM: /usr/bin/google-chrome
+                  SDK_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
             - name: Qualify packed readonly Portal Grid Percent in Chromium
               timeout-minutes: 5
               shell: bash

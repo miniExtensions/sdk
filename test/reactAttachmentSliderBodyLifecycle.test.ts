@@ -176,6 +176,48 @@ test('the controlled slider body preserves focus, keyboard admission and native 
     await press(firstRail, 'ArrowRight');
     assert.deepEqual(intents, [1, 2, 0, 2, 1, 0, 2]);
 
+    const formatted: [string | null, number, number][] = [];
+    const preview = { url: '/unsupported.bin' };
+    await mount({
+        currentIndex: 1,
+        rows: [
+            { ...preview, filename: 'Shared  file.bin' },
+            { ...preview, filename: 'Shared file.bin' },
+            { ...preview, filename: ' \t ' },
+            { ...preview, filename: 'Receipt.bin' },
+        ],
+        labels: {
+            ...labels,
+            formatThumbnailLabel(filename, position, total) {
+                formatted.push([filename, position, total]);
+                return `${filename ?? 'Pièce jointe'} — ${position} sur ${total}`;
+            },
+        },
+    });
+    assert.deepEqual(formatted, [
+        ['Shared file.bin', 1, 4],
+        ['Shared file.bin', 2, 4],
+        [null, 3, 4],
+    ]);
+    const thumbnails = [...rail().querySelectorAll('button')];
+    assert.deepEqual(
+        thumbnails.map((button) => button.getAttribute('aria-label')),
+        [
+            'Shared file.bin — 1 sur 4',
+            'Shared file.bin — 2 sur 4',
+            'Pièce jointe — 3 sur 4',
+            null,
+        ]
+    );
+    assert.deepEqual(
+        thumbnails.map((button) => button.getAttribute('aria-current')),
+        [null, 'true', null, null]
+    );
+    assert.deepEqual(
+        thumbnails.map((button) => button.textContent),
+        ['Shared  file.bin', 'Shared file.bin', ' \t ', 'Receipt.bin']
+    );
+
     await mount({ rows: [] });
     assert.equal(
         container.querySelector('.mx-sdk-attachment-slider-body'),

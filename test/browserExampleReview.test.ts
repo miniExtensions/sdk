@@ -3594,6 +3594,19 @@ describe('actual browser starter prepared review', () => {
         child.payload.fieldIdsToSchemas[percentId] = percent;
         child.payload.fieldIdsInForm.push(percentId);
         child.payload.formRecord.data[percentId] = 0.375;
+        const numberId = 'fld_child_number';
+        const number = scalarReviewSchema(numberId, 'Child number', {
+            type: AirtableFieldType.NUMBER,
+            options: { precision: 2 },
+        });
+        number.miniExtConfig = {
+            readOnly: true,
+            numberSeparator: 'period-comma',
+            showThousandsSeparator: true,
+        };
+        child.payload.fieldIdsToSchemas[numberId] = number;
+        child.payload.fieldIdsInForm.push(numberId);
+        child.payload.formRecord.data[numberId] = 1234.5;
         child.payload.formRecord.data.fld_parent = ['record_parent'];
         child.payload.formFieldIdsWithUnsavedChanges = ['fld_parent'];
         child.payload.urlPrefilledFieldIds = ['fld_parent'];
@@ -3655,7 +3668,7 @@ describe('actual browser starter prepared review', () => {
         const fresh = await fixture.openReview();
         assert.deepEqual(
             Array.from(fresh.querySelectorAll('dd'), (row) => row.textContent),
-            ['Retained child draft', 'Locked value', '0.375']
+            ['Retained child draft', 'Locked value', '0.375', '1234.5']
         );
         const parentPrefill = {
             toLinkToParent: {
@@ -3690,6 +3703,7 @@ describe('actual browser starter prepared review', () => {
                 fld_hidden_native: ['record_retained'],
                 fld_parent: ['record_parent'],
                 [percentId]: 0.375,
+                [numberId]: 1234.5,
             },
         });
         assert.deepEqual(fixture.saves[0]?.formFieldIdsWithUnsavedChanges, [

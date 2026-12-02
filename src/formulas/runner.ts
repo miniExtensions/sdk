@@ -3,8 +3,7 @@ import type {
     FormulaInterpreterOptions,
     InterpreterContext,
 } from './interpreter/interpreter.js';
-import Lexer from './lexer/lexer.js';
-import Parser from './parser/parser.js';
+import { prepareFormula } from './parseFormula.js';
 import type { Expr as _Expr } from './parser/ast.js';
 
 /** Distinguishes evaluated data from a formula fault without sentinel strings. */
@@ -12,22 +11,20 @@ export type FormulaRunOutcome =
     | { type: 'value'; value: string | number }
     | { type: 'error'; code: 'runtime-error' | 'non-finite-result' };
 
-export function parseFormula(source: string): _Expr {
-    return new Parser(new Lexer(source).tokenize()).parse();
-}
-
 export default class FormulaRunner {
     private interpreter: Interpreter;
+    private readonly formula: ReturnType<typeof prepareFormula>;
     private _expr: _Expr;
 
     constructor(
         source: string,
-        doNotThrowForUnknownFields = false,
-        options: FormulaInterpreterOptions = {}
+        private doNotThrowForUnknownFields = false,
+        private options: FormulaInterpreterOptions = {}
     ) {
-        this._expr = parseFormula(source);
+        this.formula = prepareFormula(source, !options.resolveFieldReference);
+        this._expr = this.formula.expression;
         this.interpreter = new Interpreter(
-            this.expr,
+            this._expr,
             doNotThrowForUnknownFields,
             options
         );
@@ -63,6 +60,19 @@ export default class FormulaRunner {
     }
 
     set context(context: InterpreterContext) {
+        const expression =
+            context == null
+                ? this.formula.expression
+                : (this.formula.resolve?.(context.airtableFields) ??
+                  this.formula.expression);
+        if (expression !== this._expr) {
+            this.interpreter = new Interpreter(
+                expression,
+                this.doNotThrowForUnknownFields,
+                this.options
+            );
+            this._expr = expression;
+        }
         this.interpreter.context = context;
     }
 }

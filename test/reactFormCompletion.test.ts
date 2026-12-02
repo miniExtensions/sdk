@@ -14,9 +14,11 @@ import {
 import {
     projectFormCompletion,
     projectFormCompletionNavigation,
+    type FormCompletionCommand,
     type FormCompletionConfiguration,
     type ProjectFormCompletionInput,
 } from '../src/forms/index.js';
+import { AirtableFieldType } from '../src/formulas/index.js';
 import { textField } from './fixtures.js';
 
 const project = (
@@ -591,6 +593,203 @@ it('first eligible duration is retained while current config, values and callbac
     await f.tick(100000);
     assert.deepEqual(calls.slice(), ['current:close']);
 });
+type CompletionView = readonly [
+    mode: FormCompletionConfiguration['afterFormSubmission'],
+    destination: string | null,
+];
+const startingRedirect = ['redirect', '/first'] as const;
+const completionURL =
+    'https://synthetic.invalid/s/current/rec_original?prefill_Name=Kept&screen=detail#retained';
+const completionRoot =
+    'https://synthetic.invalid/s/current?prefill_Name=Kept#retained';
+const deadlineCases: ReadonlyArray<{
+    name: string;
+    initial: CompletionView;
+    updates?: ReadonlyArray<readonly [at: number, ...CompletionView]>;
+    destinationAtExpiry?: string;
+}> = [
+    {
+        name: 'cleared redirect destination',
+        initial: startingRedirect,
+        updates: [[1000, 'redirect', null]],
+    },
+    {
+        name: 'changed redirect destination',
+        initial: startingRedirect,
+        updates: [[1000, 'redirect', '/second']],
+        destinationAtExpiry: '/second',
+    },
+    {
+        name: 'restored redirect destination',
+        initial: startingRedirect,
+        updates: [
+            [1000, 'redirect', null],
+            [2000, 'redirect', '/second'],
+        ],
+        destinationAtExpiry: '/second',
+    },
+    {
+        name: 'redirect switched to Stay',
+        initial: startingRedirect,
+        updates: [[1000, 'stay', '/first']],
+        destinationAtExpiry: completionRoot,
+    },
+    {
+        name: 'redirect switched to Read-only',
+        initial: startingRedirect,
+        updates: [[1000, 'readonly', '/first']],
+        destinationAtExpiry: completionRoot,
+    },
+    {
+        name: 'redirect switched to an unspecified mode',
+        initial: startingRedirect,
+        updates: [[1000, null, '/first']],
+    },
+    { name: 'initially blank redirect', initial: ['redirect', null] },
+    { name: 'initial Stay', initial: ['stay', '/first'] },
+    { name: 'initial Read-only', initial: ['readonly', '/first'] },
+    {
+        name: 'close-started countdown switched through redirect to Stay',
+        initial: ['close', null],
+        updates: [
+            [1000, 'redirect', '/first'],
+            [2000, 'stay', '/first'],
+        ],
+    },
+];
+for (const { name, initial, updates, destinationAtExpiry } of deadlineCases) {
+    it(`keeps the original completion deadline for ${name}`, async (t) => {
+        const f = await fixture(t);
+        // Keep the monotonic clock in step with this test's fake timers.
+        const originalNow = performance.now;
+        const clock = t.mock.method(performance, 'now', () => Date.now());
+        t.after(() => {
+            clock.mock.restore();
+            assert.equal(performance.now, originalNow);
+        });
+        const advanceTo = async (elapsed: number) => {
+            await f.tick(elapsed - performance.now());
+            assert.equal(performance.now(), elapsed);
+        };
+        const commands: FormCompletionCommand[] = [];
+        const invocations: string[] = [];
+        const readDispatch = () => ({
+            commands: commands.slice(),
+            invocations: invocations.slice(),
+        });
+        const expectConfirmation = () =>
+            assert(
+                f.container
+                    .querySelector('[role=alert]')
+                    ?.textContent.includes('Saved confirmation')
+            );
+        const configuration = {
+            afterFormSubmission: 'redirect',
+            redirectURLType: 'airtableField',
+            redirectURLField: 'destination',
+            enableRedirectDelay: true,
+            redirectDelay: 3,
+            successAction: true,
+            successMessageStatic: 'Saved confirmation',
+        } satisfies FormCompletionConfiguration;
+        const fields: ProjectFormCompletionInput['fields'] = {
+            destination: {
+                airtableField: {
+                    id: 'fld_destination',
+                    name: 'Destination',
+                    config: { type: AirtableFieldType.URL, options: null },
+                },
+            },
+        };
+        const render = async (...[mode, destination]: CompletionView) => {
+            const current = {
+                ...configuration,
+                afterFormSubmission: mode,
+                // Changing to an inactive mode must retain the original deadline.
+                closeDelay: mode === 'close' ? 3 : 90,
+            };
+            const projection = projectFormCompletion({
+                configuration: current,
+                language: 'en',
+                fields,
+                filteredValues: {},
+                unfilteredValues: { fld_destination: destination },
+                linkedTableStates: {},
+            });
+            assert.equal(
+                projection.redirectURL,
+                mode === 'redirect' ? destination : null
+            );
+            assert.equal(
+                projection.action,
+                mode === 'close'
+                    ? 'close'
+                    : projection.redirectURL
+                      ? 'redirect'
+                      : 'none'
+            );
+            await f.render(
+                h(
+                    StrictMode,
+                    null,
+                    h(CompleteFormCompletion, {
+                        configuration: current,
+                        projection,
+                        canSubmit: true,
+                        onCommand(command) {
+                            invocations.push(command);
+                            commands.push(
+                                ...projectFormCompletionNavigation({
+                                    currentURL: completionURL,
+                                    inIframe: false,
+                                    redirectURL: projection.redirectURL,
+                                })
+                            );
+                        },
+                    })
+                )
+            );
+            return projection;
+        };
+        const started = (await render(...initial)).action !== 'none';
+        expectConfirmation();
+        for (const [at, ...view] of updates ?? []) {
+            await advanceTo(at);
+            await render(...view);
+            expectConfirmation();
+        }
+        await advanceTo(2999);
+        assert.deepEqual(readDispatch(), { commands: [], invocations: [] });
+        await advanceTo(3000);
+        const atDeadline = readDispatch();
+        expectConfirmation();
+        await advanceTo(13000);
+        const tenSecondsLater = readDispatch();
+        expectConfirmation();
+
+        if (started) await render('redirect', '/after-expiry');
+        await advanceTo(23000);
+        const afterLateRestoration = readDispatch();
+        expectConfirmation();
+
+        const expected: FormCompletionCommand[] = destinationAtExpiry
+            ? [{ type: 'navigate', route: 'self', url: destinationAtExpiry }]
+            : [];
+        const expectedDispatch = {
+            commands: expected,
+            invocations: expected.map(() => 'navigate'),
+        };
+        assert.deepEqual(
+            { atDeadline, tenSecondsLater, afterLateRestoration },
+            {
+                atDeadline: expectedDispatch,
+                tenSecondsLater: expectedDispatch,
+                afterLateRestoration: expectedDispatch,
+            }
+        );
+    });
+}
+
 it('zero action delay is immediate and the independently mounted message clock survives countdown stop/reset', async (t) => {
     const f = await fixture(t);
     let count!: ReturnType<typeof useFormCompletionCountdown>;

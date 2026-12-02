@@ -7,7 +7,7 @@ let ownerWindow: Window | undefined;
 // The package browser map selects this file in both output formats. Import is
 // DOM-free; the first actual sanitization requires the real browser document.
 export function getHTMLPurifier() {
-    const currentWindow = globalThis.window;
+    const currentWindow = globalThis.window ?? globalThis.document?.defaultView;
     if (currentWindow == null || currentWindow.document?.nodeType !== 9)
         throw new Error('HTML sanitization requires a browser document');
     if (purifier == null || ownerWindow !== currentWindow) {

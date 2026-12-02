@@ -1,6 +1,8 @@
 import {
     AirtableFieldType,
+    type AirtableCollaborator,
     type AirtableValue,
+    type FormLoadedResult,
     type RuntimeAirtableField,
     type RuntimeFieldSchema,
     type SelectFieldChoice,
@@ -9,11 +11,23 @@ import {
 import {
     createSelectControl,
     mountSelectControl,
+    type SelectControl,
     type SelectionModel,
+    type SelectionOption,
+    type SelectionState,
     createAddressAutocompleteControl,
     AddressAutocompleteConfigurationError,
+    formatNumberInputCompatibility,
+    projectLookupValues,
+    removeCollaboratorSelection,
     type SelectFieldAvailability,
 } from '@miniextensions/sdk/ui';
+import {
+    getValidFormUrlHref,
+    sanitizeQuillHTML,
+} from '@miniextensions/sdk/forms';
+import { getReadableStringFromAirtableValue } from '@miniextensions/sdk/formulas';
+import { find } from 'linkifyjs';
 import { element, labeled } from './dom.js';
 import type {
     FormFieldBinding,
@@ -24,6 +38,7 @@ import {
     hasMaskedValuePolicy,
     numericInputType,
 } from './privacy.js';
+import { ratingColors, ratingPaths } from './ratingPresentation.js';
 
 /** Raw backend text is presentation data only for a current, public field. */
 export const canPresentFieldValidation = (
@@ -36,20 +51,50 @@ export const canPresentFieldValidation = (
     state.field.schema.airtableField.id === state.field.fieldId &&
     !hasMaskedValuePolicy(state.field.schema.miniExtConfig);
 
-const fieldValidationText = (state: FormFieldSnapshot): string => {
+const fieldValidationText = (
+    state: FormFieldSnapshot,
+    allowDetail = true
+): string => {
     if (state.retired || state.visibility.type !== 'visible') return '';
     const hasError =
         state.date?.error != null ||
         state.scalar?.error != null ||
         state.error != null ||
         state.validation.length > 0;
-    if (!canPresentFieldValidation(state))
+    if (!allowDetail || !canPresentFieldValidation(state))
         return hasError ? 'This field needs attention before saving.' : '';
     return (
         state.date?.error ??
         state.scalar?.error ??
         state.error ??
         state.validation.map((error) => error.errorMessage).join('\n')
+    );
+};
+
+const isPlainReadOnlyUrl = (schema: RuntimeFieldSchema): boolean => {
+    const { fieldType, airtableField, miniExtConfig } = schema;
+    if (
+        fieldType !== AirtableFieldType.URL ||
+        airtableField.config.type !== AirtableFieldType.URL ||
+        airtableField.isComputed !== false ||
+        miniExtConfig == null ||
+        !('readOnly' in miniExtConfig) ||
+        miniExtConfig.readOnly !== true ||
+        hasMaskedValuePolicy(miniExtConfig)
+    ) {
+        return false;
+    }
+    const button =
+        'displayAsButton' in miniExtConfig
+            ? miniExtConfig.displayAsButton
+            : undefined;
+    const attachments =
+        'displayAsAttachments' in miniExtConfig
+            ? miniExtConfig.displayAsAttachments
+            : undefined;
+    return (
+        (button === undefined || button === false) &&
+        (attachments === undefined || attachments === false)
     );
 };
 
@@ -61,6 +106,7 @@ export type FieldControl = {
     write(value: AirtableValue): void;
     editable: boolean;
     plainTextInput?: HTMLInputElement;
+    canPresentValidationDetails?(state: FormFieldSnapshot): boolean;
     invalidInput?(): HTMLInputElement | null;
     updateSelectChoices?(choices: readonly SelectFieldChoice[]): void;
     updateSelectAvailability?(availability: SelectFieldAvailability): void;
@@ -231,12 +277,129 @@ export const formFieldControl = (
     );
 };
 
+let nextRadioGroup = 0;
+
+const mountSingleSelectList = (
+    model: SelectionModel,
+    title: string,
+    fieldId: string,
+    getPhysicalChoices: () => readonly SelectFieldChoice[],
+    choose: (value: readonly string[]) => void
+): SelectControl => {
+    const name = `starter-single-select-${++nextRadioGroup}`;
+    const fieldset = element(
+        'fieldset',
+        undefined,
+        'starter-single-select-list'
+    );
+    const legend = element('legend', title);
+    fieldset.append(legend);
+    const radios = new Map<
+        string,
+        {
+            input: HTMLInputElement;
+            label: HTMLLabelElement;
+            caption: HTMLSpanElement;
+        }
+    >();
+    let nextRadio = 0;
+    let destroyed = false;
+    const render = (state: SelectionState): void => {
+        if (destroyed) return;
+        const active = fieldset.ownerDocument.activeElement;
+        fieldset.disabled = state.disabled || state.readOnly;
+        const available = new Map(
+            state.options.map((option) => [option.value, option])
+        );
+        const selected = state.selectedOptions[0];
+        const options = new Map<string, SelectionOption>();
+        // Preserve physical order even if the current draft choice is filtered.
+        for (const { name } of getPhysicalChoices()) {
+            const option =
+                available.get(name) ??
+                (selected?.value === name ? selected : undefined);
+            if (option != null) options.set(name, option);
+        }
+        for (const [value, radio] of radios) {
+            if (options.has(value)) continue;
+            radio.label.remove();
+            radios.delete(value);
+        }
+        let position = legend.nextElementSibling;
+        for (const option of options.values()) {
+            let radio = radios.get(option.value);
+            if (!radio) {
+                const input = element('input');
+                input.type = 'radio';
+                input.id = `${name}-${++nextRadio}`;
+                input.name = name;
+                input.value = option.value;
+                input.dataset.fieldId = fieldId;
+                const label = element('label');
+                label.htmlFor = input.id;
+                const caption = element('span');
+                label.append(input, caption);
+                radio = { input, label, caption };
+                radios.set(option.value, radio);
+            }
+            const checked = state.value.includes(option.value);
+            radio.input.checked = checked;
+            radio.input.disabled = option.disabled === true && !checked;
+            if (radio.caption.textContent !== option.label)
+                radio.caption.textContent = option.label;
+            if (radio.label !== position)
+                fieldset.insertBefore(radio.label, position);
+            position = radio.label.nextElementSibling;
+        }
+        if (
+            active instanceof HTMLInputElement &&
+            fieldset.contains(active) &&
+            fieldset.ownerDocument.activeElement !== active &&
+            !fieldset.disabled &&
+            !active.disabled
+        )
+            active.focus({ preventScroll: true });
+    };
+    const stop = model.subscribe(render);
+    const activate = (event: MouseEvent): void => {
+        const input = event.target;
+        if (
+            event.defaultPrevented ||
+            destroyed ||
+            fieldset.disabled ||
+            !(input instanceof HTMLInputElement) ||
+            input.disabled ||
+            radios.get(input.value)?.input !== input
+        )
+            return;
+        // A native arrow activation dispatches a click. The same intent
+        // path also allows an already-selected choice to clear.
+        choose(
+            model.getState().value.includes(input.value) ? [] : [input.value]
+        );
+        render(model.getState());
+    };
+    fieldset.addEventListener('click', activate);
+    return {
+        element: fieldset,
+        model,
+        destroy: () => {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            fieldset.removeEventListener('click', activate);
+            fieldset.disabled = true;
+        },
+    };
+};
+
 const selectFieldControl = (
     schema: RuntimeFieldSchema,
     initialValue: AirtableValue | undefined,
     onChange: () => void,
     forceReadOnly = false,
-    boundModel?: SelectionModel
+    boundModel?: SelectionModel,
+    list?: { binding: FormFieldBinding; beforeChange?: () => void }
 ): FieldControl => {
     const config = schema.miniExtConfig;
     const title =
@@ -254,7 +417,37 @@ const selectFieldControl = (
     let availabilityReady = true;
     let eligibleOptions: SelectFieldAvailability['options'] = [];
     const select = boundModel
-        ? mountSelectControl(boundModel, { label: title })
+        ? list
+            ? mountSingleSelectList(
+                  boundModel,
+                  title,
+                  schema.airtableField.id,
+                  () => {
+                      const config =
+                          list.binding.getSnapshot().field?.schema.airtableField
+                              .config;
+                      return config?.type === AirtableFieldType.SINGLE_SELECT
+                          ? (config.options?.choices ?? [])
+                          : [];
+                  },
+                  (values) => {
+                      const before = list.binding.getSnapshot();
+                      if (!before.canEdit || !boundModel.canChoose(values))
+                          return;
+                      list.beforeChange?.();
+                      if (!list.binding.getSnapshot().canEdit) return;
+                      // The caller-owned model writes the bound draft itself.
+                      boundModel.choose(values);
+                      const after = list.binding.getSnapshot();
+                      if (
+                          !after.retired &&
+                          after.value !== before.value &&
+                          after.value === (values[0] ?? null)
+                      )
+                          onChange();
+                  }
+              )
+            : mountSelectControl(boundModel, { label: title })
         : createSelectControl({
               field: schema,
               value: initialValue,
@@ -267,7 +460,7 @@ const selectFieldControl = (
     const change = () => {
         if (!destroyed) onChange();
     };
-    if (boundModel) select.element.addEventListener('change', change);
+    if (boundModel && !list) select.element.addEventListener('change', change);
     const input = select.element.querySelector('select');
     if (input != null) input.dataset.fieldId = schema.airtableField.id;
     const node = element('div');
@@ -356,7 +549,7 @@ export const displayValue = (value: AirtableValue | undefined): string => {
     return JSON.stringify(value, null, 2);
 };
 
-const readOnlyBarcodeText = (value: AirtableValue): string => {
+export const readOnlyBarcodeText = (value: AirtableValue): string => {
     if (value == null) return '';
     if (
         typeof value !== 'object' ||
@@ -589,6 +782,103 @@ export const fieldControl = (
     };
 };
 
+const isPlainTextLookup = (schema: RuntimeFieldSchema): boolean => {
+    const { fieldType, airtableField, miniExtConfig } = schema;
+    return (
+        fieldType === AirtableFieldType.MULTIPLE_LOOKUP_VALUES &&
+        airtableField.config.type ===
+            AirtableFieldType.MULTIPLE_LOOKUP_VALUES &&
+        airtableField.config.options?.isValid === true &&
+        airtableField.config.options.result?.type ===
+            AirtableFieldType.SINGLE_LINE_TEXT &&
+        (miniExtConfig == null ||
+            ![
+                'displayAsButton',
+                'displayAsAttachments',
+                'renderLookupAsAttachment',
+                'renderLookupAsHTML',
+            ].some((key) => Reflect.get(miniExtConfig, key) === true))
+    );
+};
+
+type LookupTextItem = { text: string; member: boolean };
+const unavailableLookupItem = { text: 'Value unavailable', member: false };
+
+const readOnlyLookupText = (
+    state: FormFieldSnapshot,
+    fieldId: string,
+    empty: string
+): { items: LookupTextItem[]; allowDetail: boolean } | null => {
+    const field = state.field;
+    if (
+        state.retired ||
+        state.visibility.type !== 'visible' ||
+        !state.readOnly ||
+        state.canEdit ||
+        field?.fieldId !== fieldId ||
+        field.fieldType !== AirtableFieldType.MULTIPLE_LOOKUP_VALUES ||
+        field.schema.airtableField.id !== fieldId ||
+        !isPlainTextLookup(field.schema)
+    )
+        return null;
+    if (hasMaskedValuePolicy(field.schema.miniExtConfig))
+        return {
+            items: [{ text: '••••••••', member: false }],
+            allowDetail: false,
+        };
+
+    const value = state.value;
+    const project = (value: unknown) =>
+        projectLookupValues({ field: field.schema.airtableField, value });
+    const textItems = (
+        projection: ReturnType<typeof projectLookupValues>
+    ): LookupTextItem[] | null =>
+        projection.status === 'ready' &&
+        projection.shape === 'scalar-occurrences'
+            ? projection.occurrences.map(({ value }) =>
+                  typeof value === 'string'
+                      ? { text: value, member: true }
+                      : unavailableLookupItem
+              )
+            : null;
+
+    const projection = project(value);
+    if (projection.status === 'empty')
+        return {
+            items: empty ? [{ text: empty, member: false }] : [],
+            allowDetail: true,
+        };
+    let items = textItems(projection);
+    // An invalid array member can block the whole projection. Retry by member
+    // only after confirming the field itself is admitted.
+    if (
+        items === null &&
+        projection.status === 'unavailable' &&
+        Array.isArray(value) &&
+        project(null).status === 'empty'
+    ) {
+        items = Array.from(
+            value,
+            (member) => textItems(project([member])) ?? [unavailableLookupItem]
+        ).flat();
+    }
+    return items === null
+        ? null
+        : { items, allowDetail: items.every((item) => item.member) };
+};
+
+const isReadOnlyAutoNumber = (schema: RuntimeFieldSchema): boolean => {
+    const { fieldType, airtableField, miniExtConfig } = schema;
+    return (
+        fieldType === AirtableFieldType.AUTO_NUMBER &&
+        airtableField.config.type === AirtableFieldType.AUTO_NUMBER &&
+        airtableField.isComputed === true &&
+        miniExtConfig != null &&
+        'readOnly' in miniExtConfig &&
+        miniExtConfig.readOnly === true
+    );
+};
+
 const isUnmaskedReadOnlyText = (schema: RuntimeFieldSchema): boolean => {
     const config = schema.miniExtConfig;
     return (
@@ -602,6 +892,690 @@ const isUnmaskedReadOnlyText = (schema: RuntimeFieldSchema): boolean => {
     );
 };
 
+const readOnlyCurrencyText = (
+    state: FormFieldSnapshot,
+    fieldId: string
+): string | undefined => {
+    const field = state.field;
+    if (
+        state.retired ||
+        !state.readOnly ||
+        state.canEdit ||
+        state.visibility.type !== 'visible' ||
+        field?.fieldId !== fieldId ||
+        field.schema.fieldType !== AirtableFieldType.CURRENCY
+    )
+        return;
+    const physical = field.schema.airtableField;
+    const display = field.schema.miniExtConfig;
+    if (
+        physical.id !== fieldId ||
+        physical.isComputed !== false ||
+        physical.config.type !== AirtableFieldType.CURRENCY ||
+        display == null ||
+        hasMaskedValuePolicy(display) ||
+        !('readOnly' in display) ||
+        display.readOnly !== true
+    )
+        return;
+    if (state.value === null) return 'No Value';
+    if (typeof state.value !== 'number' || !Number.isFinite(state.value))
+        return;
+    const amount = formatNumberInputCompatibility(
+        state.value,
+        physical.config,
+        'numberSeparator' in display ? display.numberSeparator : undefined,
+        'showThousandsSeparator' in display &&
+            display.showThousandsSeparator === true
+    );
+    const { symbol } = physical.config.options;
+    return amount.startsWith('-')
+        ? `-${symbol}${amount.slice(1)}`
+        : `${symbol}${amount}`;
+};
+
+const readOnlyRatingOptions = (schema: RuntimeFieldSchema) => {
+    const { airtableField, fieldType, miniExtConfig } = schema;
+    if (
+        fieldType !== AirtableFieldType.RATING ||
+        airtableField.config.type !== AirtableFieldType.RATING ||
+        airtableField.isComputed !== false ||
+        miniExtConfig == null ||
+        !('readOnly' in miniExtConfig) ||
+        miniExtConfig.readOnly !== true ||
+        hasMaskedValuePolicy(miniExtConfig)
+    )
+        return;
+    const options = airtableField.config.options;
+    if (
+        Number.isInteger(options.max) &&
+        options.max >= 1 &&
+        options.max <= 10 &&
+        Object.hasOwn(ratingPaths, options.icon)
+    )
+        return options;
+};
+
+const createReadOnlyRating = (fieldId: string) => {
+    const node = element('div');
+    const title = element('div', '', 'starter-readonly-rating-title');
+    title.setAttribute('aria-hidden', 'true');
+    const scale = element('div', '', 'starter-readonly-rating');
+    scale.dataset.fieldId = fieldId;
+    node.append(title, scale);
+    let lastScale: string | undefined;
+    const clear = () => {
+        title.textContent = '';
+        scale.removeAttribute('role');
+        scale.removeAttribute('aria-label');
+        scale.replaceChildren();
+        lastScale = undefined;
+    };
+    const render = (state: FormFieldSnapshot): boolean => {
+        const { field, value } = state;
+        const options =
+            !state.retired &&
+            state.readOnly &&
+            !state.canEdit &&
+            state.visibility.type === 'visible' &&
+            field?.fieldId === fieldId &&
+            field.fieldType === AirtableFieldType.RATING &&
+            field.schema.airtableField.id === fieldId
+                ? readOnlyRatingOptions(field.schema)
+                : undefined;
+        if (
+            !options ||
+            !field ||
+            typeof value !== 'number' ||
+            !Number.isFinite(value)
+        ) {
+            if (lastScale !== undefined) clear();
+            return false;
+        }
+        title.textContent = field.title;
+        const { icon, color, max } = options;
+        scale.setAttribute('role', 'img');
+        scale.setAttribute(
+            'aria-label',
+            `${field.title}: ${value} out of ${max}`
+        );
+        const key = `${icon}/${color}/${max}/${value}`;
+        if (key === lastScale) return true;
+        lastScale = key;
+        const fill = Object.hasOwn(ratingColors, color)
+            ? ratingColors[color]!
+            : 'gray';
+        const svgNamespace = 'http://www.w3.org/2000/svg';
+        scale.replaceChildren(
+            ...Array.from({ length: max }, (_, index) => {
+                const svg = document.createElementNS(svgNamespace, 'svg');
+                svg.setAttribute('viewBox', '0 0 18 18');
+                svg.setAttribute('aria-hidden', 'true');
+                svg.setAttribute('focusable', 'false');
+                const path = document.createElementNS(svgNamespace, 'path');
+                path.setAttribute('fill-rule', 'evenodd');
+                path.setAttribute(
+                    'fill',
+                    index + 1 <= value ? fill : '#e5e7eb'
+                );
+                path.setAttribute('d', ratingPaths[icon]);
+                svg.append(path);
+                return svg;
+            })
+        );
+        return true;
+    };
+    return { node, render, clear };
+};
+
+const isAiTextSchema = (
+    schema: RuntimeFieldSchema
+): schema is Extract<RuntimeFieldSchema, { fieldType: 'aiText' }> =>
+    schema.fieldType === AirtableFieldType.AI_TEXT &&
+    schema.airtableField.config.type === AirtableFieldType.AI_TEXT;
+
+const isCreatedBySchema = (schema: RuntimeFieldSchema): boolean =>
+    schema.fieldType === AirtableFieldType.CREATED_BY &&
+    schema.airtableField.config.type === AirtableFieldType.CREATED_BY;
+
+const isComputedLastModifiedBy = (schema: RuntimeFieldSchema): boolean =>
+    schema.fieldType === AirtableFieldType.LAST_MODIFIED_BY &&
+    schema.airtableField.config.type === AirtableFieldType.LAST_MODIFIED_BY &&
+    schema.airtableField.isComputed === true;
+
+const isComputedSyncSource = (schema: RuntimeFieldSchema): boolean =>
+    schema.fieldType === AirtableFieldType.EXTERNAL_SYNC_SOURCE &&
+    schema.airtableField.config.type ===
+        AirtableFieldType.EXTERNAL_SYNC_SOURCE &&
+    schema.airtableField.isComputed === true;
+
+const isPhysicalMultipleCollaborators = (schema: RuntimeFieldSchema): boolean =>
+    schema.fieldType === AirtableFieldType.MULTIPLE_COLLABORATORS &&
+    schema.airtableField.config.type ===
+        AirtableFieldType.MULTIPLE_COLLABORATORS &&
+    schema.airtableField.isComputed !== true;
+
+const isStoredCollaborator = (
+    value: unknown
+): value is AirtableCollaborator => {
+    if (
+        value === null ||
+        typeof value !== 'object' ||
+        Object.getPrototypeOf(value) !== Object.prototype
+    )
+        return false;
+    const actor = value as Record<string, unknown>;
+    return (
+        typeof actor.id === 'string' &&
+        typeof actor.name === 'string' &&
+        typeof actor.email === 'string' &&
+        (actor.profilePicUrl === undefined ||
+            typeof actor.profilePicUrl === 'string')
+    );
+};
+
+const selectedCollaborators = (
+    value: AirtableValue | undefined
+): AirtableCollaborator[] | null => {
+    if (value == null) return [];
+    if (!Array.isArray(value)) return null;
+    const dense = Array.from(value);
+    return dense.every(
+        (item, index): item is AirtableCollaborator =>
+            Object.hasOwn(value, index) && isStoredCollaborator(item)
+    )
+        ? dense
+        : null;
+};
+
+const createdByLabel = (value: AirtableValue | undefined): string => {
+    if (value == null) return '';
+    if (
+        typeof value !== 'object' ||
+        Array.isArray(value) ||
+        !('id' in value) ||
+        typeof value.id !== 'string' ||
+        !('email' in value) ||
+        typeof value.email !== 'string'
+    )
+        return 'Value unavailable';
+    const name = 'name' in value ? value.name : undefined;
+    return typeof name === 'string' && name !== '' ? name : value.email;
+};
+
+const lastModifiedByLabel = (value: AirtableValue | undefined): string =>
+    isStoredCollaborator(value) ? value.name : '';
+
+const readOnlyAiText = (
+    state: FormFieldSnapshot,
+    fieldId: string
+): string | null => {
+    const field = state.field;
+    if (
+        state.retired ||
+        state.visibility.type !== 'visible' ||
+        !state.readOnly ||
+        state.canEdit ||
+        field?.fieldId !== fieldId ||
+        field.fieldType !== AirtableFieldType.AI_TEXT ||
+        !isAiTextSchema(field.schema) ||
+        field.schema.airtableField.id !== fieldId ||
+        field.schema.airtableField.isComputed !== true
+    )
+        return null;
+
+    if (hasMaskedValuePolicy(field.schema.miniExtConfig)) return '••••••••';
+    const value = state.value;
+    if (value == null) return '';
+    // State-bearing AI values use the native converter. Bare error and
+    // special-value envelopes do not belong to this field.
+    if (
+        typeof value !== 'object' ||
+        Array.isArray(value) ||
+        !('state' in value) ||
+        'specialValue' in value ||
+        ('error' in value &&
+            (typeof value.error !== 'string' ||
+                typeof value.value !== 'string')) ||
+        (value.value != null && typeof value.value !== 'string')
+    )
+        return null;
+    return getReadableStringFromAirtableValue({
+        value,
+        airtableFieldConfig: field.schema.airtableField.config,
+        source: { type: 'airtableMock', linkedTableStates: {} },
+        fieldName: field.schema.airtableField.name,
+    });
+};
+
+function mountSyncSource(
+    binding: FormFieldBinding,
+    schema: RuntimeFieldSchema
+): FieldControl {
+    const node = element('div');
+    const fieldId = schema.airtableField.id;
+    const title = element('div', schema.airtableField.name);
+    const answer = element('p');
+    answer.dataset.fieldId = fieldId;
+    const status = element('p', '', 'field-hint');
+    status.setAttribute('role', 'status');
+    node.append(title, answer, status);
+    let destroyed = false;
+    let presented: string | null = null;
+    const clear = () => {
+        for (const link of answer.querySelectorAll('a'))
+            link.removeAttribute('href');
+        answer.replaceChildren();
+    };
+    const render = (state: FormFieldSnapshot) => {
+        if (destroyed) return;
+        const field = state.field;
+        const visible =
+            !state.retired &&
+            state.visibility.type === 'visible' &&
+            state.readOnly &&
+            !state.canEdit &&
+            field?.fieldId === fieldId &&
+            field.fieldType === AirtableFieldType.EXTERNAL_SYNC_SOURCE &&
+            field.schema.airtableField.id === fieldId &&
+            isComputedSyncSource(field.schema);
+        const masked =
+            visible && hasMaskedValuePolicy(field.schema.miniExtConfig);
+        const value = visible && !masked ? state.value : null;
+        const text = typeof value === 'string' ? value : null;
+        node.hidden = !visible;
+        node.inert = !visible || state.pending;
+        node.setAttribute('aria-busy', String(state.pending));
+        if (visible) title.textContent = field.title;
+        status.textContent = visible ? fieldValidationText(state, false) : '';
+        if (text === null) {
+            const placeholder = masked
+                ? '••••••••'
+                : value == null
+                  ? ''
+                  : 'Value unavailable';
+            if (presented !== null || answer.textContent !== placeholder) {
+                clear();
+                answer.textContent = placeholder;
+            }
+            presented = null;
+            return;
+        }
+        if (text === presented) return;
+        presented = text;
+        clear();
+        let offset = 0;
+        for (const match of find(text, 'url', { defaultProtocol: 'http' })) {
+            const href = /^https?:\/\//i.test(match.href)
+                ? getValidFormUrlHref(match.href)
+                : null;
+            if (href === null) continue;
+            answer.append(text.slice(offset, match.start));
+            const link = element('a', text.slice(match.start, match.end));
+            link.href = href;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.addEventListener('click', (event) => {
+                event.stopPropagation();
+                if (
+                    destroyed ||
+                    !answer.contains(link) ||
+                    link.closest('[hidden], [inert]')
+                )
+                    event.preventDefault();
+            });
+            answer.append(link);
+            offset = match.end;
+        }
+        answer.append(text.slice(offset));
+    };
+    const stop = binding.subscribe(render);
+    return {
+        node,
+        editable: false,
+        read: () => null,
+        write: () => render(binding.getSnapshot()),
+        canPresentValidationDetails: () => false,
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            node.hidden = true;
+            node.inert = true;
+            node.setAttribute('aria-busy', 'false');
+            clear();
+            status.textContent = '';
+        },
+    };
+}
+
+let nextCollaboratorPickerId = 0;
+
+function mountCollaboratorSelection(
+    binding: FormFieldBinding,
+    schema: RuntimeFieldSchema,
+    changed: () => void,
+    beforeChange?: () => void,
+    onError?: (error: unknown) => void
+): FieldControl {
+    const fieldId = schema.airtableField.id;
+    const node = element('div');
+    const title = element('div', schema.airtableField.name);
+    const list = element('ul');
+    list.dataset.fieldId = fieldId;
+    const message = element('p');
+    const status = element('p', '', 'field-hint');
+    status.setAttribute('role', 'status');
+    const add = element('button', 'Add collaborator', 'secondary');
+    add.type = 'button';
+    add.hidden = true;
+    add.setAttribute('aria-expanded', 'false');
+    const picker = element('div', undefined, 'starter-collaborator-picker');
+    picker.id = `starter-collaborator-picker-${++nextCollaboratorPickerId}`;
+    picker.hidden = true;
+    add.setAttribute('aria-controls', picker.id);
+    const search = element('input');
+    search.type = 'search';
+    search.autocomplete = 'off';
+    const results = element('div', undefined, 'starter-collaborator-options');
+    const noMatches = element('p', '', 'field-hint');
+    noMatches.setAttribute('role', 'status');
+    picker.append(labeled('Search collaborators', search), results, noMatches);
+    node.append(title, list, message, add, picker, status);
+    let active = true;
+    let destroyed = false;
+    let rendered = '';
+    let renderedOffers = '';
+
+    const currentField = (state: FormFieldSnapshot) => {
+        const field = state.field;
+        return !state.retired &&
+            state.visibility.type === 'visible' &&
+            field?.fieldId === fieldId &&
+            field.fieldType === AirtableFieldType.MULTIPLE_COLLABORATORS &&
+            field.schema.airtableField.id === fieldId &&
+            isPhysicalMultipleCollaborators(field.schema)
+            ? field
+            : null;
+    };
+    const canChange = (
+        state: FormFieldSnapshot,
+        config: RuntimeFieldSchema['miniExtConfig']
+    ) =>
+        active &&
+        !state.readOnly &&
+        state.canEdit &&
+        !hasMaskedValuePolicy(config) &&
+        !(config && 'readOnly' in config && config.readOnly === true);
+    const writableSelection = () => {
+        if (destroyed || !active) return null;
+        const state = binding.getSnapshot();
+        const field = currentField(state);
+        return field && canChange(state, field.schema.miniExtConfig)
+            ? selectedCollaborators(state.value)
+            : null;
+    };
+    const available = (
+        schema: RuntimeFieldSchema,
+        selected: AirtableCollaborator[]
+    ) => {
+        const { config, isComputed } = schema.airtableField;
+        if (
+            isComputed !== false ||
+            config.type !== AirtableFieldType.MULTIPLE_COLLABORATORS ||
+            !Array.isArray(config.options?.choices)
+        )
+            return [];
+        const used = new Set(selected.map(({ id }) => id));
+        return config.options.choices.filter((actor) => {
+            if (
+                !isStoredCollaborator(actor) ||
+                !actor.id ||
+                !(actor.name || actor.email) ||
+                used.has(actor.id)
+            )
+                return false;
+            used.add(actor.id);
+            return true;
+        });
+    };
+
+    const closePicker = () => {
+        picker.hidden = true;
+        add.setAttribute('aria-expanded', 'false');
+        search.value = '';
+        results.replaceChildren();
+        noMatches.textContent = '';
+        renderedOffers = '';
+    };
+
+    const choose = (option: HTMLButtonElement, id: string, offer: string) => {
+        const readCurrentOffer = () => {
+            if (
+                destroyed ||
+                node.hidden ||
+                node.inert ||
+                !option.isConnected ||
+                !results.contains(option) ||
+                picker.hidden
+            )
+                return null;
+            const state = binding.getSnapshot();
+            const field = currentField(state);
+            const selected =
+                field && canChange(state, field.schema.miniExtConfig)
+                    ? selectedCollaborators(state.value)
+                    : null;
+            if (field && selected !== null) {
+                const actor = available(field.schema, selected).find(
+                    (choice) => choice.id === id
+                );
+                if (actor && JSON.stringify(actor) === offer)
+                    return { selected, actor };
+            }
+            render(state);
+            return null;
+        };
+        try {
+            if (!readCurrentOffer()) return;
+            beforeChange?.();
+            // Host callbacks can retire the binding or replace the offered
+            // person. Never commit a rendered object or an earlier selection.
+            const current = readCurrentOffer();
+            if (
+                current === null ||
+                !binding.setValue([...current.selected, current.actor]).accepted
+            )
+                return;
+            closePicker();
+            changed();
+            if (!destroyed && active && !node.hidden && node.isConnected) {
+                const next = add.hidden
+                    ? list.lastElementChild?.querySelector('button')
+                    : add;
+                next?.focus();
+            }
+        } catch (error) {
+            onError?.(error);
+        }
+    };
+
+    const renderPicker = (choices: AirtableCollaborator[]) => {
+        add.hidden = choices.length === 0;
+        if (add.hidden) {
+            closePicker();
+            return;
+        }
+        if (picker.hidden) return;
+        const query = search.value.trim().toLowerCase();
+        const matches = choices.filter(
+            ({ name, email }) =>
+                name.toLowerCase().includes(query) ||
+                email.toLowerCase().includes(query)
+        );
+        const key = JSON.stringify(matches);
+        if (key === renderedOffers) return;
+        renderedOffers = key;
+        noMatches.textContent = matches.length
+            ? ''
+            : 'No matching collaborators.';
+        results.replaceChildren(
+            ...matches.map((actor) => {
+                const { id, name, email } = actor;
+                const label = [name, email].filter(Boolean).join(' · ');
+                const option = element('button', label, 'secondary');
+                option.type = 'button';
+                const offer = JSON.stringify(actor);
+                option.addEventListener('click', () =>
+                    choose(option, id, offer)
+                );
+                return option;
+            })
+        );
+    };
+
+    const render = (state: FormFieldSnapshot) => {
+        if (destroyed) return;
+        const field = currentField(state);
+        const config = field?.schema.miniExtConfig;
+        const masked = hasMaskedValuePolicy(config);
+        const selected =
+            field && !masked ? selectedCollaborators(state.value) : [];
+        node.hidden = field === null;
+        node.inert = !active || field === null;
+        node.setAttribute('aria-busy', String(state.pending));
+        if (field) {
+            title.textContent = field.title;
+            list.setAttribute('aria-label', field.title);
+        }
+        status.textContent = field
+            ? fieldValidationText(state, selected !== null)
+            : '';
+        message.textContent = masked
+            ? '••••••••'
+            : selected === null
+              ? 'Value unavailable'
+              : '';
+        list.hidden = !selected?.length;
+        const canRemove = field !== null && canChange(state, config);
+        renderPicker(
+            field && canRemove && selected !== null
+                ? available(field.schema, selected)
+                : []
+        );
+        const labels = (selected ?? []).map(({ id, name, email }) => ({
+            id,
+            label: name || email,
+        }));
+        const key = JSON.stringify([canRemove, labels]);
+        if (key === rendered) return;
+        rendered = key;
+        list.replaceChildren(
+            ...labels.map(({ id, label }) => {
+                const item = element('li', label);
+                if (canRemove) {
+                    const remove = element(
+                        'button',
+                        undefined,
+                        'secondary starter-collaborator-remove'
+                    );
+                    const removeLabel = `Remove collaborator ${label}`;
+                    remove.type = 'button';
+                    remove.setAttribute('aria-label', removeLabel);
+                    remove.title = removeLabel;
+                    remove.addEventListener('click', () => {
+                        if (
+                            !remove.isConnected ||
+                            !list.contains(remove) ||
+                            !writableSelection()?.some(
+                                (actor) => actor.id === id
+                            )
+                        )
+                            return;
+                        try {
+                            beforeChange?.();
+                            if (!list.contains(remove)) return;
+                            const current = writableSelection();
+                            if (current === null) return;
+                            const next = removeCollaboratorSelection(
+                                current,
+                                id
+                            );
+                            if (
+                                next.length !== current.length &&
+                                binding.setValue(next).accepted
+                            )
+                                changed();
+                        } catch (error) {
+                            onError?.(error);
+                        }
+                    });
+                    item.append(remove);
+                }
+                return item;
+            })
+        );
+    };
+    add.addEventListener('click', () => {
+        if (destroyed || !add.isConnected) return;
+        const state = binding.getSnapshot();
+        render(state);
+        if (add.hidden) return;
+        if (!picker.hidden) {
+            closePicker();
+            add.focus();
+            return;
+        }
+        picker.hidden = false;
+        add.setAttribute('aria-expanded', 'true');
+        render(state);
+        search.focus();
+    });
+    search.addEventListener('input', () => render(binding.getSnapshot()));
+    node.addEventListener('keydown', (event) => {
+        if (event.isComposing) return;
+        // Adding can move focus before this Enter press is released.
+        if (event.key === 'Enter' && event.repeat) {
+            event.preventDefault();
+            return;
+        }
+        if (picker.hidden) return;
+        if (event.key === 'Enter' && event.target === search) {
+            event.preventDefault();
+        } else if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            closePicker();
+            if (!add.hidden) add.focus();
+        }
+    });
+    const stop = binding.subscribe(render);
+    return {
+        node,
+        // The action commits directly to the binding. Do not journal raw actor objects.
+        editable: false,
+        read: () => null,
+        write: () => render(binding.getSnapshot()),
+        setActive(next) {
+            if (destroyed || active === next) return;
+            active = next;
+            render(binding.getSnapshot());
+        },
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            stop();
+            node.hidden = true;
+            node.inert = true;
+            list.replaceChildren();
+            add.hidden = true;
+            closePicker();
+            message.textContent = '';
+            status.textContent = '';
+        },
+    };
+}
+
 /** Stock renderer for a caller-owned binding; unmount leaves draft/model ownership intact. */
 export function mountBoundFormField(
     binding: FormFieldBinding,
@@ -611,10 +1585,242 @@ export function mountBoundFormField(
     beforeChange?: () => void,
     onError?: (error: unknown) => void,
     directRootForm = false,
-    retainExpiredInput?: () => boolean
+    retainExpiredInput?: () => boolean,
+    formLanguage?: FormLoadedResult['language'],
+    existingRecord = false
 ): FieldControl {
     const initial = binding.getSnapshot();
+    if (directRootForm && existingRecord && isComputedSyncSource(schema))
+        return mountSyncSource(binding, schema);
+    if (
+        directRootForm &&
+        existingRecord &&
+        !initial.readOnly &&
+        isPhysicalMultipleCollaborators(schema)
+    )
+        return mountCollaboratorSelection(
+            binding,
+            schema,
+            changed,
+            beforeChange,
+            onError
+        );
+    if (directRootForm && existingRecord && isReadOnlyAutoNumber(schema)) {
+        const fieldId = schema.airtableField.id;
+        const node = element('div');
+        const group = element('div');
+        group.setAttribute('role', 'group');
+        const title = element('div');
+        const help = element('div', '', 'field-hint');
+        const answer = element('p');
+        answer.dataset.fieldId = fieldId;
+        const status = element('p', '', 'field-hint');
+        status.setAttribute('role', 'status');
+        group.append(title, help, answer, status);
+        // The root Form owns outer visibility. Empty AutoNumber is a
+        // presentation decision that must also survive visibility refreshes.
+        node.append(group);
+        let destroyed = false;
+        let renderedHelp = '';
+        const clear = () => {
+            node.style.display = 'none';
+            group.hidden = true;
+            group.inert = true;
+            group.removeAttribute('aria-label');
+            node.removeAttribute('aria-busy');
+            title.textContent = '';
+            answer.textContent = '';
+            status.textContent = '';
+            help.textContent = '';
+            renderedHelp = '';
+        };
+        const render = (state: FormFieldSnapshot) => {
+            if (destroyed) return;
+            const field = state.field;
+            if (
+                state.retired ||
+                state.visibility.type !== 'visible' ||
+                !state.readOnly ||
+                state.canEdit ||
+                field?.fieldId !== fieldId ||
+                field.fieldType !== AirtableFieldType.AUTO_NUMBER ||
+                field.schema.airtableField.id !== fieldId ||
+                !isReadOnlyAutoNumber(field.schema) ||
+                typeof state.value !== 'number' ||
+                !Number.isFinite(state.value)
+            ) {
+                clear();
+                return;
+            }
+
+            const config = field.schema.miniExtConfig;
+            const subtitle =
+                config &&
+                'subtitle' in config &&
+                typeof config.subtitle === 'string'
+                    ? config.subtitle
+                    : '';
+            if (renderedHelp !== subtitle) {
+                help.innerHTML = subtitle ? sanitizeQuillHTML(subtitle) : '';
+                renderedHelp = subtitle;
+            }
+            help.hidden = !help.hasChildNodes();
+            node.style.removeProperty('display');
+            group.hidden = false;
+            group.inert = false;
+            group.setAttribute('aria-label', field.title);
+            node.setAttribute('aria-busy', String(state.pending));
+            title.textContent = field.title;
+            answer.textContent = hasMaskedValuePolicy(config)
+                ? '••••••••'
+                : String(state.value);
+            status.textContent = fieldValidationText(state);
+        };
+        const stop = binding.subscribe(render);
+        return {
+            node,
+            editable: false,
+            read: () => binding.getSnapshot().value ?? null,
+            write: () => render(binding.getSnapshot()),
+            destroy() {
+                if (destroyed) return;
+                destroyed = true;
+                stop();
+                clear();
+            },
+        };
+    }
+    const authorFieldType = schema.fieldType;
+    const lastModifiedBy =
+        authorFieldType === AirtableFieldType.LAST_MODIFIED_BY;
+    const isReadOnlyAuthor = lastModifiedBy
+        ? isComputedLastModifiedBy
+        : isCreatedBySchema;
+    if (directRootForm && existingRecord && isReadOnlyAuthor(schema)) {
+        const authorLabel = lastModifiedBy
+            ? lastModifiedByLabel
+            : createdByLabel;
+        const node = element('div');
+        const fieldId = schema.airtableField.id;
+        const title = element('div', schema.airtableField.name);
+        const answer = element('p');
+        answer.dataset.fieldId = fieldId;
+        const status = element('p', '', 'field-hint');
+        status.setAttribute('role', 'status');
+        node.append(title, answer, status);
+        let destroyed = false;
+        const render = (state: FormFieldSnapshot) => {
+            if (destroyed) return;
+            const field = state.field;
+            const visible =
+                !state.retired &&
+                state.visibility.type === 'visible' &&
+                state.readOnly &&
+                !state.canEdit &&
+                field?.fieldId === fieldId &&
+                field.fieldType === authorFieldType &&
+                field.schema.airtableField.id === fieldId &&
+                isReadOnlyAuthor(field.schema);
+            node.hidden = !visible;
+            node.inert = !visible;
+            node.setAttribute('aria-busy', String(state.pending));
+            if (visible) title.textContent = field.title;
+            answer.textContent = !visible
+                ? ''
+                : hasMaskedValuePolicy(field.schema.miniExtConfig)
+                  ? '••••••••'
+                  : authorLabel(state.value);
+            status.textContent = visible
+                ? fieldValidationText(state, false)
+                : '';
+        };
+        const stop = binding.subscribe(render);
+        return {
+            node,
+            editable: false,
+            read: () =>
+                lastModifiedBy ? (binding.getSnapshot().value ?? null) : null,
+            write: () => render(binding.getSnapshot()),
+            canPresentValidationDetails: () => false,
+            destroy() {
+                if (destroyed) return;
+                destroyed = true;
+                stop();
+                node.hidden = true;
+                node.inert = true;
+                node.setAttribute('aria-busy', 'false');
+                answer.textContent = '';
+                status.textContent = '';
+            },
+        };
+    }
+    if (directRootForm && existingRecord && isAiTextSchema(schema)) {
+        const node = element('div');
+        const fieldId = schema.airtableField.id;
+        const initialTitle = initial.field?.title ?? schema.airtableField.name;
+        const title = element('div', initialTitle, 'starter-readonly-ai-title');
+        const answer = element('p', '', 'starter-readonly-ai-text');
+        answer.dataset.fieldId = fieldId;
+        const status = element('p', '', 'field-hint');
+        status.setAttribute('role', 'status');
+        node.append(title, answer, status);
+        // Retain the starter's blank treatment where it has no localized copy.
+        const empty =
+            formLanguage === 'fr'
+                ? 'Pas de Valeur'
+                : formLanguage === 'en'
+                  ? 'No Value'
+                  : '';
+        let destroyed = false;
+        const render = (state: FormFieldSnapshot) => {
+            if (destroyed) return;
+            const visible =
+                !state.retired && state.visibility.type === 'visible';
+            node.hidden = !visible;
+            node.inert = !visible;
+            node.setAttribute('aria-busy', String(state.pending));
+            const nextTitle =
+                state.field?.fieldId === fieldId
+                    ? state.field.title
+                    : initialTitle;
+            if (title.textContent !== nextTitle) title.textContent = nextTitle;
+            const readable = readOnlyAiText(state, fieldId);
+            let text = '';
+            if (visible)
+                text =
+                    readable === '' ? empty : (readable ?? 'Value unavailable');
+            if (answer.textContent !== text) answer.textContent = text;
+            status.textContent = fieldValidationText(state, readable !== null);
+        };
+        const stop = binding.subscribe(render);
+        return {
+            node,
+            editable: false,
+            canPresentValidationDetails: (state) =>
+                !destroyed &&
+                canPresentFieldValidation(state) &&
+                readOnlyAiText(state, fieldId) !== null,
+            read: () => null,
+            write: () => render(binding.getSnapshot()),
+            destroy() {
+                if (destroyed) return;
+                destroyed = true;
+                stop();
+                node.inert = true;
+                node.setAttribute('aria-busy', 'false');
+                answer.textContent = '';
+                status.textContent = '';
+            },
+        };
+    }
     if (binding.scalar || binding.date) {
+        const rating =
+            directRootForm &&
+            existingRecord &&
+            initial.readOnly &&
+            readOnlyRatingOptions(schema)
+                ? createReadOnlyRating(schema.airtableField.id)
+                : undefined;
         const node = element('div');
         const input = element('input');
         const status = element('p', '', 'field-hint');
@@ -652,7 +1858,8 @@ export function mountBoundFormField(
                     ? 'YYYY-MM-DD'
                     : 'YYYY-MM-DDTHH:mm:ssZ';
         }
-        node.append(labeled(initial.field?.title ?? '', input), status);
+        const label = labeled(initial.field?.title ?? '', input);
+        node.append(label, status);
         let destroyed = false;
         const stockNumber =
             initial.scalar?.kind === 'number' &&
@@ -688,15 +1895,26 @@ export function mountBoundFormField(
             // Keep the last visible input and its validity until dismissal.
             const retainInput =
                 !state.canEdit && retainExpiredInput?.() === true;
-            node.inert = !state.canEdit;
+            const currencyText =
+                directRootForm && formLanguage === 'en' && !retainInput
+                    ? readOnlyCurrencyText(state, schema.airtableField.id)
+                    : undefined;
+            const display = rating?.render(state) ? rating.node : label;
+            node.inert =
+                !state.canEdit &&
+                currencyText === undefined &&
+                display === label;
             input.disabled = !state.canEdit || state.date?.canEdit === false;
             node.setAttribute('aria-busy', String(state.pending));
             if (retainInput) return;
+            if (node.firstChild !== display)
+                node.firstChild?.replaceWith(display);
             if (state.scalar?.kind === 'number')
                 input.type = boundNumberInputType(state.field?.schema);
             node.hidden = state.visibility.type !== 'visible';
             input.checked = state.scalar?.checked ?? false;
-            const nextInput = state.date?.input ?? state.scalar?.input ?? '';
+            const nextInput =
+                currencyText ?? state.date?.input ?? state.scalar?.input ?? '';
             // The binding can publish canonical text before restoring the draft.
             if (
                 !stockNumber ||
@@ -731,46 +1949,237 @@ export function mountBoundFormField(
                 if (destroyed) return;
                 destroyed = true;
                 stop();
+                rating?.clear();
                 input.removeEventListener('input', change);
                 input.removeEventListener('change', change);
             },
         };
     }
+    if (directRootForm && isPlainReadOnlyUrl(schema)) {
+        const node = element('div');
+        const fieldId = schema.airtableField.id;
+        const title = initial.field?.title ?? schema.airtableField.name;
+        const link = element('a', '', 'starter-readonly-url');
+        link.dataset.fieldId = fieldId;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        const linked = element('div');
+        linked.append(
+            element('div', title, 'starter-readonly-url-title'),
+            link
+        );
+        const input = element('input');
+        input.type = 'url';
+        input.disabled = true;
+        input.dataset.fieldId = fieldId;
+        const config = schema.miniExtConfig;
+        if (
+            config != null &&
+            'placeholderText' in config &&
+            typeof config.placeholderText === 'string'
+        )
+            input.placeholder = config.placeholderText;
+        const fallback = labeled(title, input);
+        const presentation = element('div');
+        const status = element('p', '', 'field-hint');
+        status.setAttribute('role', 'status');
+        node.append(
+            presentation,
+            element('span', fieldId, 'field-hint'),
+            status
+        );
+        let destroyed = false;
+        const render = (state: FormFieldSnapshot) => {
+            if (destroyed) return;
+            const visible =
+                !state.retired && state.visibility.type === 'visible';
+            const field = state.field;
+            const show =
+                visible &&
+                state.readOnly &&
+                !state.canEdit &&
+                field?.fieldId === fieldId &&
+                field.fieldType === AirtableFieldType.URL &&
+                field.schema.airtableField.id === fieldId &&
+                isPlainReadOnlyUrl(field.schema);
+            const text =
+                show && typeof state.value === 'string' ? state.value : '';
+            const href = getValidFormUrlHref(text);
+            node.hidden = !visible;
+            node.inert = state.pending || href == null;
+            node.setAttribute('aria-busy', String(state.pending));
+            if (href == null) {
+                link.removeAttribute('href');
+                link.textContent = '';
+                input.value = text;
+            } else {
+                input.value = '';
+                if (link.textContent !== text) link.textContent = text;
+                if (link.getAttribute('href') !== href)
+                    link.setAttribute('href', href);
+            }
+            const current = href == null ? fallback : linked;
+            if (presentation.firstChild !== current)
+                presentation.replaceChildren(current);
+            status.textContent = show ? fieldValidationText(state) : '';
+        };
+        const stop = binding.subscribe(render);
+        return {
+            node,
+            editable: false,
+            read: () => binding.getSnapshot().value ?? null,
+            write: () => render(binding.getSnapshot()),
+            destroy() {
+                if (destroyed) return;
+                destroyed = true;
+                stop();
+                node.inert = true;
+                link.removeAttribute('href');
+                link.textContent = '';
+                input.value = '';
+                status.textContent = '';
+            },
+        };
+    }
+    if (directRootForm && existingRecord && isPlainTextLookup(schema)) {
+        const node = element('div');
+        const fieldId = schema.airtableField.id;
+        node.dataset.fieldId = fieldId;
+        const initialTitle = initial.field?.title ?? schema.airtableField.name;
+        const title = element(
+            'div',
+            initialTitle,
+            'starter-readonly-lookup-title'
+        );
+        const answers = element('div', '', 'starter-readonly-lookup-values');
+        const status = element('p', '', 'field-hint');
+        status.setAttribute('role', 'status');
+        node.append(title, answers, status);
+        const empty =
+            formLanguage === 'en'
+                ? 'No Value'
+                : formLanguage === 'fr'
+                  ? 'Pas de Valeur'
+                  : '';
+        let destroyed = false;
+        let shown: LookupTextItem[] = [];
+        const show = (items: LookupTextItem[]) => {
+            if (
+                items.length === shown.length &&
+                items.every(
+                    (item, index) =>
+                        item.text === shown[index].text &&
+                        item.member === shown[index].member
+                )
+            )
+                return;
+            for (const answer of answers.children) answer.textContent = '';
+            answers.replaceChildren();
+            for (const { text, member } of items)
+                answers.append(
+                    element(
+                        'p',
+                        text,
+                        member
+                            ? 'starter-readonly-lookup-member'
+                            : 'starter-readonly-lookup-message'
+                    )
+                );
+            shown = items;
+        };
+        const render = (state: FormFieldSnapshot) => {
+            if (destroyed) return;
+            const visible =
+                !state.retired && state.visibility.type === 'visible';
+            node.hidden = !visible;
+            node.inert = !visible;
+            node.setAttribute('aria-busy', String(state.pending));
+            const nextTitle =
+                state.field?.fieldId === fieldId
+                    ? state.field.title
+                    : initialTitle;
+            if (title.textContent !== nextTitle) title.textContent = nextTitle;
+            const presentation = readOnlyLookupText(state, fieldId, empty);
+            show(
+                visible ? (presentation?.items ?? [unavailableLookupItem]) : []
+            );
+            status.textContent = fieldValidationText(
+                state,
+                presentation?.allowDetail === true
+            );
+        };
+        const stop = binding.subscribe(render);
+        return {
+            node,
+            editable: false,
+            canPresentValidationDetails: (state) =>
+                !destroyed &&
+                canPresentFieldValidation(state) &&
+                readOnlyLookupText(state, fieldId, empty)?.allowDetail === true,
+            read: () => null,
+            write: () => render(binding.getSnapshot()),
+            destroy() {
+                if (destroyed) return;
+                destroyed = true;
+                stop();
+                node.inert = true;
+                node.setAttribute('aria-busy', 'false');
+                show([]);
+                status.textContent = '';
+            },
+        };
+    }
     let control: FieldControl;
     let writingFromControl = false;
-    control = formFieldControl(
-        schema,
-        initial.value,
-        () => {
-            if (binding.getSnapshot().retired) return;
-            beforeChange?.();
-            writingFromControl = true;
-            try {
-                if (
-                    plainTextInput &&
-                    characterLimit !== undefined &&
-                    plainTextInput.value.length > characterLimit
-                )
-                    plainTextInput.value = plainTextInput.value.slice(
-                        0,
-                        characterLimit
-                    );
-                const result = binding.setValue(control.read());
-                if (result.accepted) changed();
-                else control.write(binding.getSnapshot().value ?? null);
-            } catch (error) {
-                status.textContent =
-                    'This field needs a valid value before saving.';
-                onError?.(error);
-            } finally {
-                writingFromControl = false;
-            }
-        },
-        false,
-        address,
-        binding,
-        directRootForm
-    );
+    const listModel =
+        directRootForm &&
+        !initial.readOnly &&
+        schema.fieldType === AirtableFieldType.SINGLE_SELECT &&
+        schema.airtableField.config.type === AirtableFieldType.SINGLE_SELECT &&
+        schema.airtableField.isComputed !== true &&
+        schema.miniExtConfig != null &&
+        'type' in schema.miniExtConfig &&
+        schema.miniExtConfig.type === 'list'
+            ? binding.selection
+            : null;
+    control = listModel
+        ? selectFieldControl(schema, initial.value, changed, false, listModel, {
+              binding,
+              beforeChange,
+          })
+        : formFieldControl(
+              schema,
+              initial.value,
+              () => {
+                  if (binding.getSnapshot().retired) return;
+                  beforeChange?.();
+                  writingFromControl = true;
+                  try {
+                      if (
+                          plainTextInput &&
+                          characterLimit !== undefined &&
+                          plainTextInput.value.length > characterLimit
+                      )
+                          plainTextInput.value = plainTextInput.value.slice(
+                              0,
+                              characterLimit
+                          );
+                      const result = binding.setValue(control.read());
+                      if (result.accepted) changed();
+                      else control.write(binding.getSnapshot().value ?? null);
+                  } catch (error) {
+                      status.textContent =
+                          'This field needs a valid value before saving.';
+                      onError?.(error);
+                  } finally {
+                      writingFromControl = false;
+                  }
+              },
+              false,
+              address,
+              binding,
+              directRootForm
+          );
     const status = element('p', '', 'field-hint');
     status.setAttribute('role', 'status');
     control.node.append(status);

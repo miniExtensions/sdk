@@ -30,6 +30,126 @@ const run = (args, cwd = temporary) =>
         timeout: 120000,
     });
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const damagedPNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==';
+const healthyPNG =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGOUq9jCwMAAAAXqAUyvJfauAAAAAElFTkSuQmCC';
+
+async function checkOrdinaryImageFailure(page, surface) {
+    const network = [];
+    const recordRequest = (request) => network.push(request.url());
+    page.on('request', recordRequest);
+    const show = (index, localized = true) =>
+        page.evaluate(
+            (args) => window.preview.images(...args),
+            [surface, index, localized]
+        );
+    const scope = page.locator('#ordinary-media');
+    const preview = scope.locator('.mx-sdk-attachment-preview__image');
+    const status = scope.getByRole('status');
+    const unavailable = 'Vista previa no disponible';
+    const selected = () => scope.getAttribute('data-selected');
+    const note = scope.getByRole('textbox', { name: 'Form draft' });
+    const draft = 'Retained synthetic Form draft';
+    const decode = async () => {
+        await page.waitForFunction((url) => {
+            const node = document.querySelector(
+                '#ordinary-media .mx-sdk-attachment-preview__image'
+            );
+            return (
+                node?.getAttribute('src') === url &&
+                node.complete &&
+                node.naturalWidth === 2 &&
+                node.naturalHeight === 1
+            );
+        }, healthyPNG);
+        assert.equal(await preview.getAttribute('src'), healthyPNG);
+        assert.equal(await status.count(), 0);
+    };
+    const retireAndReport = (handle) =>
+        handle.evaluate((node) => {
+            const detached = !node.isConnected;
+            node.dispatchEvent(new Event('error'));
+            return detached;
+        });
+    try {
+        await show(0);
+        await status.waitFor({ state: 'visible', timeout: 5000 });
+        assert.equal(await status.count(), 1);
+        assert.equal(await status.textContent(), unavailable);
+        assert.equal(await preview.count(), 0);
+        assert.equal(await selected(), '0');
+        const errors = await page.evaluate(
+            () => window.preview.state.imageErrors
+        );
+        assert.deepEqual(errors, [
+            { src: damagedPNG, trusted: true, complete: true, width: 0 },
+        ]);
+
+        const advance = (index) =>
+            surface === 'slider'
+                ? scope
+                      .getByRole('button', { name: 'Next', exact: true })
+                      .click()
+                : show(index);
+        if (surface === 'preview') {
+            await show(0, false);
+            assert.equal(await status.count(), 1);
+            assert.equal(await status.textContent(), 'Preview Not Available');
+            assert.equal(await preview.count(), 0);
+        }
+        await note.fill(draft);
+        await advance(1);
+        await decode();
+        assert.equal(await selected(), '1');
+        assert.equal(await note.inputValue(), draft);
+
+        const first = await preview.elementHandle();
+        assert(first);
+        await advance(2);
+        await decode();
+        assert.equal(await selected(), '2');
+        assert.equal(await retireAndReport(first), true);
+        await first.dispose();
+        await decode();
+        assert.equal(await note.inputValue(), draft);
+
+        const last = await preview.elementHandle();
+        assert(last);
+        await page.evaluate(() => window.preview.close());
+        assert.equal(await retireAndReport(last), true);
+        await last.dispose();
+        assert.equal(await page.locator('#app > *').count(), 0);
+        const end = await page.evaluate(() => {
+            const { imageErrors, imageFetches, submits } = window.preview.state;
+            return { imageErrors, imageFetches, submits };
+        });
+        assert.deepEqual(end, {
+            imageErrors: errors,
+            imageFetches: 0,
+            submits: 0,
+        });
+        assert.deepEqual(network, []);
+        return {
+            surface,
+            statuses: [unavailable],
+            decodeError: errors[0],
+            defaultStatus:
+                surface === 'preview' ? 'Preview Not Available' : null,
+            healthySource: healthyPNG,
+            decodedSize: [2, 1],
+            sameURLSuccessor: true,
+            lateErrorsInert: true,
+            formDraftPreserved: true,
+            submits: 0,
+            fetches: 0,
+            networkRequests: 0,
+            retainedNodes: 0,
+        };
+    } finally {
+        page.off('request', recordRequest);
+    }
+}
+
 const profiles = [];
 let browser, server;
 try {
@@ -129,20 +249,49 @@ try {
         for (const format of ['esm', 'cjs']) {
             const imports =
                 format === 'esm'
-                    ? `import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {AttachmentPreview} from '@miniextensions/sdk/react';`
-                    : `const React=require('react');const {createRoot}=require('react-dom/client');const {flushSync}=require('react-dom');const {AttachmentPreview}=require('@miniextensions/sdk/react');`;
+                    ? `import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {AttachmentPreview,AttachmentSliderBody} from '@miniextensions/sdk/react';`
+                    : `const React=require('react');const {createRoot}=require('react-dom/client');const {flushSync}=require('react-dom');const {AttachmentPreview,AttachmentSliderBody}=require('@miniextensions/sdk/react');`;
             writeFileSync(
                 join(root, 'main.js'),
                 imports +
                     `import '@miniextensions/sdk/react/attachment-preview.css';
-const root=createRoot(document.querySelector('#app'));const state={submits:0,errors:[],held:null,target:null,hold:false};
+const root=createRoot(document.querySelector('#app'));const state={submits:0,errors:[],held:null,target:null,hold:false,imageErrors:[],imageFetches:0,imagesActive:false};
 document.querySelector('form').addEventListener('submit',e=>{e.preventDefault();state.submits++});
+document.querySelector('form').addEventListener('error',e=>{
+    const image=e.target;
+    if(state.imagesActive && image.matches?.('.mx-sdk-attachment-preview__image'))
+        state.imageErrors.push({src:image.getAttribute('src'),trusted:e.isTrusted,complete:image.complete,width:image.naturalWidth});
+},true);
+const fetch=window.fetch;
+window.fetch=function(...args){if(state.imagesActive)state.imageFetches++;return fetch.apply(this,args)};
 window.addEventListener('unhandledrejection',e=>state.errors.push(String(e.reason)));
 const read=FileReader.prototype.readAsArrayBuffer;
 FileReader.prototype.readAsArrayBuffer=function(blob){if(state.hold){state.hold=false;state.held=()=>read.call(this,blob);}else return read.call(this,blob)};
 const word=name=>({url:'/'+name+'.docx',type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
 function render(attachment,labels){flushSync(()=>root.render(React.createElement(AttachmentPreview,{attachment,labels})))}
-window.preview={state,render,word,retire(){state.target=document.querySelector('.mx-sdk-attachment-preview__word>div');},release(){state.held();state.held=null;},close(){flushSync(()=>root.render(null))}};
+const imageRows=[${JSON.stringify(damagedPNG)},${JSON.stringify(healthyPNG)},${JSON.stringify(healthyPNG)}].map((url,id)=>({id:'attachment-'+id,url,type:'image/png',filename:'Attachment '+id+'.png'}));
+function ImageScene({surface,selected,localized}) {
+    const h=React.createElement;
+    const [index,setIndex]=React.useState(0);
+    const rail=React.useRef(null);
+    const labels=localized?{previewNotAvailable:'Vista previa no disponible'}:undefined;
+    const current=surface==='slider'?index:selected;
+    return h('section',{id:'ordinary-media','data-selected':current},
+        h('label',null,'Form draft',h('input')),
+        surface==='slider'
+            ? h(AttachmentSliderBody,{rows:imageRows,currentIndex:index,setCurrentIndex:setIndex,
+                navigationOwner:'ordinary-gallery',thumbnailRailRef:rail,
+                labels:{...labels,attachments:'Attachments',previous:'Previous',next:'Next'}})
+            : h(AttachmentPreview,{attachment:imageRows[current],identity:imageRows[current].id,labels})
+    );
+}
+window.preview={state,render,word,retire(){state.target=document.querySelector('.mx-sdk-attachment-preview__word>div');},release(){state.held();state.held=null;},
+    images(surface,selected,localized) {
+        if(!state.imagesActive){state.imageErrors=[];state.imageFetches=0;state.imagesActive=true;}
+        flushSync(()=>root.render(React.createElement(ImageScene,{key:surface,surface,selected,localized})));
+    },
+    close(){flushSync(()=>root.render(null));state.imagesActive=false}
+};
 render({url:'/pixel.svg',type:'image/svg+xml'});`
             );
             const bundled = await build({
@@ -299,6 +448,12 @@ render({url:'/pixel.svg',type:'image/svg+xml'});`
                     '96px'
                 );
                 await page.evaluate(() => window.preview.close());
+                const ordinaryImageCases = [];
+                for (const surface of ['preview', 'slider']) {
+                    ordinaryImageCases.push(
+                        await checkOrdinaryImageFailure(page, surface)
+                    );
+                }
                 assert.equal(
                     await page.evaluate(() => window.preview.state.submits),
                     0
@@ -319,6 +474,7 @@ render({url:'/pixel.svg',type:'image/svg+xml'});`
                     retiredTargetIsolation: true,
                     stableRerender: true,
                     localizedWordFailureAndRecovery: true,
+                    ordinaryImageCases,
                     submits: 0,
                     externalRequests: 0,
                 });

@@ -256,21 +256,56 @@ export function projectCSVExport(input: CSVExportInput): CSVExportProjection {
                     fieldConfig = config.options.result;
                 } else if (
                     input.admission.cohort === 'portal-grid' &&
-                    config.type === AirtableFieldType.FORMULA &&
+                    Array.isArray(value) &&
+                    config.type === AirtableFieldType.ROLLUP &&
                     config.options.isValid &&
                     config.options.result.type ===
-                        AirtableFieldType.MULTIPLE_RECORD_LINKS &&
-                    (Array.isArray(value) || typeof value === 'string')
+                        AirtableFieldType.MULTIPLE_COLLABORATORS
                 ) {
-                    // Keep the linked-record collection intact for the default formatter.
+                    if (!isFieldReadValue(config.options.result.type, value))
+                        throw new TypeError(
+                            'Invalid collaborator Rollup value'
+                        );
                     fieldConfig = config.options.result;
-                    fieldValue = typeof value === 'string' ? [value] : value;
+                } else if (
+                    input.admission.cohort === 'portal-grid' &&
+                    config.type === AirtableFieldType.FORMULA &&
+                    config.options.isValid
+                ) {
+                    const result = config.options.result;
+                    if (
+                        result.type ===
+                            AirtableFieldType.MULTIPLE_RECORD_LINKS &&
+                        (Array.isArray(value) || typeof value === 'string')
+                    ) {
+                        fieldConfig = result;
+                        fieldValue =
+                            typeof value === 'string' ? [value] : value;
+                    } else if (
+                        Array.isArray(value) &&
+                        (result.type === AirtableFieldType.MULTIPLE_SELECTS ||
+                            result.type ===
+                                AirtableFieldType.MULTIPLE_COLLABORATORS ||
+                            result.type ===
+                                AirtableFieldType.MULTIPLE_ATTACHMENTS) &&
+                        isFieldReadValue(result.type, value)
+                    ) {
+                        // The declared formatter needs the whole native collection.
+                        fieldConfig = result;
+                    }
                 }
                 return getReadableStringFromAirtableValue({
                     value: fieldValue,
                     airtableFieldConfig: fieldConfig,
                     fieldName: field.name,
-                    source,
+                    // Match the native visitor's calendar parsing for a
+                    // physical Date. DateTime and computed values keep their
+                    // existing conversion even if their display is a date.
+                    source:
+                        input.admission.cohort === 'portal-grid' &&
+                        config.type === AirtableFieldType.DATE
+                            ? { ...source, dateParsing: 'local' }
+                            : source,
                 });
             });
         const rows = records.map((record) => {

@@ -16,7 +16,10 @@ import {
     type AttachmentPreviewLabels,
 } from './AttachmentPreview.js';
 import { AttachmentSliderNavigation } from './AttachmentSliderNavigation.js';
-import { AttachmentSliderThumbnailRail } from './AttachmentSliderThumbnailRail.js';
+import {
+    AttachmentSliderThumbnailRail,
+    type AttachmentSliderThumbnailRailProps,
+} from './AttachmentSliderThumbnailRail.js';
 
 export type AttachmentSliderBodyRow = AttachmentPreviewSource & {
     readonly id?: string | null;
@@ -27,7 +30,11 @@ export type AttachmentSliderBodyProps = {
     rows: readonly AttachmentSliderBodyRow[];
     currentIndex: number;
     setCurrentIndex: Dispatch<SetStateAction<number>>;
-    labels: AttachmentPreviewLabels & { previous: string; next: string };
+    labels: AttachmentPreviewLabels &
+        Pick<AttachmentSliderThumbnailRailProps, 'formatThumbnailLabel'> & {
+            previous: string;
+            next: string;
+        };
     presentationOwner?: { isCurrent(): boolean };
     navigationOwner?: string;
     covered?: boolean;
@@ -283,10 +290,27 @@ export function AttachmentSliderBody({
         if (!covered && ownsPresentation(presentationOwner))
             setCurrentIndex((index) => index + step);
     };
+    // Preserve a retained row through reorder and distinguish repeated rows.
+    const occurrence = rows
+        .slice(0, currentIndex)
+        .filter(
+            (row) =>
+                row.url === attachment.url &&
+                (row.id ?? null) === (attachment.id ?? null)
+        ).length;
     const preview = h(
         'div',
         { className: `${body}__preview` },
-        h(AttachmentSliderPreview, { attachment, labels })
+        h(AttachmentSliderPreview, {
+            attachment,
+            labels,
+            imageIdentity: JSON.stringify([
+                navigationOwner,
+                attachment.id,
+                occurrence,
+            ]),
+            imageOwner: presentationOwner,
+        })
     );
 
     return h(AttachmentSliderFocus, {
@@ -362,6 +386,7 @@ export function AttachmentSliderBody({
                 })),
                 selectedIndex: currentIndex,
                 onSelect: selectAttachment,
+                formatThumbnailLabel: labels.formatThumbnailLabel,
             })
         ),
     });

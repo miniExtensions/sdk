@@ -14,7 +14,9 @@ import type * as React from 'react';
 export function DatePopoverContent({
     container,
     ...props
-}: PopoverContentProps & { container?: HTMLElement }): React.ReactElement {
+}: PopoverContentProps & {
+    container?: HTMLElement | ShadowRoot;
+}): React.ReactElement {
     return h(
         Portal,
         { container },

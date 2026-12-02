@@ -1,6 +1,7 @@
 import type { AirtableField, AirtableValue } from '../formulas/types.js';
 import { getReadableStringFromAirtableValue } from '../formulas/valueConversion.js';
 import { hasRenderableHTMLContent } from '../react/html/sanitizeHTML.js';
+import { isFieldReadValue } from '../ui/rendererRegistry.js';
 import {
     removeFormTitleMarkdown,
     removeRichTextTitleMarkdown,
@@ -87,7 +88,14 @@ function resolveTitle(
         // Linked Rollup labels need the original collection and its label map.
         return readable(field, config.options.result);
     }
-    const title = readable(field);
+    // A Formula choice list needs the whole value for its result formatter.
+    const title =
+        config.type === 'formula' &&
+        config.options.isValid &&
+        config.options.result.type === 'multipleSelects' &&
+        isFieldReadValue('multipleSelects', value)
+            ? readable(field, config.options.result)
+            : readable(field);
     if (
         title === '' &&
         allowCollaboratorEmailFallback &&

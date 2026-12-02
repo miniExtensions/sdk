@@ -150,6 +150,50 @@ describe('portable linked/two-source Form projection contract', () => {
         assert.notEqual(result.formRecord.data, input.formRecord.data);
     });
 
+    it('uses a saved punctuated condition name with the admitted linked snapshot', () => {
+        const driver = text('driver');
+        driver.airtableField.name = 'Net-Price';
+        const named = condition();
+        const predicate = named.conditions[0];
+        assert.equal(predicate.type, 'singleCondition');
+        predicate.setting.idOrName = {
+            type: 'name',
+            name: driver.airtableField.name,
+        };
+        const answer = text('answer', { conditionalFields: named });
+        const options = {
+            formFields: [driver, answer, links],
+            airtableFields: [
+                driver.airtableField,
+                answer.airtableField,
+                links.airtableField,
+            ],
+        };
+        const input = defaults(options);
+        const original = structuredClone(input.formRecord.data);
+        const visible = available(input);
+        assert.equal(visible.formRecord.data.answer, 'keep');
+        assert.deepEqual(visible.formRecord.data.links, [
+            'rec_b',
+            'rec_a',
+            'rec_b',
+            'rec_c',
+        ]);
+        assert.deepEqual(input.formRecord.data, original);
+
+        const hidden = available(
+            defaults({
+                ...options,
+                formRecord: {
+                    ...input.formRecord,
+                    data: { ...original, driver: 'other' },
+                },
+            })
+        );
+        assert.deepEqual(hidden.hiddenFieldIds, ['answer']);
+        assert.equal(Object.hasOwn(hidden.formRecord.data, 'answer'), false);
+    });
+
     it('distinguishes an absent/null outer filter from empty filters and null/blank pairs', () => {
         for (const filters of [
             {},

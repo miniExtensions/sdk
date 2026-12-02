@@ -47,6 +47,73 @@ const writableZeroId = 'fld_review_percent_writable_zero';
 const writableEmptyId = 'fld_review_percent_writable_empty';
 const ordinaryNumberId = 'fld_review_ordinary_number';
 const editedPercent = 0.425;
+const quantityId = 'fld_review_number_quantity';
+const quantityInput = '1234.5';
+const editedQuantity = 1234.5;
+const decimalComma = { numberSeparator: 'period-comma' };
+const configuredNumberAnswers = [
+    {
+        id: quantityId,
+        title: 'Quantity',
+        value: 23.75,
+        readOnly: false,
+        config: { ...decimalComma, showThousandsSeparator: true },
+        display: '1.234,50',
+    },
+    {
+        id: 'fld_review_number_negative',
+        title: 'Read-only negative quantity',
+        value: -1234.5,
+        config: { ...decimalComma, showThousandsSeparator: true },
+        display: '-1.234,50',
+    },
+    {
+        id: 'fld_review_number_zero',
+        title: 'Configured zero quantity',
+        value: 0,
+        config: decimalComma,
+        display: '0,00',
+    },
+    {
+        id: 'fld_review_number_ungrouped',
+        title: 'Quantity without grouping',
+        value: 1234.5,
+        config: { ...decimalComma, showThousandsSeparator: false },
+        display: '1234,50',
+    },
+    {
+        id: 'fld_review_number_default_grouped',
+        title: 'Grouped quantity with default separator',
+        value: 1234.5,
+        config: { showThousandsSeparator: true },
+        display: '1,234.50',
+    },
+    {
+        id: 'fld_review_number_default_ungrouped',
+        title: 'Ungrouped quantity with default separator',
+        value: 1234.5,
+        config: { showThousandsSeparator: false },
+        display: '1234.50',
+    },
+    {
+        id: 'fld_review_number_masked',
+        title: 'Masked quantity',
+        value: 9876.25,
+        config: {
+            ...decimalComma,
+            showThousandsSeparator: true,
+            obscurePassword: true,
+        },
+        display: '••••••••',
+    },
+    {
+        id: 'fld_review_number_blank',
+        title: 'Blank quantity',
+        value: null,
+        config: { ...decimalComma, showThousandsSeparator: true },
+        display: null,
+    },
+];
 const numericAnswers = [
     ['fld_review_percent_quarter', 'Quarter percent', 0.25],
     ['fld_review_percent_zero', 'Zero percent', 0],
@@ -56,13 +123,157 @@ const numericAnswers = [
     [writableZeroId, 'Writable zero percent', 0, 1, false],
     [writableEmptyId, 'Writable empty percent', null, 1, false],
     [ordinaryNumberId, 'Ordinary number', 0.375, 1, false, 'number'],
+    ...configuredNumberAnswers.map(
+        ({ id, title, value, readOnly = true, config }) => [
+            id,
+            title,
+            value,
+            2,
+            readOnly,
+            'number',
+            config,
+        ]
+    ),
 ];
 const numericReviewTitles = numericAnswers
     .filter(([, , value]) => value !== null)
     .map(([, title]) => title);
+const expectedNumberRows = Object.fromEntries(
+    configuredNumberAnswers.map(({ id, display }) => [id, display])
+);
 const currencyId = 'fld_review_currency';
 const currencyName = 'Currency amount';
 const currencyValue = 1234.56789;
+const currencyTitleEdit = 'Title edited beside read-only Currency';
+const rootCurrencyAnswers = [
+    {
+        id: 'fld_review_currency_readonly_negative',
+        name: 'Read-only Currency negative',
+        value: -1234.5,
+        display: '-$1.234,50',
+    },
+    {
+        id: 'fld_review_currency_readonly_zero',
+        name: 'Read-only Currency zero',
+        value: 0,
+        display: '$0,00',
+    },
+    {
+        id: 'fld_review_currency_readonly_blank',
+        name: 'Read-only Currency blank',
+        value: null,
+        display: 'No Value',
+    },
+    {
+        id: 'fld_review_currency_readonly_custom',
+        name: 'Read-only Currency without grouping',
+        value: 1234.5678,
+        options: { precision: 3, symbol: 'CHF ' },
+        config: {
+            numberSeparator: 'space-comma',
+            showThousandsSeparator: false,
+        },
+        display: 'CHF 1234,568',
+    },
+    {
+        id: 'fld_review_currency_editable',
+        name: 'Editable Currency',
+        value: 1234.5,
+        config: { readOnly: false },
+        display: '1234.5',
+    },
+    {
+        id: 'fld_review_currency_hidden_blank',
+        name: 'Hidden blank Currency',
+        value: null,
+        config: { hideFieldIfEmpty: true },
+    },
+];
+
+function addCurrencyAnswer(form, { id, name, value, options, config }) {
+    const schema = {
+        fieldType: 'currency',
+        airtableField: {
+            id,
+            name,
+            description: null,
+            isComputed: false,
+            isPrimaryField: false,
+            config: { type: 'currency', options },
+        },
+        miniExtConfig: config,
+    };
+    form.payload.fieldIdsInForm.push(id);
+    form.payload.fieldIdsToSchemas[id] = schema;
+    form.payload.fieldNamesToSchemas[name] = schema;
+    form.payload.formRecord.data[id] = value;
+}
+
+const sequenceId = 'fld_auto_number_native';
+const sequenceHelp = 'Sequence is assigned by the record source.';
+const sequenceError = 'Sequence needs review.';
+
+function addSequence(form, id, name, value, config = {}) {
+    const schema = {
+        fieldType: 'autoNumber',
+        miniExtConfig: {
+            readOnly: true,
+            subtitle: '<p>' + sequenceHelp + '</p>',
+            ...config,
+        },
+        airtableField: {
+            id,
+            name,
+            description: '',
+            isPrimaryField: false,
+            isComputed: true,
+            config: { type: 'autoNumber', options: null },
+        },
+    };
+    form.payload.fieldIdsInForm.unshift(id);
+    form.payload.fieldIdsToSchemas[id] = schema;
+    form.payload.fieldNamesToSchemas[name] = schema;
+    form.payload.formRecord.data[id] = value;
+}
+
+const rootRating = {
+    id: 'fld_review_readonly_rating',
+    name: 'Rating',
+    value: 3,
+    icon: 'heart',
+    color: 'redBright',
+    max: 5,
+};
+const alternateRating = {
+    id: 'fld_review_rating_flag',
+    name: 'Other rating',
+    value: 2,
+    icon: 'flag',
+    color: 'blueBright',
+    max: 3,
+};
+const editableRatingId = 'fld_review_rating_editable';
+const maskedRatingId = 'fld_review_rating_masked';
+const hiddenRatingId = 'fld_review_rating_hidden';
+
+function addRatingAnswer(form, { id, name, value, icon, color, max, config }) {
+    const schema = {
+        fieldType: 'rating',
+        airtableField: {
+            id,
+            name,
+            description: null,
+            isComputed: false,
+            isPrimaryField: false,
+            config: { type: 'rating', options: { icon, color, max } },
+        },
+        miniExtConfig: { readOnly: true, ...config },
+    };
+    form.payload.fieldIdsInForm.push(id);
+    form.payload.fieldIdsToSchemas[id] = schema;
+    form.payload.fieldNamesToSchemas[name] = schema;
+    form.payload.formRecord.data[id] = value;
+}
 
 /** Exact installed package + copied complete starter, with synthetic transport. */
 export async function checkBrowserReviewExample({
@@ -70,7 +281,7 @@ export async function checkBrowserReviewExample({
     happyDomModulePath,
 }) {
     const consumer = realpathSync(consumerDirectory);
-    for (const name of ['main.ts', 'review.ts', 'linkedReview.ts'])
+    for (const name of ['main.ts', 'fields.ts', 'review.ts', 'linkedReview.ts'])
         assert.deepEqual(
             readFileSync(join(consumer, 'src', name)),
             readFileSync(
@@ -83,6 +294,15 @@ export async function checkBrowserReviewExample({
         );
     const require = createRequire(import.meta.url);
     const { Window } = require(happyDomModulePath);
+    const { JSDOM } = require('jsdom');
+    const { ratingPaths } = await import(
+        pathToFileURL(
+            join(
+                consumer,
+                'node_modules/@miniextensions/sdk/dist/esm/react/ratingPresentation.js'
+            )
+        ).href
+    );
     const outfile = join(consumer, '.generated/review-main-checks.mjs');
     const bundled = await build({
         absWorkingDir: consumer,
@@ -136,6 +356,9 @@ export async function checkBrowserReviewExample({
         'linked-stale-options',
         'linked-presentation-aba',
         'linked-detail-config',
+        'autonumber-null',
+        'autonumber-zero',
+        'autonumber-create',
         'confirmed-draft-revision',
         'confirmed-owner-aba',
         'confirmed-reload',
@@ -269,6 +492,11 @@ export async function checkBrowserReviewExample({
             for (const id of linkedFixture.ids)
                 form.payload.fieldIdsToSchemas[id].miniExtConfig.required =
                     false;
+            if (scenario === 'linked-create-null')
+                addRatingAnswer(form, {
+                    ...rootRating,
+                    config: { allowPrefillingDisabledField: true },
+                });
         }
         if (scenario === 'empty-multi-selection')
             form.payload.formRecord.data.fld_review_multi = [];
@@ -362,6 +590,7 @@ export async function checkBrowserReviewExample({
             addAttachmentReviewAnswers(form);
         const multipagePercent = scenario === 'percent-multipage';
         const multipageTextLimit = scenario === 'text-limit-multipage';
+        const rootCurrency = scenario === 'confirmed-reload';
         const durationMode =
             scenario === 'duration-multipage'
                 ? 'multi-page'
@@ -388,6 +617,7 @@ export async function checkBrowserReviewExample({
                 precision = 0,
                 readOnly = true,
                 type = 'percent',
+                displayConfig,
             ] of numericAnswers) {
                 const airtableField = {
                     id,
@@ -402,6 +632,7 @@ export async function checkBrowserReviewExample({
                     airtableField,
                     miniExtConfig: {
                         readOnly,
+                        ...displayConfig,
                         ...(multipagePercent && id === numericAnswers[0][0]
                             ? { headerSectionTitle: 'Percent answers' }
                             : {}),
@@ -412,38 +643,136 @@ export async function checkBrowserReviewExample({
                 form.payload.fieldNamesToSchemas[name] = schema;
                 form.payload.formRecord.data[id] = value;
             }
-            const currencySchema = {
-                fieldType: 'currency',
-                airtableField: {
-                    id: currencyId,
-                    name: currencyName,
-                    description: null,
-                    isComputed: false,
-                    isPrimaryField: false,
-                    config: {
-                        type: 'currency',
-                        options: { precision: 2, symbol: 'CHF ' },
-                    },
-                },
-                miniExtConfig: {
+            addCurrencyAnswer(form, {
+                id: currencyId,
+                name: currencyName,
+                value: currencyValue,
+                options: { precision: 2, symbol: 'CHF ' },
+                config: {
                     numberSeparator: 'period-comma',
                     showThousandsSeparator: true,
                 },
-            };
-            form.payload.fieldIdsInForm.push(currencyId);
-            form.payload.fieldIdsToSchemas[currencyId] = currencySchema;
-            form.payload.fieldNamesToSchemas[currencyName] = currencySchema;
-            form.payload.formRecord.data[currencyId] = currencyValue;
+            });
+        }
+        if (rootCurrency) {
+            for (const answer of rootCurrencyAnswers)
+                addCurrencyAnswer(form, {
+                    ...answer,
+                    options: answer.options ?? { precision: 2, symbol: '$' },
+                    config: {
+                        readOnly: true,
+                        allowPrefillingDisabledField: true,
+                        hideFieldIfEmpty: false,
+                        allowNegativeNumbers: true,
+                        numberSeparator: 'period-comma',
+                        showThousandsSeparator: true,
+                        ...answer.config,
+                    },
+                });
+            addRatingAnswer(form, rootRating);
+            addRatingAnswer(form, alternateRating);
+            addRatingAnswer(form, {
+                ...rootRating,
+                id: editableRatingId,
+                name: 'Editable rating',
+                config: { readOnly: false },
+            });
+            addRatingAnswer(form, {
+                ...rootRating,
+                id: maskedRatingId,
+                name: 'Masked rating',
+                config: { obscurePassword: true },
+            });
+            const condition = structuredClone(
+                form.payload.fieldIdsToSchemas.fld_review_conditional
+                    .miniExtConfig.conditionalFields
+            );
+            condition.conditions[0].setting.value = false;
+            addRatingAnswer(form, {
+                ...rootRating,
+                id: hiddenRatingId,
+                name: 'Hidden rating',
+                config: { conditionalFields: condition },
+            });
         }
         if (durationMode) setDurationReviewAnswers(form, durationMode);
+        const autoNumber = scenario.startsWith('autonumber-');
+        if (autoNumber) {
+            const { payload } = form;
+            const adjacent = payload.fieldIdsToSchemas.fld_review_title;
+            adjacent.airtableField.name = 'Adjacent';
+            adjacent.miniExtConfig = { required: false };
+            payload.fieldIdsInForm = ['fld_review_title'];
+            payload.fieldIdsToSchemas = { fld_review_title: adjacent };
+            payload.fieldNamesToSchemas = { Adjacent: adjacent };
+            const data = { fld_review_title: 'Keep adjacent draft' };
+            payload.formRecord =
+                scenario === 'autonumber-create'
+                    ? { type: 'create', data }
+                    : { ...payload.formRecord, data };
+            payload.publicFields.state.promptUserBeforeSubmission = false;
+            addSequence(
+                form,
+                sequenceId,
+                'Sequence',
+                scenario === 'autonumber-null' ? null : 0
+            );
+            if (scenario === 'autonumber-zero') {
+                payload.formErrors[sequenceId] = sequenceError;
+                addSequence(
+                    form,
+                    'fld_populated_sequence',
+                    'Populated sequence',
+                    27,
+                    {
+                        subtitle:
+                            `<p onclick="return false">${sequenceHelp}</p>` +
+                            '<script>void 0</script><a href="javascript:void(0)"></a>',
+                    }
+                );
+                addSequence(
+                    form,
+                    'fld_masked_sequence',
+                    'Masked sequence',
+                    456789,
+                    {
+                        obscurePassword: true,
+                    }
+                );
+                const condition = structuredClone(
+                    fixture.page().payload.fieldIdsToSchemas
+                        .fld_review_conditional.miniExtConfig.conditionalFields
+                );
+                condition.conditions[0].setting.value = false;
+                const show =
+                    fixture.page().payload.fieldIdsToSchemas.fld_review_show;
+                payload.fieldIdsInForm.push('fld_review_show');
+                payload.fieldIdsToSchemas.fld_review_show = show;
+                payload.fieldNamesToSchemas[show.airtableField.name] = show;
+                data.fld_review_show = true;
+                addSequence(
+                    form,
+                    'fld_hidden_sequence',
+                    'Hidden sequence',
+                    98765,
+                    {
+                        conditionalFields: condition,
+                    }
+                );
+            }
+        }
         const initial = structuredClone(form.payload.formRecord.data);
-        const window = new Window({
-            url: 'https://review-starter.example.test',
-            settings: {
-                disableCSSFileLoading: true,
-                disableJavaScriptFileLoading: true,
-            },
-        });
+        const url = 'https://review-starter.example.test';
+        // Use the DOMPurify-supported DOM for the configured HTML cases.
+        const window = autoNumber
+            ? new JSDOM('', { url }).window
+            : new Window({
+                  url,
+                  settings: {
+                      disableCSSFileLoading: true,
+                      disableJavaScriptFileLoading: true,
+                  },
+              });
         window.document.write(
             readFileSync(join(consumer, 'index.html'), 'utf8').replace(
                 /<script\b[^>]*>[\s\S]*?<\/script>/g,
@@ -508,6 +837,7 @@ export async function checkBrowserReviewExample({
             return response;
         };
         const globals = {
+            ...(autoNumber ? { window } : {}),
             document: window.document,
             location: window.location,
             HTMLElement: window.HTMLElement,
@@ -642,7 +972,123 @@ export async function checkBrowserReviewExample({
                             .classList.contains('error'))
             );
             assert.equal(saves().length, 0);
-            if (multipageTextLimit) {
+            if (autoNumber) {
+                const adjacent = field('fld_review_title');
+                assert.equal(adjacent.value, 'Keep adjacent draft');
+                assert.equal(adjacent.disabled, false);
+                const sequence = field(sequenceId);
+                const group = sequence.closest('[role="group"]');
+                const checkPopulated = (
+                    control,
+                    label,
+                    answer,
+                    validation = ''
+                ) => {
+                    const group = control.closest('[role="group"]');
+                    assert.equal(group.closest('[hidden], [inert]'), null);
+                    assert.equal(group.getAttribute('aria-label'), label);
+                    assert.equal(control.tagName, 'P');
+                    assert.equal(control.textContent, answer);
+                    assert.equal(
+                        group.querySelector('.field-hint p').textContent,
+                        sequenceHelp
+                    );
+                    assert.equal(
+                        group.querySelector('[role="status"]').textContent,
+                        validation
+                    );
+                    assert.equal(
+                        group.querySelector(
+                            'input, textarea, select, button, [tabindex], [contenteditable]'
+                        ),
+                        null
+                    );
+                };
+                const checkSequence = () => {
+                    assert.equal(field(sequenceId), sequence);
+                    if (scenario === 'autonumber-null') {
+                        assert.equal(group.hidden, true);
+                        assert.equal(group.inert, true);
+                        assert.equal(group.parentElement.style.display, 'none');
+                        assert.equal(group.textContent, '');
+                        assert.equal(group.hasAttribute('aria-label'), false);
+                    } else if (scenario === 'autonumber-zero') {
+                        checkPopulated(
+                            sequence,
+                            'Sequence',
+                            '0',
+                            sequenceError
+                        );
+                        const populated = field('fld_populated_sequence');
+                        checkPopulated(populated, 'Populated sequence', '27');
+                        assert.equal(
+                            populated
+                                .closest('[role="group"]')
+                                .querySelector('script, [onclick], a[href]') ===
+                                null,
+                            true,
+                            'Configured guidance must strip executable markup and URLs.'
+                        );
+                        checkPopulated(
+                            field('fld_masked_sequence'),
+                            'Masked sequence',
+                            '••••••••'
+                        );
+                        const hidden = field('fld_hidden_sequence');
+                        assert.ok(hidden.closest('[hidden]'));
+                        assert.equal(hidden.textContent, '');
+                    } else {
+                        assert.equal(group, null);
+                        assert.equal(sequence.tagName, 'TEXTAREA');
+                        assert.equal(sequence.disabled, true);
+                        assert.equal(sequence.value, '0');
+                    }
+                };
+                checkSequence();
+                const note =
+                    scenario === 'autonumber-null'
+                        ? 'Retained while empty'
+                        : 'Adjacent dirty draft';
+                edit('fld_review_title', note);
+                await settled();
+                assert.equal(field('fld_review_title'), adjacent);
+                assert.equal(adjacent.value, note);
+                checkSequence();
+                assert.deepEqual(
+                    fixture.state.calls.map((call) => call.route),
+                    ['fetchExtensionForEndUser']
+                );
+                assert.deepEqual(linkedCalls, []);
+                const displayed =
+                    group === null ? sequence.value : sequence.textContent;
+                const groupHidden = group?.hidden ?? null;
+                document.getElementById('logout').click();
+                await settled();
+                assert.equal(sequence.isConnected, false);
+                if (group !== null) {
+                    assert.equal(group.textContent, '');
+                    assert.equal(group.hidden, true);
+                    assert.equal(group.hasAttribute('aria-label'), false);
+                }
+                assert.deepEqual(
+                    fixture.state.calls.map((call) => call.route),
+                    ['fetchExtensionForEndUser']
+                );
+                console.log(
+                    '[packed root Form AutoNumber] ' +
+                        JSON.stringify({
+                            scenario,
+                            sequence: initial[sequenceId],
+                            displayed,
+                            groupHidden,
+                            adjacent: adjacent.value,
+                            retired: !sequence.isConnected,
+                            routes: fixture.state.calls.map(
+                                (call) => call.route
+                            ),
+                        })
+                );
+            } else if (multipageTextLimit) {
                 const capped = field('fld_review_title');
                 const uncapped = field('fld_review_conditional');
                 const secondPage = document.querySelector(
@@ -812,6 +1258,12 @@ export async function checkBrowserReviewExample({
                 );
                 assert.equal(linkedCalls.length, 0);
             } else if (scenario.startsWith('linked-create-')) {
+                if (scenario === 'linked-create-null') {
+                    const createRating = field(rootRating.id);
+                    assert.ok(createRating instanceof window.HTMLInputElement);
+                    assert.equal(createRating.disabled, true);
+                    assert.equal(createRating.value, '3');
+                }
                 let dialog = await open();
                 for (const id of linkedFixture.ids)
                     assert.equal(
@@ -1200,6 +1652,14 @@ export async function checkBrowserReviewExample({
                     assert.equal(fixture.state.calls.length, 1);
                     assert.equal(saves().length, 0);
                 }
+                const quantity = field(quantityId);
+                assert.ok(quantity instanceof window.HTMLInputElement);
+                assert.equal(quantity.type, 'text');
+                assert.equal(quantity.disabled, false);
+                assert.equal(quantity.closest('[hidden]'), null);
+                assert.equal(quantity.value, String(initial[quantityId]));
+                edit(quantityId, quantityInput);
+                assert.equal(quantity.getAttribute('aria-invalid'), 'false');
                 let dialog = await open();
                 assert.deepEqual(
                     [...dialog.querySelectorAll('dt')].map(
@@ -1240,6 +1700,15 @@ export async function checkBrowserReviewExample({
                 const row = (id) =>
                     dialog.querySelector(`[data-review-field-id="${id}"]`);
                 const rowText = (id) => row(id)?.nextElementSibling.textContent;
+                const numberRows = () =>
+                    Object.fromEntries(
+                        configuredNumberAnswers.map(({ id }) => [
+                            id,
+                            rowText(id) ?? null,
+                        ])
+                    );
+                const displayedNumbers = numberRows();
+                assert.deepEqual(displayedNumbers, expectedNumberRows);
                 const display = {
                     pages: multipagePercent ? 2 : 1,
                     quarter: rowText(numericAnswers[0][0]),
@@ -1282,6 +1751,7 @@ export async function checkBrowserReviewExample({
                 edit(writablePercentId, String(editedPercent));
                 dialog = await open();
                 assert.equal(rowText(writablePercentId), '42.5%');
+                assert.deepEqual(numberRows(), expectedNumberRows);
                 dialog.dispatchEvent(
                     new window.Event('cancel', { cancelable: true })
                 );
@@ -1292,6 +1762,7 @@ export async function checkBrowserReviewExample({
                 dialog = await open();
                 const editedWritable = rowText(writablePercentId);
                 assert.equal(editedWritable, '42.5%');
+                assert.deepEqual(numberRows(), expectedNumberRows);
                 assert.equal(
                     row(currencyId)?.nextElementSibling.textContent,
                     display.currency
@@ -1319,6 +1790,7 @@ export async function checkBrowserReviewExample({
                         fld_review_conditional: 'Edited conditional answer',
                         fld_review_show: false,
                         [writablePercentId]: editedPercent,
+                        [quantityId]: editedQuantity,
                     },
                 });
                 assert.deepEqual(
@@ -1328,6 +1800,7 @@ export async function checkBrowserReviewExample({
                         'fld_review_conditional',
                         writablePercentId,
                         'fld_review_show',
+                        quantityId,
                     ].sort()
                 );
                 assert.equal(saves()[0].input.isComputeMode, false);
@@ -1376,6 +1849,27 @@ export async function checkBrowserReviewExample({
                                 .formFieldIdsWithUnsavedChanges,
                         })
                 );
+                const saved = saves()[0].input;
+                console.log(
+                    '[packed review number] ' +
+                        JSON.stringify({
+                            pages: display.pages,
+                            initialQuantity: initial[quantityId],
+                            quantityInput,
+                            displayedNumbers,
+                            ordinaryNumber: display.ordinaryNumber,
+                            savesAfterEdit,
+                            savesAfterCancel,
+                            savesAfterConfirm: saves().length,
+                            savedNumbers: Object.fromEntries(
+                                [
+                                    ordinaryNumberId,
+                                    ...Object.keys(expectedNumberRows),
+                                ].map((id) => [id, saved.formRecord.data[id]])
+                            ),
+                            dirty: saved.formFieldIdsWithUnsavedChanges,
+                        })
+                );
                 if (multipagePercent)
                     assert.deepEqual(
                         percentDisplays,
@@ -1396,6 +1890,106 @@ export async function checkBrowserReviewExample({
                     );
             } else if (scenario.startsWith('confirmed-')) {
                 const originalControl = field('fld_review_title');
+                const readCurrencyInputs = () =>
+                    Object.fromEntries(
+                        rootCurrencyAnswers.map(({ id, display, config }) => {
+                            const input = field(id);
+                            assert.ok(input instanceof window.HTMLInputElement);
+                            const visible = input.closest('[hidden]') === null;
+                            assert.equal(
+                                visible,
+                                config?.hideFieldIfEmpty !== true,
+                                id
+                            );
+                            assert.equal(
+                                input.disabled,
+                                config?.readOnly !== false,
+                                id
+                            );
+                            if (visible) assert.equal(input.value, display, id);
+                            return [
+                                id,
+                                {
+                                    display: visible ? input.value : null,
+                                    visible,
+                                    disabled: input.disabled,
+                                },
+                            ];
+                        })
+                    );
+                const initialCurrency = rootCurrency
+                    ? readCurrencyInputs()
+                    : null;
+                const originalCurrencyInputs = rootCurrency
+                    ? rootCurrencyAnswers.map(({ id }) => field(id))
+                    : [];
+                const readRating = ({ id, name, value, icon, max }, color) => {
+                    const rating = field(id);
+                    const label = `${name}: ${value} out of ${max}`;
+                    assert.equal(rating.getAttribute('role'), 'img');
+                    assert.equal(rating.getAttribute('aria-label'), label);
+                    assert.equal(rating.closest('[hidden], [inert]'), null);
+                    assert.equal(rating.hasAttribute('tabindex'), false);
+                    assert.equal(rating.querySelector('input, button'), null);
+                    const glyphs = [...rating.querySelectorAll('svg')];
+                    assert.equal(glyphs.length, max);
+                    const fills = glyphs.map((glyph) => {
+                        const path = glyph.querySelector('path');
+                        assert.equal(glyph.getAttribute('aria-hidden'), 'true');
+                        assert.equal(path.getAttribute('d'), ratingPaths[icon]);
+                        return path.getAttribute('fill')?.toUpperCase();
+                    });
+                    assert.deepEqual(
+                        fills,
+                        Array.from({ length: max }, (_, index) =>
+                            index < value ? color : '#E5E7EB'
+                        )
+                    );
+                    return { label, fills };
+                };
+                const readRatings = () => [
+                    readRating(rootRating, '#DC043B'),
+                    readRating(alternateRating, '#166EE1'),
+                ];
+                let mountedRatings;
+                let retiredRatings = [];
+                if (rootCurrency) {
+                    mountedRatings = readRatings();
+                    retiredRatings = [
+                        field(rootRating.id),
+                        field(alternateRating.id),
+                    ];
+                    const editable = field(editableRatingId);
+                    assert.ok(editable instanceof window.HTMLInputElement);
+                    assert.equal(editable.disabled, false);
+                    assert.equal(editable.value, '3');
+                    const masked = field(maskedRatingId);
+                    assert.ok(masked instanceof window.HTMLInputElement);
+                    assert.equal(masked.disabled, true);
+                    const hidden = field(hiddenRatingId);
+                    assert.ok(hidden.closest('[hidden]'));
+                    assert.equal(hidden.hasAttribute('aria-label'), false);
+                    assert.equal(hidden.querySelector('svg'), null);
+                    const [rating] = retiredRatings;
+                    const before = document.activeElement;
+                    let submits = 0;
+                    const countSubmit = () => submits++;
+                    const form = rating.closest('form');
+                    form.addEventListener('submit', countSubmit);
+                    const target = rating.querySelectorAll('svg')[4];
+                    for (const type of ['mouseover', 'click'])
+                        target.dispatchEvent(
+                            new window.MouseEvent(type, { bubbles: true })
+                        );
+                    form.removeEventListener('submit', countSubmit);
+                    assert.equal(submits, 0);
+                    assert.equal(document.activeElement, before);
+                    assert.deepEqual(readRatings(), mountedRatings);
+                    assert.deepEqual(
+                        fixture.state.calls.map(({ route }) => route),
+                        ['fetchExtensionForEndUser']
+                    );
+                }
                 const dialog = await open();
                 // Resolve the decision first, then change the actual starter
                 // in the same turn before its await continuation dispatches.
@@ -1455,6 +2049,32 @@ export async function checkBrowserReviewExample({
                     !scenario.endsWith('-config')
                 )
                     assert.notEqual(field('fld_review_title'), originalControl);
+                let currencyBeforeReview;
+                if (rootCurrency) {
+                    assert.ok(
+                        originalCurrencyInputs.every(
+                            (input) => !input.isConnected
+                        )
+                    );
+                    assert.deepEqual(readCurrencyInputs(), initialCurrency);
+                    for (const retired of retiredRatings) {
+                        assert.equal(retired.isConnected, false);
+                        assert.equal(retired.hasAttribute('aria-label'), false);
+                        assert.equal(retired.querySelector('svg'), null);
+                    }
+                    assert.deepEqual(readRatings(), mountedRatings);
+                    edit('fld_review_title', currencyTitleEdit);
+                    assert.equal(
+                        field('fld_review_title').value,
+                        currencyTitleEdit
+                    );
+                    currencyBeforeReview = readCurrencyInputs();
+                    assert.deepEqual(currencyBeforeReview, initialCurrency);
+                    assert.deepEqual(
+                        fixture.state.calls.map(({ route }) => route),
+                        ['fetchExtensionForEndUser', 'fetchExtensionForEndUser']
+                    );
+                }
                 const fresh = await open();
                 if (
                     scenario.endsWith('-config') ||
@@ -1472,19 +2092,70 @@ export async function checkBrowserReviewExample({
                 }
                 button(fresh, 'Confirm').click();
                 await waitFor(() => saves().length === 1);
+                const expectedData = rootCurrency
+                    ? { ...initial, fld_review_title: currencyTitleEdit }
+                    : initial;
                 assert.equal(
                     saves()[0].input.formRecord.data.fld_review_title,
-                    initial.fld_review_title
+                    expectedData.fld_review_title
                 );
-                assert.deepEqual(saves()[0].input.formRecord.data, initial);
+                assert.deepEqual(
+                    saves()[0].input.formRecord.data,
+                    expectedData
+                );
                 assert.deepEqual(
                     saves()[0].input.formFieldIdsWithUnsavedChanges,
-                    scenario === 'confirmed-draft-revision'
+                    scenario === 'confirmed-draft-revision' || rootCurrency
                         ? ['fld_review_title']
                         : scenario === 'confirmed-select-revision'
                           ? ['fld_review_single']
                           : []
                 );
+                if (rootCurrency) {
+                    await settled();
+                    assert.equal(saves().length, 1);
+                    const saved = saves()[0].input;
+                    assert.deepEqual(saved.context, { type: 'direct-url' });
+                    const routes = fixture.state.calls.map(
+                        ({ route }) => route
+                    );
+                    assert.deepEqual(routes, [
+                        'fetchExtensionForEndUser',
+                        'fetchExtensionForEndUser',
+                        'saveForm',
+                    ]);
+                    console.log(
+                        '[packed root form currency] ' +
+                            JSON.stringify({
+                                mounted: initialCurrency,
+                                beforeReview: currencyBeforeReview,
+                                staleInputsDetached: true,
+                                savedTitle:
+                                    saved.formRecord.data.fld_review_title,
+                                savedCurrency: Object.fromEntries(
+                                    rootCurrencyAnswers.map(({ id }) => [
+                                        id,
+                                        saved.formRecord.data[id],
+                                    ])
+                                ),
+                                dirty: saved.formFieldIdsWithUnsavedChanges,
+                                routes,
+                            })
+                    );
+                    console.log(
+                        '[packed root form rating] ' +
+                            JSON.stringify({
+                                mounted: mountedRatings,
+                                staleGlyphsCleared: true,
+                                savedRating:
+                                    saved.formRecord.data[rootRating.id],
+                                savedAlternate:
+                                    saved.formRecord.data[alternateRating.id],
+                                dirty: saved.formFieldIdsWithUnsavedChanges,
+                                routes,
+                            })
+                    );
+                }
             } else if (scenario === 'validation') {
                 const dialog = await open();
                 assert.equal(
@@ -1611,7 +2282,8 @@ export async function checkBrowserReviewExample({
                     Object.defineProperty(globalThis, key, descriptor);
                 else Reflect.deleteProperty(globalThis, key);
             }
-            await window.happyDOM.close();
+            if (autoNumber) window.close();
+            else await window.happyDOM.close();
         }
     }
     return { checks: scenarios.length };

@@ -112,6 +112,14 @@ for (const api of [esm, cjs]) {
     let autoNumberTextSize;
     let autoNumberLayout;
     let autoNumberRowClicks = 0;
+    let renderNotes = false;
+    let selections = 0;
+    let writes = 0;
+    const restingEditor = {
+        id: 'recipient-notes',
+        owner: { token: {}, isCurrent: () => true },
+        onChange() { writes++; },
+    };
     let root;
     let requests = 0;
     let submits = 0;
@@ -130,6 +138,15 @@ for (const api of [esm, cjs]) {
                     mode: 'controlled', value: autoNumberValue, language: autoNumberLanguage,
                     textSize: autoNumberTextSize, layout: autoNumberLayout, className: 'consumer-autonumber',
                 })),
+            renderNotes && React.createElement('table', { id: 'consumer-notes' },
+                React.createElement('tbody', null, [false, true].map((selected) =>
+                    React.createElement('tr', { key: String(selected) },
+                        React.createElement(api.PortalGridMultilineTextCell, {
+                            value, displayText: value, language, selected,
+                            editor: selected ? undefined : restingEditor,
+                            cellIdentity: selected, rowHeight: 'medium',
+                            onSelect() { selections++; },
+                        }))))),
             React.createElement('input', { 'aria-label': 'Adjacent', defaultValue: 'Keep adjacent' })));
     const html = renderToString(node());
     assert(html.includes('&lt;b&gt;literal&lt;/b&gt;'));
@@ -180,10 +197,10 @@ for (const api of [esm, cjs]) {
         assert.equal(paragraph().parentElement.getAttribute('style'), null);
         assert.equal(container.querySelector('b,script,img,iframe,button,select,textarea'), null);
         for (const item of [
-            { text: 'https://example.com/a?x=1&y=2', href: 'https://example.com/a?x=1&y=2' },
             { text: 'http://example.com/path', href: 'http://example.com/path' },
             { text: 'example.com', href: 'http://example.com' },
             { text: 'person@example.com', href: 'mailto:person@example.com' },
+            { text: 'https://example.com/a?x=1&y=2', href: 'https://example.com/a?x=1&y=2' },
         ]) {
             value = item.text;
             await publish();
@@ -210,6 +227,43 @@ for (const api of [esm, cjs]) {
         await React.act(async () => paragraph().dispatchEvent(
             new window.MouseEvent('click', { bubbles: true, cancelable: true })));
         assert.equal(parentClicks, 1);
+
+        const addresses = [
+            'order#42@example.com', 'orders?west@example.com',
+            'sales%2Fdesk@example.com', 'support+eu@example.com',
+        ];
+        const authored = 'mailto:help@example.com?subject=Stock%20check&body=Hello%20world';
+        const web = 'https://example.com/notes?q=1#details';
+        value = 'Email ' + addresses.slice(0, 3).join(', ') + ', or ' + addresses[3]
+            + '. Write ' + authored + '; visit ' + web
+            + '. Keep unrecognized@example.invalid as text.';
+        renderNotes = true;
+        await publish();
+        const notes = [...container.querySelectorAll('#consumer-notes td p.read-only-text')];
+        assert.equal(notes.length, 2);
+        for (const rendered of [paragraph(), ...notes]) {
+            assert.equal(rendered.textContent, value);
+            const links = [...rendered.querySelectorAll('a')];
+            assert.deepEqual(links.map(link => link.textContent), [...addresses, authored, web]);
+            for (const [index, address] of addresses.entries()) {
+                const recipient = new URL(links[index].getAttribute('href'));
+                assert.equal(recipient.protocol, 'mailto:');
+                assert.equal(decodeURIComponent(recipient.pathname), address);
+                assert.equal(recipient.search, '');
+                assert.equal(recipient.hash, '');
+            }
+            const originalMailto = links[addresses.length].getAttribute('href');
+            assert.equal(originalMailto, authored);
+            const mail = new URL(originalMailto);
+            assert.equal(mail.searchParams.get('subject'), 'Stock check');
+            assert.equal(mail.searchParams.get('body'), 'Hello world');
+            assert.equal(links.at(-1).getAttribute('href'), web);
+        }
+        assert.equal(container.querySelector('#consumer-notes textarea'), null);
+        assert.equal(selections, 0);
+        assert.equal(writes, 0);
+        assert.equal(requests, 0);
+        renderNotes = false;
 
         value = '  zero 0\n<b>literal</b> & "quoted"  ';
         for (const [size, expectedClass] of Object.entries(sizes)) {

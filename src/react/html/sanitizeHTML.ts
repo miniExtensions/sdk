@@ -1,4 +1,5 @@
 import { getHTMLPurifier } from './htmlPurifier.js';
+import { applyQuillLinkPolicy } from './quillLinks.js';
 
 const formControlTags = [
     'button',
@@ -15,21 +16,36 @@ const formControlTags = [
     'textarea',
 ];
 
+const htmlPolicy = () => ({
+    ADD_TAGS: ['iframe'],
+    ADD_ATTR: [
+        'allow',
+        'allowfullscreen',
+        'frameborder',
+        'loading',
+        'referrerpolicy',
+        'sandbox',
+        'scrolling',
+    ],
+    FORBID_TAGS: formControlTags,
+});
+
 /** Native-compatible HTML policy; does not interpret Markdown. */
 export const sanitizeHTML = (html: string): string =>
-    getHTMLPurifier().sanitize(html, {
-        ADD_TAGS: ['iframe'],
-        ADD_ATTR: [
-            'allow',
-            'allowfullscreen',
-            'frameborder',
-            'loading',
-            'referrerpolicy',
-            'sandbox',
-            'scrolling',
-        ],
-        FORBID_TAGS: formControlTags,
+    getHTMLPurifier().sanitize(html, htmlPolicy());
+
+/** Apply the same HTML and link policies as the Quill presenter. */
+export function sanitizeQuillHTML(html: string): string {
+    const content = getHTMLPurifier().sanitize(html, {
+        ...htmlPolicy(),
+        RETURN_DOM_FRAGMENT: true,
     });
+    const container = content.ownerDocument?.createElement('div');
+    if (container == null) return '';
+    applyQuillLinkPolicy(content);
+    container.append(content);
+    return container.innerHTML;
+}
 
 const meaningfulNonTextTags = /<(?:audio|hr|iframe|img|table|video)\b/i;
 const htmlWhitespaceEntities = /&(?:#160|#x0*a0|nbsp);/gi;

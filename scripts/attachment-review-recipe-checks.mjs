@@ -524,7 +524,7 @@ export function addAttachmentRootLoadCheckpoints(source) {
     );
     const [root, accept, beforeRender, render, beforeMessage, message] =
         uniqueAnchor(
-            /(            acceptRootLoad\(visitor, result, query\);)(\r?\n)(            render\(\);)(\r?\n)(            const loadedMessage =)/g
+            /(            acceptRootLoad\(visitor, result, query\);)(\r?\n)(            render\(portalRecordLink\);)(\r?\n)(            const loadedMessage =)/g
         );
     const captureNewline = source.match(/\r?\n/)[0];
     source = source.replace(

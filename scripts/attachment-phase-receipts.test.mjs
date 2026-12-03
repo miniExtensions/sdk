@@ -707,7 +707,7 @@ function assertRootLoadCheckpoints(source, newline) {
     );
     const anchors = [
         '            let result = await client.loadExtension(connection.input, {\n                signal,\n            });',
-        '            acceptRootLoad(visitor, result, query);\n            render();\n            const loadedMessage =',
+        '            acceptRootLoad(visitor, result, query);\n            render(portalRecordLink);\n            const loadedMessage =',
     ];
     for (const lfAnchor of anchors) {
         const anchor = lfAnchor.replaceAll('\n', newline);

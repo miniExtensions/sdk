@@ -1509,12 +1509,25 @@ export const createPortalView = (options: {
     const fillViews = (): void => {
         const previousView = viewSelect.value;
         const available = availableViews(fieldSelect.value);
+        const airtableViews = page.payload.viewIdsToAirtableViews;
         viewSelect.replaceChildren();
         for (const view of available.views) {
+            const config = view.config;
+            const airtableViewId = config?.customViewAirtableViewId;
+            const airtableName =
+                config?.labelTypeForCustomView !== 'custom' &&
+                config?.customViewFilteringAndSortingView !== 'custom' &&
+                typeof airtableViewId === 'string' &&
+                airtableViews != null &&
+                Object.hasOwn(airtableViews, airtableViewId)
+                    ? airtableViews[airtableViewId]?.name
+                    : undefined;
+            const label =
+                typeof airtableName === 'string' ? airtableName : config?.name;
             viewSelect.append(
                 new Option(
-                    typeof view.config?.name === 'string'
-                        ? view.config.name
+                    typeof label === 'string' && label.trim() !== ''
+                        ? label
                         : 'Default view',
                     view.id
                 )

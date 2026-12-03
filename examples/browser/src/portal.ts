@@ -31,6 +31,7 @@ import {
 } from '@miniextensions/sdk';
 import {
     getValidFormUrlHref,
+    sanitizeQuillHTML,
     type FormFieldBinding,
     type FormFieldSnapshot,
 } from '@miniextensions/sdk/forms';
@@ -1158,6 +1159,36 @@ export const createPortalView = (options: {
         labeled('Configured view', viewSelect)
     );
     card.append(toolbar);
+    const {
+        portalHeaderDisplayMode,
+        hidePortalHeader,
+        enablePortalDescription,
+        portalDescription,
+    } = page.payload.publicFields?.state ?? {};
+    if (
+        portalHeaderDisplayMode !== 'topBar' &&
+        fieldSelect.selectedIndex !== -1 &&
+        hidePortalHeader !== true &&
+        enablePortalDescription === true &&
+        typeof portalDescription === 'string' &&
+        portalDescription.trim() !== ''
+    ) {
+        const description = element(
+            'div',
+            undefined,
+            'starter-portal-description'
+        );
+        description.innerHTML = sanitizeQuillHTML(portalDescription);
+        const text = description.textContent?.replace(
+            /[\s\u200b-\u200d\ufeff]/gu,
+            ''
+        );
+        if (
+            text ||
+            description.querySelector('audio, hr, iframe, img, table, video')
+        )
+            card.append(description);
+    }
     const eligibilityMessage = element('p', undefined, 'hint');
     eligibilityMessage.setAttribute('role', 'status');
     card.append(eligibilityMessage);

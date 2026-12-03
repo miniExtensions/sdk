@@ -56,6 +56,7 @@ import {
 import {
     formatDateInputValue,
     formatNumberInputCompatibility,
+    getReadOnlyTextParts,
     getSelectFieldPolicy,
     isDateFieldNativeValue,
     type PortalSidePanelNavigationFrame,
@@ -286,6 +287,60 @@ const websiteLinkClass = 'portal-grid-website-link';
 const gridButtonLinkClass = 'portal-grid-physical-button-link';
 const gridPhoneLinkClass = 'portal-grid-readonly-phone-link';
 const gridEmailLinkClass = 'portal-grid-readonly-email-link';
+const gridFormulaLinkClass = 'portal-grid-formula-text-link';
+
+const isPlainFormulaText = (
+    field: RuntimeAirtableField,
+    display: unknown
+): boolean =>
+    field.isComputed === true &&
+    field.config.type === AirtableFieldType.FORMULA &&
+    field.config.options?.isValid === true &&
+    field.config.options.result?.type === AirtableFieldType.SINGLE_LINE_TEXT &&
+    (display == null ||
+        (isObject(display) &&
+            [
+                display.renderFormulaAsHTML,
+                display.renderFormulaAsAttachment,
+            ].every((flag) => flag === undefined || flag === false)));
+
+const renderFormulaText = (
+    value: string,
+    canActivate: (link: HTMLAnchorElement) => boolean
+): DocumentFragment => {
+    const fragment = document.createDocumentFragment();
+    for (const part of getReadOnlyTextParts(value)) {
+        if (typeof part === 'string') {
+            fragment.append(part);
+            continue;
+        }
+        const { text, href, target, rel } = part;
+        // Linkify can also recognize local file URLs and registered schemes.
+        if (!/^(?:(?:https?|ftps?):\/\/|mailto:)/i.test(href)) {
+            fragment.append(text);
+            continue;
+        }
+        const link = element('a', text, gridFormulaLinkClass);
+        link.setAttribute('href', href);
+        if (target !== undefined) link.target = target;
+        if (rel !== undefined) link.rel = rel;
+        const activate = (event: Event) => {
+            event.stopPropagation();
+            try {
+                if (link.getAttribute('href') === href && canActivate(link))
+                    return;
+            } catch {
+                // An invalid presentation cannot navigate.
+            }
+            link.removeAttribute('href');
+            event.preventDefault();
+        };
+        for (const type of ['click', 'auxclick', 'contextmenu'])
+            link.addEventListener(type, activate);
+        fragment.append(link);
+    }
+    return fragment;
+};
 
 const hasSpecialEmailDisplay = (config: unknown): boolean =>
     isObject(config) &&
@@ -527,6 +582,7 @@ function retainGridRatingFocus(range: HTMLInputElement) {
 type PortalCellSummary =
     | string
     | HTMLAnchorElement
+    | DocumentFragment
     | { opener: HTMLButtonElement; select(): void };
 
 // Row display uses returned Detail policy; child settings only govern editing.
@@ -1001,6 +1057,7 @@ const mountGridColumnChooser = (
 export const createPortalView = (options: {
     page: PortalLoadedResult;
     client: MiniExtensionsClient;
+    portalRecordLink?: string;
     getScope(): PortalOwnerScope;
     run: Run;
     status(message: string, error?: boolean): void;
@@ -1191,6 +1248,7 @@ export const createPortalView = (options: {
     let childTitles: PortalChildTitles | null = null;
     let dataScope: PortalOwnerScope | null = null;
     let collection: PortalCollection | null = null;
+    let pendingRecordLink: string | undefined;
     let needsRefresh = false;
     let readRequired = false;
     let criteriaReadRequired = false;
@@ -1243,7 +1301,7 @@ export const createPortalView = (options: {
     let rowOpeners = new Map<string, PortalFormOpener>();
     const revokeRecordLinks = (): void => {
         for (const link of results.querySelectorAll<HTMLAnchorElement>(
-            `a.${websiteLinkClass}[href], a.${gridButtonLinkClass}[href], a.${gridPhoneLinkClass}[href], a.${gridEmailLinkClass}[href]`
+            `a.${websiteLinkClass}[href], a.${gridButtonLinkClass}[href], a.${gridPhoneLinkClass}[href], a.${gridEmailLinkClass}[href], a.${gridFormulaLinkClass}[href]`
         )) {
             link.removeAttribute('href');
             link.inert = true;
@@ -1253,6 +1311,7 @@ export const createPortalView = (options: {
         // Retire eligibility before abort callbacks can reenter.
         const previous = collection;
         collection = null;
+        pendingRecordLink = undefined;
         childTitles = null;
         readRequired = true;
         emptyRecords.remove();
@@ -3184,6 +3243,33 @@ export const createPortalView = (options: {
                                 !canInlineEdit
                             )
                                 return readOnlyBarcodeText(value);
+                            if (
+                                isGrid &&
+                                recordList === null &&
+                                renderedCollection !== null &&
+                                !readRequired &&
+                                !needsRefresh &&
+                                typeof value === 'string' &&
+                                value !== '' &&
+                                isPlainFormulaText(
+                                    recordField,
+                                    column.displayConfig
+                                )
+                            )
+                                return renderFormulaText(
+                                    value,
+                                    (link) =>
+                                        rowIsCurrent() &&
+                                        row.contains(link) &&
+                                        !readRequired &&
+                                        !needsRefresh &&
+                                        isPresentationCurrent() &&
+                                        isPlainFormulaText(
+                                            recordField,
+                                            column.displayConfig
+                                        ) &&
+                                        record.fields[column.fieldId] === value
+                                );
                             return displayValue(value);
                         },
                         (includeCriteriaEditorEpoch) => {
@@ -3620,7 +3706,7 @@ export const createPortalView = (options: {
         return resumeRating;
     };
 
-    const fetchRecords = (more: boolean): void => {
+    const fetchRecords = (more: boolean, recordLink?: string): void => {
         if (destroyed || !card.isConnected) return;
         if (!selectionAvailable()) {
             status(
@@ -3641,7 +3727,8 @@ export const createPortalView = (options: {
             status('Choose Reload before using this Portal token again.', true);
             return;
         }
-        void run(
+        let openRecordLink: (() => void) | undefined;
+        const loadRequest = run(
             'Loading the permitted Portal records…',
             async ({ signal, current }) => {
                 if (!current() || !selectionAvailable()) return;
@@ -3713,6 +3800,30 @@ export const createPortalView = (options: {
                             ? 'This view has no more pages.'
                             : `Loaded ${result.raw.recordIds.length} records. This read grants only the selected view's permitted actions.`
                     );
+                    if (recordLink && result?.type === 'loaded') {
+                        const opener = rowOpeners.get(recordLink);
+                        const snapshot = result.snapshot;
+                        if (opener)
+                            openRecordLink = () => {
+                                if (
+                                    !accepted() ||
+                                    data !== snapshot ||
+                                    rowOpeners.get(recordLink) !== opener ||
+                                    !opener.canRestoreFocus?.() ||
+                                    (layoutSetting('layout') ?? 'grid') !==
+                                        'grid'
+                                )
+                                    return;
+                                const view = selectedView()?.config;
+                                if (
+                                    config()?.hideViewButton === true ||
+                                    (view?.viewBehavior === 'custom' &&
+                                        view.hideViewButton === true)
+                                )
+                                    return;
+                                opener.button.click();
+                            };
+                    }
                 } catch (error) {
                     if (collection !== owner || !owner.isCurrent()) return;
                     // The helper owns failure/cancellation recovery. Keep any
@@ -3726,8 +3837,14 @@ export const createPortalView = (options: {
                 }
             }
         );
+        // Opening the child uses the same request lease as loading its page.
+        void loadRequest.then(() => openRecordLink?.());
     };
-    const first = button('Load records', () => fetchRecords(false));
+    const first = button('Load records', () => {
+        const recordLink = pendingRecordLink;
+        pendingRecordLink = undefined;
+        fetchRecords(false, recordLink);
+    });
     const next = button('Next page', () => fetchRecords(true));
     const create = button('Create record', () => {
         if (needsRefresh) {
@@ -3785,6 +3902,7 @@ export const createPortalView = (options: {
             searchTerms.set(fieldSelect.value, criteria.searchTerm);
     }
     reset();
+    pendingRecordLink = options.portalRecordLink;
     if (fields.length === 0)
         status('This Portal has no configured linked-record tables.', true);
     return {

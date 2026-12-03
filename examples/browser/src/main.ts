@@ -41,12 +41,15 @@ import {
     normalizeFormSaveResult,
     openLoadedFormDraft,
     reconcileFormComputeResult,
+    getEffectiveFormTracking,
+    isFormTrackingDisclosureVisible,
     type FormCompletionConfiguration,
     type FormFieldVisibility,
     type FormAttachmentController,
     type FormPageOwner,
     type FormPageSnapshot,
     type FormControllerSaveOptions,
+    type LoadedFormFieldDescriptor,
 } from '@miniextensions/sdk/forms';
 import {
     createOuterFormPanel,
@@ -211,6 +214,7 @@ let connection: {
     remember: boolean;
     input: Extract<LoadExtensionInput, { shareId: string }>;
 } | null = null;
+let firstConnection = true;
 let request: AbortController | null = null;
 const pendingChildDeleteCancels = new WeakMap<AbortSignal, () => boolean>();
 let disposeFormControls = (): void => {};
@@ -668,7 +672,7 @@ const acceptRootLoad = (
         };
     }
 };
-const load = (sessionNotice?: string): void => {
+const load = (sessionNotice?: string, portalRecordLink?: string): void => {
     cancelConfirmation();
     clearStayConfirmation();
     clearCloseCompletion();
@@ -731,7 +735,7 @@ const load = (sessionNotice?: string): void => {
             if (!current()) return;
             visitor.restorationError = null;
             acceptRootLoad(visitor, result, query);
-            render();
+            render(portalRecordLink);
             const loadedMessage =
                 result.extensionScreen == null
                     ? 'The extension requested a redirect.'
@@ -1401,6 +1405,47 @@ const isManualComputeScalar = (
         default:
             return false;
     }
+};
+
+// Native public Form IP collection notice, keyed by the loaded Form language.
+const ipDisclosureMessages = {
+    en: 'Your IP address will be collected when you submit this form.',
+    es: 'Su dirección IP se recopilará cuando envíe este formulario.',
+    fr: 'Votre adresse IP sera collectée lorsque vous soumettrez ce formulaire.',
+    vi: 'Địa chỉ IP của bạn sẽ được thu thập khi bạn gửi biểu mẫu này.',
+    nl: 'Uw IP-adres wordt verzameld wanneer u dit formulier indient.',
+    de: 'Ihre IP-Adresse wird gesammelt, wenn Sie dieses Formular senden.',
+    ja: 'このフォームを送信すると、IPアドレスが収集されます。',
+    ko: '이 양식을 제출하면 IP 주소가 수집됩니다.',
+    pt: 'Seu endereço IP será coletado quando você enviar este formulário.',
+    cs: 'Vaše IP adresa bude při odesílání tohoto formuláře shromážděna.',
+    he: 'כתובת ה- IP שלך תאוסף כאשר תשלח טופס זה.',
+    it: 'Il tuo indirizzo IP verrà raccolto quando invii questo modulo.',
+    ka: 'თქვენი IP მისამართი შეიგზავნება როდესაც გაგზავნთ ამ ფორმას.',
+    'zh-Hans': '提交此表单时，将收集您的IP地址。',
+    ca: 'La seva adreça IP serà recollida quan enviï aquest formulari.',
+} satisfies Record<RuntimeLanguage, string>;
+
+// Native treats a hidden linked-record finder without create or unlink as read-only.
+const canEditForTrackingDisclosure = ({
+    readOnly,
+    fieldType,
+    schema: { miniExtConfig: config },
+}: LoadedFormFieldDescriptor): boolean => {
+    if (readOnly) return false;
+    if (
+        fieldType !== AirtableFieldType.MULTIPLE_RECORD_LINKS ||
+        config == null ||
+        !('recordFinderMode' in config) ||
+        config.recordFinderMode !== 'hide-finder'
+    )
+        return true;
+    return (
+        ('allowUnlinkingRecords' in config &&
+            config.allowUnlinkingRecords === true) ||
+        ('allowCreatingRecords' in config &&
+            config.allowCreatingRecords === true)
+    );
 };
 
 const renderForm = (page: FormLoadedResult): void => {
@@ -3697,6 +3742,57 @@ const renderForm = (page: FormLoadedResult): void => {
         );
         actions.append(deleteRecord);
     }
+    const ipDisclosure = directRootForm
+        ? element('div', undefined, 'form-ip-disclosure')
+        : null;
+    if (ipDisclosure != null) {
+        ipDisclosure.hidden = true;
+        ipDisclosure.dataset.formIpDisclosure = '';
+        ipDisclosure.setAttribute('role', 'alert');
+        const svgNamespace = 'http://www.w3.org/2000/svg';
+        const icon = document.createElementNS(svgNamespace, 'svg');
+        icon.setAttribute('aria-hidden', 'true');
+        icon.setAttribute('viewBox', '0 0 24 24');
+        icon.setAttribute('fill', 'none');
+        icon.setAttribute('stroke', 'currentColor');
+        icon.setAttribute('stroke-width', '2');
+        const path = document.createElementNS(svgNamespace, 'path');
+        path.setAttribute(
+            'd',
+            'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Zm0-11v6m0-10v2'
+        );
+        icon.append(path);
+        ipDisclosure.append(
+            icon,
+            element(
+                'span',
+                Object.hasOwn(ipDisclosureMessages, page.language)
+                    ? ipDisclosureMessages[page.language]
+                    : ipDisclosureMessages.en
+            )
+        );
+        card.append(ipDisclosure);
+    }
+    const updateTrackingDisclosure = (isLastPage: boolean): void => {
+        if (ipDisclosure == null) return;
+        const show =
+            isLastPage &&
+            getEffectiveFormTracking(settings(page.payload.publicFields))
+                .collectIPAddress &&
+            !formRetired &&
+            ownsLinkedRender() &&
+            isFormTrackingDisclosureVisible({
+                isLastPage,
+                // Save can be temporarily disabled on an editable Form.
+                readOnly:
+                    bindingOwner?.controller
+                        .getState()
+                        .fields.some(canEditForTrackingDisclosure) !== true,
+                preview: false,
+            });
+        if (ipDisclosure.hidden === show) ipDisclosure.hidden = !show;
+    };
+    updatePageNavigation = () => updateTrackingDisclosure(!manualPages);
     card.append(actions, pendingPanel);
     const recoveryPanel = element('section');
     recoveryPanel.setAttribute('aria-label', 'Earlier request recovery');
@@ -4275,6 +4371,7 @@ const renderForm = (page: FormLoadedResult): void => {
             );
             const current = snapshot.pages[snapshot.activePageIndex];
             const last = visible.at(-1);
+            updateTrackingDisclosure(snapshot.activePageIndex === last);
             const busy =
                 request != null ||
                 reviewPending ||
@@ -5296,7 +5393,7 @@ const renderComments = (
     return update;
 };
 
-const render = (): void => {
+const render = (portalRecordLink?: string): void => {
     cancelConfirmation();
     clearStayConfirmation();
     clearCloseCompletion();
@@ -5373,6 +5470,7 @@ const render = (): void => {
         visitor.portal ??= createPortalView({
             page,
             client: visitor.client,
+            portalRecordLink,
             getScope: () => ({ ownerId, revision: visitor.revision }),
             run,
             status,
@@ -5545,8 +5643,17 @@ connectionForm.addEventListener('submit', (event) => {
             visitor.remembered = next.remembered;
         }
         connection = nextConnection;
+        const sharePath =
+            '/' + encodeURIComponent(nextConnection.input.shareId);
+        const recordLinks =
+            firstConnection &&
+            (location.pathname === sharePath ||
+                location.pathname === sharePath + '/')
+                ? new URLSearchParams(location.search).getAll('recordId')
+                : [];
+        firstConnection = false;
         render();
-        load();
+        load(undefined, recordLinks.length === 1 ? recordLinks[0] : undefined);
     } catch (error) {
         connection = null;
         for (const visitor of Object.values(visitors)) {

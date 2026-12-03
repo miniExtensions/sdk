@@ -1,6 +1,9 @@
 import type * as React from 'react';
 import { createElement as h, Fragment } from 'react';
-import type { EffectiveFormTracking } from '../forms/tracking.js';
+import {
+    isFormTrackingDisclosureVisible,
+    type EffectiveFormTracking,
+} from '../forms/tracking.js';
 
 export type FormTrackingDisclosureLabels = Readonly<{
     ipAddress: string;
@@ -19,7 +22,7 @@ export type CompleteFormTrackingDisclosureProps = Readonly<{
 export function CompleteFormTrackingDisclosure(
     props: CompleteFormTrackingDisclosureProps
 ) {
-    if (!props.isLastPage || props.readOnly || props.preview) return null;
+    if (!isFormTrackingDisclosureVisible(props)) return null;
     function notice(message: string) {
         return h(
             'div',

@@ -1,6 +1,6 @@
 import { createElement, type MouseEvent, type ReactElement } from 'react';
-import { Options as LinkifyOptions, tokenize } from 'linkifyjs';
 import type { RuntimeLanguage } from '../runtime/types.js';
+import { getReadOnlyTextParts } from '../ui/readOnlyTextLinks.js';
 import { LiteralText } from './LiteralText.js';
 
 export type CompleteReadOnlyTextLanguage = RuntimeLanguage;
@@ -98,7 +98,6 @@ export function renderReadOnlyEmptyValue(
     );
 }
 
-const identity = (text: string) => text;
 const sizeClasses: Record<CompleteReadOnlyTextSize, string> = {
     small: 'text-sm',
     medium: 'text-base',
@@ -142,23 +141,8 @@ function renderReadOnlyTextField({
             className,
             label: emptyLabel,
         }),
-        renderText: (text) => {
-            // Component-local baseline options, with no shared-default mutation
-            // or required transitive React peer for headless SDK consumers.
-            const options = new LinkifyOptions({
-                attributes: null,
-                className: null,
-                defaultProtocol: 'http',
-                format: identity,
-                formatHref: identity,
-                nl2br: false,
-                rel: null,
-                target: '_blank',
-                tagName: 'a',
-                truncate: 0,
-                validate: true,
-            });
-            return createElement(
+        renderText: (text) =>
+            createElement(
                 'p',
                 {
                     className: [
@@ -169,31 +153,23 @@ function renderReadOnlyTextField({
                         .filter(Boolean)
                         .join(' '),
                 },
-                tokenize(text).map((token, index) => {
-                    if (!token.isLink || !options.check(token))
-                        return token.toString();
-                    const link = options.resolve(token);
-                    // A generated recipient is data. An authored mailto URI
-                    // already has its own structure and escaping.
-                    const href =
-                        token.t === 'email' &&
-                        link.formattedHref === `mailto:${link.formatted}`
-                            ? `mailto:${link.formatted.replace(/[%/?#[\]&;=]/g, encodeURIComponent)}`
-                            : link.formattedHref;
-                    return createElement(
-                        'a',
-                        {
-                            key: index,
-                            href,
-                            target: link.target || undefined,
-                            rel: link.rel || undefined,
-                            onClick: (event: MouseEvent<HTMLAnchorElement>) =>
-                                event.stopPropagation(),
-                        },
-                        link.formatted
-                    );
-                })
-            );
-        },
+                getReadOnlyTextParts(text).map((part, index) =>
+                    typeof part === 'string'
+                        ? part
+                        : createElement(
+                              'a',
+                              {
+                                  key: index,
+                                  href: part.href,
+                                  target: part.target,
+                                  rel: part.rel,
+                                  onClick: (
+                                      event: MouseEvent<HTMLAnchorElement>
+                                  ) => event.stopPropagation(),
+                              },
+                              part.text
+                          )
+                )
+            ),
     });
 }

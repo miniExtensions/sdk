@@ -125,6 +125,7 @@ export {
 } from './controls.js';
 export { getSelectFieldPolicy } from './selectPolicy.js';
 export type { SelectFieldPolicy } from './selectPolicy.js';
+export { getReadOnlyTextParts } from './readOnlyTextLinks.js';
 export {
     makeSelectOptionPresentations,
     getSelectAddOptionPresentation,

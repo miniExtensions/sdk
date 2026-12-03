@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import {
     getEffectiveFormTracking,
+    isFormTrackingDisclosureVisible,
     captureFormTrackingPolicy,
     prepareAllocatedFormTracking,
     readBrowserFormLocation,
@@ -50,6 +51,21 @@ for (const [state, expected] of [
         assert.equal(calls, expected[1] ? 1 : 0);
     });
 }
+it('shows tracking disclosure only on an editable final page outside preview', () => {
+    const visible = { isLastPage: true, readOnly: false, preview: false };
+    const cases = [
+        ['editable final page', visible, true],
+        ['earlier page', { ...visible, isLastPage: false }, false],
+        ['read-only final page', { ...visible, readOnly: true }, false],
+        ['preview final page', { ...visible, preview: true }, false],
+    ] as const;
+    for (const [description, state, expected] of cases)
+        assert.equal(
+            isFormTrackingDisclosureVisible(state),
+            expected,
+            description
+        );
+});
 for (const [lat, long] of [
     [true, true],
     [true, false],

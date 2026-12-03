@@ -156,10 +156,12 @@ const mount = async (
     returned: ListPortalLinkedRecordsResult,
     page = portalPage({ disableInlineEdit: false }),
     observeSnapshot?: SnapshotObserver,
-    expectedRows: number | null = 1
+    expectedRows: number | null = 1,
+    viewportWidth = 1024
 ) => {
     const window = new Window({
         url: 'https://app.example.test',
+        width: viewportWidth,
         settings: {
             disableCSSFileLoading: true,
             disableJavaScriptFileLoading: true,
@@ -1886,6 +1888,369 @@ describe('raw hidden duplicate Portal detail identities', () => {
             assert.deepEqual(input.page, untouchedPage);
         });
     }
+});
+
+describe('read-only Portal Grid column widths', () => {
+    const widthKey =
+        'portalGridPreference-v1:column-width:ext_sdk_witness:fld_projects:view_accepted:fld_detail';
+    const separator = '[role="separator"]';
+    const detailHandle = `${separator}[aria-label="Resize Detail"]`;
+
+    const widthFixture = (editable = false) => {
+        const columns = [
+            ['fld_title', 'Title', 'Accepted title column'],
+            ['fld_detail', 'Detail', 'Detail'],
+            ['fld_hidden', 'Hidden detail', 'Hidden header decoy'],
+        ] as const;
+        const rows = [
+            {
+                id: 'rec_B',
+                fields: {
+                    fld_title: 'Accepted B',
+                    fld_detail: 'Accepted detail B',
+                    fld_hidden: 'Hidden B decoy',
+                },
+            },
+            {
+                id: 'rec_A',
+                fields: {
+                    fld_title: 'Accepted A',
+                    fld_detail: '',
+                    Detail: 'Conflicting field-name cache decoy',
+                    fld_hidden: 'Hidden A decoy',
+                },
+            },
+        ];
+        const page = portalPage({
+            layout: 'grid',
+            onMobileShowRecordsAs: 'list',
+            allowEditingRecords: true,
+            allowCreatingRecords: false,
+            disableInlineEdit: !editable,
+            showHideFieldsButton: false,
+            customViews: [
+                {
+                    id: 'view_accepted',
+                    config: {
+                        name: 'Accepted',
+                        disableEditingForCustomView: !editable,
+                        labelTypeForCustomView: 'custom',
+                    },
+                },
+            ],
+        });
+        const schema = page.payload.fieldIdsToSchemas.fld_children;
+        assert.ok(schema);
+        const linkedField = schema.airtableField;
+        assert.equal(
+            linkedField.config.type,
+            AirtableFieldType.MULTIPLE_RECORD_LINKS
+        );
+        linkedField.id = 'fld_projects';
+        linkedField.name = 'Projects';
+        linkedField.config.options.linkedTableId = 'tbl_projects';
+        page.extensionId = 'ext_sdk_witness';
+        page.language = 'en';
+        page.payload.fieldIdsToSchemas.fld_projects = schema;
+        page.payload.fieldIdsInPortal = [linkedField.id];
+        page.payload.usersTableFields = [linkedField];
+        page.payload.formRecord.data = {
+            fld_projects: rows.map((row) => row.id),
+        };
+        const returned = portalListPage({
+            recordIds: rows.map((row) => row.id),
+            customViewDetailFields: {
+                fld_projects: columns.map(
+                    ([fieldId, fieldName, titleOverride]) => ({
+                        fieldId,
+                        fieldName,
+                        titleOverride,
+                        isHidden: fieldId === 'fld_hidden',
+                        miniExtConfig: {},
+                        fieldIsInEditingChildForm: false,
+                        childFormField: null,
+                    })
+                ),
+            },
+            tableIdsToLinkedTableStates: {
+                tbl_projects: {
+                    airtableFields: columns.map(([id, name]) => ({
+                        ...physicalField(),
+                        id,
+                        name,
+                        isPrimaryField: id === 'fld_title',
+                    })),
+                    recordIdsToAirtableRecords: {
+                        ...Object.fromEntries(rows.map((row) => [row.id, row])),
+                        rec_C: {
+                            id: 'rec_C',
+                            fields: { fld_detail: 'Excluded detail decoy' },
+                        },
+                    },
+                },
+            },
+        });
+        return { page, returned };
+    };
+
+    const pointer = (
+        window: Window,
+        target: {
+            dispatchEvent(event: InstanceType<Window['PointerEvent']>): boolean;
+        },
+        type: string,
+        clientX: number,
+        pointerId = 1
+    ) =>
+        target.dispatchEvent(
+            new window.PointerEvent(type, {
+                clientX,
+                pointerId,
+                pointerType: 'mouse',
+                isPrimary: pointerId === 1,
+                button: 0,
+                buttons:
+                    type === 'pointerdown' || type === 'pointermove' ? 1 : 0,
+                bubbles: true,
+                cancelable: true,
+            })
+        );
+
+    const recordWidthWrites = (window: Window) => {
+        const write = window.localStorage.setItem.bind(window.localStorage);
+        const writes: [string, string][] = [];
+        Object.defineProperty(window.localStorage, 'setItem', {
+            configurable: true,
+            value(key: string, value: string) {
+                writes.push([key, String(value)]);
+                write(key, value);
+            },
+        });
+        return writes;
+    };
+
+    it('stores the connected Detail header width once on release and restores it after reloading', async (test) => {
+        const { page, returned } = widthFixture();
+        const fixture = await mount(test, returned, page, undefined, 2, 1000);
+        const { window } = fixture;
+        const document = window.document;
+        const node = document.body;
+        const headers = [...node.querySelectorAll('th')];
+        assert.deepEqual(
+            headers.map((header) => header.textContent),
+            ['Accepted title column', 'Detail', 'Actions']
+        );
+        assert.deepEqual(
+            [...node.querySelectorAll(separator)].map((handle) =>
+                handle.getAttribute('aria-label')
+            ),
+            ['Resize Accepted title column', 'Resize Detail']
+        );
+        const rows = () =>
+            [...node.querySelectorAll('tr')]
+                .filter((row) => row.dataset.recordId !== undefined)
+                .map((row) => [
+                    row.dataset.recordId,
+                    row.children[0]?.textContent?.trim(),
+                    row.children[1]?.textContent?.trim(),
+                ]);
+        const expectedRows = [
+            ['rec_B', 'Accepted B', 'Accepted detail B'],
+            ['rec_A', 'Accepted A', ''],
+        ];
+        assert.deepEqual(rows(), expectedRows);
+        const detail = headers[1]!;
+        const table = detail.closest('table');
+        assert.ok(table);
+        const detailWidthStyle = () =>
+            table.querySelectorAll('col')[1]?.style.width;
+        const handle = detail.querySelector(detailHandle);
+        assert.ok(handle instanceof window.HTMLElement);
+        assert.equal(handle.tabIndex, 0);
+        assert.equal(handle.getAttribute('aria-orientation'), 'vertical');
+        assert.equal(window.localStorage.getItem(widthKey), null);
+        const writes = recordWidthWrites(window);
+        let detailWidth = 200;
+        for (const [index, header] of headers.entries()) {
+            Object.defineProperty(header, 'clientWidth', {
+                configurable: true,
+                get: () => (index === 1 ? detailWidth : 200),
+            });
+        }
+        pointer(window, handle, 'pointerdown', 200);
+        pointer(window, document, 'pointermove', 240);
+        assert.equal(detailWidthStyle(), '240px');
+        pointer(window, document, 'pointercancel', 240);
+        pointer(window, document, 'pointerup', 240);
+        assert.equal(detailWidthStyle(), undefined);
+        assert.deepEqual(writes, []);
+        pointer(window, handle, 'pointerdown', 200);
+        pointer(window, document, 'pointermove', 260, 2);
+        pointer(window, document, 'pointerup', 260, 2);
+        assert.equal(detailWidthStyle(), undefined);
+        pointer(window, document, 'pointermove', 240);
+        assert.equal(detailWidthStyle(), '240px');
+        assert.deepEqual(writes, []);
+        detailWidth = 287;
+        assert.ok(detail.isConnected);
+        pointer(window, document, 'pointerup', 240);
+        pointer(window, document, 'pointerup', 240);
+        assert.deepEqual(writes, [[widthKey, '287']]);
+        assert.equal(window.localStorage.getItem(widthKey), '287');
+        assert.equal(detailWidthStyle(), '287px');
+        assert.deepEqual(rows(), expectedRows);
+        assert.deepEqual(fixture.routes, [
+            'fetchRecordsForLinkedTableOnPortal',
+        ]);
+
+        // A fresh accepted render neither settles the old pointer nor loses the preference.
+        pointer(window, handle, 'pointerdown', 240);
+        pointer(window, document, 'pointermove', 280);
+        await fixture.click('Load records');
+        assert.equal(handle.isConnected, false);
+        pointer(window, document, 'pointerup', 280);
+        const restored = node.querySelector(detailHandle)?.closest('th');
+        assert.ok(restored);
+        assert.notEqual(restored, detail);
+        const restoredColumn = restored
+            .closest('table')
+            ?.querySelectorAll('col')[1];
+        assert.equal(restoredColumn?.style.width, '287px');
+        assert.deepEqual(writes, [[widthKey, '287']]);
+        assert.deepEqual(rows(), expectedRows);
+        assert.deepEqual(fixture.routes, [
+            'fetchRecordsForLinkedTableOnPortal',
+            'fetchRecordsForLinkedTableOnPortal',
+        ]);
+        assert.deepEqual(fixture.saves, []);
+        assert.deepEqual(fixture.failures, []);
+    });
+
+    it('retires a drag before an undelivered scroller resize and ignores the retired observer', async (test) => {
+        const { page, returned } = widthFixture();
+        const observations: {
+            notify(): void;
+            target?: unknown;
+            disconnected: boolean;
+        }[] = [];
+        let scrollerWidth = 900;
+        let scrollerMeasurements = 0;
+        const fixture = await mount(
+            test,
+            returned,
+            page,
+            (_snapshot, { window }) => {
+                if (observations.length > 0) return;
+                const scroller = window.document.querySelector('.table-scroll');
+                assert.ok(scroller);
+                window.localStorage.setItem(widthKey, '287');
+                Object.defineProperty(scroller, 'getBoundingClientRect', {
+                    value() {
+                        scrollerMeasurements++;
+                        return new window.DOMRect(0, 0, scrollerWidth, 100);
+                    },
+                });
+                Object.defineProperty(window, 'ResizeObserver', {
+                    value: function TestResizeObserver(notify: () => void) {
+                        const observation: (typeof observations)[number] = {
+                            notify,
+                            disconnected: false,
+                        };
+                        observations.push(observation);
+                        return {
+                            observe(target: unknown) {
+                                observation.target = target;
+                            },
+                            disconnect() {
+                                observation.disconnected = true;
+                            },
+                        };
+                    },
+                });
+            },
+            2,
+            1000
+        );
+        const { window } = fixture;
+        const document = window.document;
+        const table = document.querySelector('table');
+        const handle = document.querySelector(detailHandle);
+        assert.ok(table && handle instanceof window.HTMLElement);
+        assert.equal(observations.length, 1);
+        const oldObserver = observations[0]!;
+        assert.equal(oldObserver.target, table.parentElement);
+        const writes = recordWidthWrites(window);
+        const columnWidths = () =>
+            [...table.querySelectorAll('col')].map((col) => col.style.width);
+        for (const [index, header] of table.querySelectorAll('th').entries()) {
+            Object.defineProperty(header, 'clientWidth', {
+                get: () =>
+                    Number.parseFloat(columnWidths()[index] ?? '') ||
+                    scrollerWidth / 3,
+            });
+        }
+        scrollerWidth = 840;
+        oldObserver.notify();
+        assert.deepEqual(columnWidths(), ['280px', '287px', '280px']);
+
+        pointer(window, handle, 'pointerdown', 200);
+        pointer(window, document, 'pointermove', 240);
+        assert.deepEqual(columnWidths(), ['280px', '327px', '280px']);
+        scrollerWidth = 720;
+        // The pointer release precedes the observer notification.
+        pointer(window, document, 'pointerup', 240);
+        assert.deepEqual(columnWidths(), ['240px', '287px', '240px']);
+        assert.equal(document.activeElement, handle);
+        assert.deepEqual(writes, []);
+        assert.deepEqual(fixture.routes, [
+            'fetchRecordsForLinkedTableOnPortal',
+        ]);
+
+        await fixture.click('Load records');
+        assert.equal(oldObserver.disconnected, true);
+        assert.equal(handle.isConnected, false);
+        assert.equal(observations.length, 2);
+        const currentObserver = observations[1]!;
+        assert.equal(currentObserver.target, oldObserver.target);
+        const beforeStale = scrollerMeasurements;
+        scrollerWidth = 690;
+        oldObserver.notify();
+        assert.equal(scrollerMeasurements, beforeStale);
+        currentObserver.notify();
+        assert.equal(scrollerMeasurements, beforeStale + 1);
+        assert.equal(window.localStorage.getItem(widthKey), '287');
+        assert.deepEqual(writes, []);
+        assert.deepEqual(fixture.routes, [
+            'fetchRecordsForLinkedTableOnPortal',
+            'fetchRecordsForLinkedTableOnPortal',
+        ]);
+        assert.deepEqual(fixture.saves, []);
+        assert.deepEqual(fixture.failures, []);
+    });
+
+    it('omits resize controls from the editable Grid', async (test) => {
+        const { page, returned } = widthFixture(true);
+        const { view } = await mount(test, returned, page, undefined, 2, 1000);
+        assert.ok(view.node.querySelector('thead'));
+        assert.equal(view.node.querySelector(separator), null);
+    });
+
+    it('omits resize controls from the read-only mobile List', async (test) => {
+        const { page, returned } = widthFixture();
+        const { view } = await mount(
+            test,
+            returned,
+            page,
+            undefined,
+            null,
+            480
+        );
+        assert.equal(
+            view.node.querySelectorAll('[data-portal-record-list] > li').length,
+            2
+        );
+        assert.equal(view.node.querySelector(separator), null);
+    });
 });
 
 describe('read-only Portal Grid Website buttons', () => {

@@ -404,6 +404,43 @@ th {
     background: #f7f9fc;
     white-space: nowrap;
 }
+.portal-grid-fixed-widths {
+    table-layout: fixed;
+}
+.portal-grid-fixed-widths td:not(.record-actions) {
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+.portal-grid-resizable-header {
+    position: relative;
+}
+.portal-grid-column-caption {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.portal-grid-column-resize {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: 10px;
+    cursor: col-resize;
+    touch-action: none;
+}
+.portal-grid-column-resize::after {
+    position: absolute;
+    inset-block: 8px;
+    inset-inline-end: 2px;
+    border-inline-end: 2px solid #a7b3c6;
+    content: '';
+}
+.portal-grid-column-resize:is(:hover, :focus-visible)::after {
+    border-color: #3665cc;
+}
+.portal-grid-column-resize:focus-visible {
+    outline: 2px solid #3665cc;
+    outline-offset: -2px;
+}
 td.record-actions {
     white-space: nowrap;
 }

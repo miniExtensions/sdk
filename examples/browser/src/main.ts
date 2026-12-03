@@ -3464,7 +3464,23 @@ const renderForm = (page: FormLoadedResult): void => {
     let refusedNextPage: number | null = null;
     if (manualPages) card.append(navigation);
     const actions = element('div', undefined, 'actions');
-    const submit = element('button', 'Save');
+    const submitConfig = settings(page.payload.publicFields);
+    const submitCaption = submitConfig.formSaveButtonText;
+    const submit = element(
+        'button',
+        directRootForm &&
+            page.payload.hasParentExtension === false &&
+            page.payload.formRecord.type === 'create' &&
+            (submitConfig.multiPageFormMode == null ||
+                submitConfig.multiPageFormMode === 'one-page') &&
+            submitConfig.promptUserBeforeSubmission !== true &&
+            submitConfig.enableFormComputeMode !== true &&
+            submitConfig.enableSubmitButtonLabel === true &&
+            typeof submitCaption === 'string' &&
+            submitCaption.trim() !== ''
+            ? submitCaption
+            : 'Save'
+    );
     submit.type = 'submit';
     submit.disabled = visitor.uncertainFormDraftScopes.has(uncertainDraftScope);
     const isManualComputeForm = () => {

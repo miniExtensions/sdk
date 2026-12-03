@@ -24,6 +24,19 @@ export function getEffectiveFormTracking(
     };
 }
 
+/** Shared presentation gate for the stock Form tracking notices. */
+export function isFormTrackingDisclosureVisible({
+    isLastPage,
+    readOnly,
+    preview,
+}: Readonly<{
+    isLastPage: boolean;
+    readOnly: boolean;
+    preview: boolean;
+}>): boolean {
+    return isLastPage && !readOnly && !preview;
+}
+
 /** Capture at the host's admitted allocation, before any asynchronous work. */
 export type CapturedFormTrackingPolicy = EffectiveFormTracking &
     Readonly<{ collectLatitude: boolean; collectLongitude: boolean }>;

@@ -55,6 +55,7 @@ import {
 import {
     formatDateInputValue,
     formatNumberInputCompatibility,
+    getReadOnlyTextParts,
     getSelectFieldPolicy,
     isDateFieldNativeValue,
     type PortalSidePanelNavigationFrame,
@@ -285,6 +286,60 @@ const websiteLinkClass = 'portal-grid-website-link';
 const gridButtonLinkClass = 'portal-grid-physical-button-link';
 const gridPhoneLinkClass = 'portal-grid-readonly-phone-link';
 const gridEmailLinkClass = 'portal-grid-readonly-email-link';
+const gridFormulaLinkClass = 'portal-grid-formula-text-link';
+
+const isPlainFormulaText = (
+    field: RuntimeAirtableField,
+    display: unknown
+): boolean =>
+    field.isComputed === true &&
+    field.config.type === AirtableFieldType.FORMULA &&
+    field.config.options?.isValid === true &&
+    field.config.options.result?.type === AirtableFieldType.SINGLE_LINE_TEXT &&
+    (display == null ||
+        (isObject(display) &&
+            [
+                display.renderFormulaAsHTML,
+                display.renderFormulaAsAttachment,
+            ].every((flag) => flag === undefined || flag === false)));
+
+const renderFormulaText = (
+    value: string,
+    canActivate: (link: HTMLAnchorElement) => boolean
+): DocumentFragment => {
+    const fragment = document.createDocumentFragment();
+    for (const part of getReadOnlyTextParts(value)) {
+        if (typeof part === 'string') {
+            fragment.append(part);
+            continue;
+        }
+        const { text, href, target, rel } = part;
+        // Linkify can also recognize local file URLs and registered schemes.
+        if (!/^(?:(?:https?|ftps?):\/\/|mailto:)/i.test(href)) {
+            fragment.append(text);
+            continue;
+        }
+        const link = element('a', text, gridFormulaLinkClass);
+        link.setAttribute('href', href);
+        if (target !== undefined) link.target = target;
+        if (rel !== undefined) link.rel = rel;
+        const activate = (event: Event) => {
+            event.stopPropagation();
+            try {
+                if (link.getAttribute('href') === href && canActivate(link))
+                    return;
+            } catch {
+                // An invalid presentation cannot navigate.
+            }
+            link.removeAttribute('href');
+            event.preventDefault();
+        };
+        for (const type of ['click', 'auxclick', 'contextmenu'])
+            link.addEventListener(type, activate);
+        fragment.append(link);
+    }
+    return fragment;
+};
 
 const hasSpecialEmailDisplay = (config: unknown): boolean =>
     isObject(config) &&
@@ -526,6 +581,7 @@ function retainGridRatingFocus(range: HTMLInputElement) {
 type PortalCellSummary =
     | string
     | HTMLAnchorElement
+    | DocumentFragment
     | { opener: HTMLButtonElement; select(): void };
 
 // Row display uses returned Detail policy; child settings only govern editing.
@@ -1214,7 +1270,7 @@ export const createPortalView = (options: {
     let rowOpeners = new Map<string, PortalFormOpener>();
     const revokeRecordLinks = (): void => {
         for (const link of results.querySelectorAll<HTMLAnchorElement>(
-            `a.${websiteLinkClass}[href], a.${gridButtonLinkClass}[href], a.${gridPhoneLinkClass}[href], a.${gridEmailLinkClass}[href]`
+            `a.${websiteLinkClass}[href], a.${gridButtonLinkClass}[href], a.${gridPhoneLinkClass}[href], a.${gridEmailLinkClass}[href], a.${gridFormulaLinkClass}[href]`
         )) {
             link.removeAttribute('href');
             link.inert = true;
@@ -3156,6 +3212,33 @@ export const createPortalView = (options: {
                                 !canInlineEdit
                             )
                                 return readOnlyBarcodeText(value);
+                            if (
+                                isGrid &&
+                                recordList === null &&
+                                renderedCollection !== null &&
+                                !readRequired &&
+                                !needsRefresh &&
+                                typeof value === 'string' &&
+                                value !== '' &&
+                                isPlainFormulaText(
+                                    recordField,
+                                    column.displayConfig
+                                )
+                            )
+                                return renderFormulaText(
+                                    value,
+                                    (link) =>
+                                        rowIsCurrent() &&
+                                        row.contains(link) &&
+                                        !readRequired &&
+                                        !needsRefresh &&
+                                        isPresentationCurrent() &&
+                                        isPlainFormulaText(
+                                            recordField,
+                                            column.displayConfig
+                                        ) &&
+                                        record.fields[column.fieldId] === value
+                                );
                             return displayValue(value);
                         },
                         (includeCriteriaEditorEpoch) => {
